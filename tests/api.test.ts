@@ -427,6 +427,55 @@ describe('Mona Lisa API', () => {
     await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'PHI', 'BUF'] }).expect(409);
   });
 
+  it('shows game day: live points, who is left to play, and projected finals', async () => {
+    const { app, espnFake, setNow } = await setup();
+    espnFake.scoreboards['2:16'] = [espnGame('1', '2026-12-25T01:15Z', 'DEN', 'KC'), espnGame('2', '2026-12-27T18:00Z', 'NE', 'BUF')];
+    const c = request.agent(app);
+    const m = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => !t.isCommissioner)!.id;
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    const picks: [request.Agent, string][] = [
+      [c, 'QB1'], [m, 'QB2'], [m, 'RB2'], [c, 'RB1'], [c, 'K1'], [m, 'WR2'], [m, 'TE2'], [c, 'KC'],
+    ];
+    for (const [agent, playerId] of picks) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'RB1', 'K1', 'KC'] }).expect(200);
+
+    // Before kickoff: the coming week, ranked by projection, everyone still to play.
+    let live = (await request(app).get(`${base}/live`).expect(200)).body;
+    expect(live).toMatchObject({ week: 16, locked: false, hasProjections: true });
+    expect(live.games.map((g: { id: string }) => g.id)).toEqual(['1', '2']);
+    expect(live.teams[0]).toMatchObject({ teamId: C, points: 0, projected: 9, toPlay: 4, playing: 0, done: 0 });
+
+    // Thursday night, second quarter of the Chiefs game: points so far plus the rest of each projection.
+    Object.assign(espnFake.scoreboards['2:16'][0] as object, espnGame('1', '2026-12-25T01:15Z', 'DEN', 'KC', 'in', [3, 14]));
+    setNow('2026-12-25T02:30:00Z');
+    live = (await request(app).get(`${base}/live`).expect(200)).body;
+    expect(live).toMatchObject({ week: 16, locked: true, closed: false, refreshIn: 30 });
+    const mine = live.teams.find((t: { teamId: number }) => t.teamId === C);
+    // QB1 22 + 4 × 62.5% left = 24.5; RB1 10 + 5 × 62.5% = 13.13; the kicker plays Sunday.
+    expect(mine).toMatchObject({ points: 32, projected: 37.63, playing: 3, toPlay: 1, done: 0, before: 0 });
+    expect(mine.starters.map((s: { playerId: string; state: string }) => [s.playerId, s.state])).toEqual([
+      ['QB1', 'in'], ['RB1', 'in'], ['K1', 'pre'], ['KC', 'in'],
+    ]);
+    expect(live.teams.map((t: { teamId: number }) => t.teamId)).toEqual([C, M]);
+    expect(live.players.QB1.name).toBe('QB Player1');
+
+    // Next week's board starts from the season totals so far.
+    live = (await request(app).get(`${base}/live?week=17`).expect(200)).body;
+    expect(live).toMatchObject({ week: 17, locked: false });
+    expect(live.teams.find((t: { teamId: number }) => t.teamId === C).before).toBe(32);
+    expect(live.teams.find((t: { teamId: number }) => t.teamId === M).before).toBe(10);
+    await request(app).get(`${base}/live?week=99`).expect(404);
+  });
+
   it('lets managers customize their team: logo, photo, color and motto', async () => {
     const { app } = await setup();
     const c = request.agent(app);

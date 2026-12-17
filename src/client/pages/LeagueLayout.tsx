@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
@@ -89,18 +89,31 @@ export function LeagueLayout() {
             <span>My team</span>
           </NavLink>
         )}
-        <NavLink to="draft" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-          <ListOrdered size={22} />
-          <span>Draft</span>
-          {league.draftStatus === 'drafting' && (
-            <>
-              <span className="nav-badge" aria-hidden="true">
-                !
-              </span>
-              <span className="sr-only"> (live)</span>
-            </>
-          )}
-        </NavLink>
+        {league.draftStatus === 'complete' ? (
+          <NavLink to="live" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+            <Radio size={22} />
+            <span>Live</span>
+            {league.weeks.some((w) => w.locked && !w.closed) && (
+              <>
+                <span className="nav-badge live" aria-hidden="true" />
+                <span className="sr-only"> (games under way)</span>
+              </>
+            )}
+          </NavLink>
+        ) : (
+          <NavLink to="draft" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+            <ListOrdered size={22} />
+            <span>Draft</span>
+            {league.draftStatus === 'drafting' && (
+              <>
+                <span className="nav-badge" aria-hidden="true">
+                  !
+                </span>
+                <span className="sr-only"> (live)</span>
+              </>
+            )}
+          </NavLink>
+        )}
         <NavLink to="players" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <UserSearch size={22} />
           <span>Players</span>

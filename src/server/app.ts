@@ -510,6 +510,11 @@ export function createApp(opts: AppOptions) {
     res.json(await service.scores(req.params.id));
   });
 
+  api.get('/leagues/:id/live', async (req, res) => {
+    const week = typeof req.query.week === 'string' && req.query.week ? intParam(req.query.week, 'week') : undefined;
+    res.json(await service.live(req.params.id, week));
+  });
+
   api.use((_req, _res, next) => next(notFound('Unknown API route.')));
 
   app.use('/api', api);

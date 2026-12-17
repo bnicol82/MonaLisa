@@ -1,0 +1,288 @@
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, RefreshCw } from 'lucide-react';
+import { useApi } from '../hooks';
+import { useLeague } from './LeagueLayout';
+import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
+import { PlayerRow, type StatCell } from '../components/PlayerRow';
+import { PlayerSheet } from '../components/PlayerSheet';
+import { GameMeta, fmtKickoff } from '../components/GameMeta';
+import { STARTER_SLOTS } from '../../shared/rules';
+import { fmtPts1, fmtTime } from '../format';
+import type { GameStatus, LiveResponse, LiveTeam, PlayerInfo, TeamSummary } from '../../shared/types';
+
+/** Game day: live points, who's left to play, and projected finals for every team. */
+export function LivePage() {
+  const { league } = useLeague();
+  const [week, setWeek] = useState<number | null>(null);
+  const [pollMs, setPollMs] = useState(60_000);
+  const live = useApi<LiveResponse>(`/leagues/${league.id}/live${week ? `?week=${week}` : ''}`, pollMs);
+  const [open, setOpen] = useState<Set<number>>(() => new Set(league.myTeamId != null ? [league.myTeamId] : []));
+  const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const teamById = useMemo(() => new Map(league.teams.map((t) => [t.id, t])), [league.teams]);
+
+  const data = live.data;
+  const nextPoll = (data?.refreshIn ?? 60) * 1000;
+  if (nextPoll !== pollMs) setPollMs(nextPoll);
+
+  if (live.error && !data) return <ErrorNote error={live.error} />;
+  if (!data) return <Loading label="Loading game day…" />;
+
+  const gamesByTeam: Record<string, GameStatus> = Object.fromEntries(data.games.flatMap((g) => [[g.home, g], [g.away, g]]));
+  const anyLive = data.games.some((g) => g.state === 'in');
+  // Weeks worth showing: every week that has started, plus the next one.
+  const shown = league.weeks.filter((w, i) => w.locked || i === league.weeks.findIndex((x) => !x.locked));
+  const toggle = (id: number) =>
+    setOpen((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  return (
+    <div className="stack">
+      {shown.length > 1 && (
+        <div className="week-strip" role="tablist" aria-label="Week">
+          {shown.map((w) => (
+            <button
+              key={w.week}
+              role="tab"
+              aria-selected={w.week === data.week}
+              className={`week-chip ${w.week === data.week ? 'on' : ''}`}
+              onClick={() => setWeek(w.week)}
+            >
+              <span>{w.label}</span>
+              <strong>{w.locked && !w.closed ? <span className="next">Live</span> : w.locked ? 'Final' : 'Next'}</strong>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {data.warnings.map((w) => (
+        <p key={w} className="warn">
+          {w}
+        </p>
+      ))}
+
+      <Card
+        className="flush"
+        title={data.label}
+        actions={
+          <span className="row" style={{ gap: 8 }}>
+            {anyLive ? <span className="pill-live">Live</span> : <span className="muted small">{statusLine(data)}</span>}
+            <button className="icon-btn sm" aria-label="Refresh" onClick={() => void live.reload()}>
+              <RefreshCw size={15} />
+            </button>
+          </span>
+        }
+      >
+        {data.teams.length === 0 ? (
+          <Empty emoji="🖼️" title="No teams yet" />
+        ) : (
+          <ol className="leaderboard live-board">
+            {data.teams.map((row, i) => {
+              const team = teamById.get(row.teamId);
+              if (!team) return null;
+              const expanded = open.has(row.teamId);
+              return (
+                <li key={row.teamId}>
+                  <button
+                    type="button"
+                    className={`leader ${team.id === league.myTeamId ? 'mine' : ''}`}
+                    aria-expanded={expanded}
+                    onClick={() => toggle(row.teamId)}
+                  >
+                    <span className="rank">{i + 1}</span>
+                    <TeamAvatar team={team} size={40} />
+                    <span className="who">
+                      <strong>{team.name}</strong>
+                      <span>{progressLine(row, data.locked)}</span>
+                      <ProgressDots row={row} />
+                    </span>
+                    <span className="total">
+                      {data.locked ? fmtPts1(row.points) : fmtPts1(row.projected)}
+                      <small>{data.locked ? (data.hasProjections && !data.closed ? `proj ${fmtPts1(row.projected)}` : 'pts') : 'proj'}</small>
+                    </span>
+                    <ChevronDown size={16} className={`faint chevron ${expanded ? 'up' : ''}`} aria-hidden="true" />
+                  </button>
+                  {expanded && (
+                    <div className="live-starters">
+                      {row.starters.map((s) => {
+                        const p = s.playerId ? data.players[s.playerId] : null;
+                        const tag = (
+                          <span className={`slot-tag ${s.slot === 0 ? 'sf' : ''}`} title={STARTER_SLOTS[s.slot]?.label}>
+                            {s.slot === 0 ? 'SUPER FLEX' : 'FLEX'}
+                          </span>
+                        );
+                        if (!p) {
+                          return (
+                            <div key={s.slot} className="player-row">
+                              {tag}
+                              <span className="empty-slot">Empty</span>
+                            </div>
+                          );
+                        }
+                        // Still to play: his projection. Playing: points so far and projected final. Done: points.
+                        const pts: StatCell = { label: 'pts', value: s.points, kind: s.points >= 20 ? 'hot' : undefined };
+                        const proj: StatCell = { label: 'proj', value: s.state === 'in' ? s.projected : s.projection, kind: 'proj' };
+                        const stats: StatCell[] = !data.locked || s.state === 'pre'
+                          ? [proj]
+                          : s.state === 'in' && data.hasProjections
+                            ? [pts, proj]
+                            : [pts];
+                        return (
+                          <PlayerRow
+                            key={s.slot}
+                            player={p}
+                            leading={tag}
+                            stats={stats}
+                            detail={<GameMeta team={p.team} games={data.games.length ? gamesByTeam : null} week={data.week} locked={false} />}
+                            onClick={() => setSheetPlayer(p)}
+                          />
+                        );
+                      })}
+                      <Link className="btn btn-small btn-ghost live-team-link" to={`../team/${row.teamId}`}>
+                        {team.id === league.myTeamId ? 'My team' : `${team.name}’s team`}
+                      </Link>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <p className="muted small" style={{ padding: '4px 16px 14px' }}>
+          Updated {fmtTime(data.updatedAt)}
+          {data.locked && data.hasProjections && !data.closed ? ' · projected finals add each player’s projection for the time left in his game' : ''}
+        </p>
+      </Card>
+
+      {data.locked && <IfItEndedNow data={data} teamById={teamById} myTeamId={league.myTeamId} />}
+
+      {data.games.length > 0 && <NflGames data={data} />}
+
+      {league.draftStatus === 'complete' && (
+        <Link to="../draft" className="btn btn-ghost btn-block">
+          <ListOrdered size={16} /> Draft board
+        </Link>
+      )}
+
+      <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />
+    </div>
+  );
+}
+
+function statusLine(data: LiveResponse): string {
+  if (!data.locked) {
+    const first = data.games[0];
+    return first ? `Kicks off ${fmtKickoff(first.kickoff)}` : 'Not started';
+  }
+  const left = data.games.filter((g) => g.state !== 'post').length;
+  if (data.games.length && left === 0) return 'Final';
+  return left ? `${left} game${left === 1 ? '' : 's'} left` : data.closed ? 'Locked' : 'Under way';
+}
+
+function progressLine(row: LiveTeam, started: boolean): string {
+  if (!started) return `${row.toPlay} to play`;
+  const parts = [row.playing ? `${row.playing} playing` : '', row.toPlay ? `${row.toPlay} to play` : '', row.done ? `${row.done} done` : ''];
+  return parts.filter(Boolean).join(' · ') || 'No starters';
+}
+
+/** One dot per starter: hollow = still to play, pulsing = playing, filled = done. */
+function ProgressDots({ row }: { row: LiveTeam }) {
+  return (
+    <span className="live-dots" aria-hidden="true">
+      {row.starters.map((s) => (
+        <span key={s.slot} className={`dot ${s.playerId ? s.state : 'empty'}`} />
+      ))}
+    </span>
+  );
+}
+
+/** Season standings if the week ended right now, with movement against last week. */
+function IfItEndedNow({ data, teamById, myTeamId }: { data: LiveResponse; teamById: Map<number, TeamSummary>; myTeamId: number | null }) {
+  const anyBefore = data.teams.some((t) => t.before !== 0);
+  if (!anyBefore) return null;
+  const was = new Map([...data.teams].sort((a, b) => b.before - a.before).map((t, i) => [t.teamId, i + 1]));
+  const rows = [...data.teams].sort((a, b) => b.before + b.points - (a.before + a.points));
+  return (
+    <Card className="flush" title={data.closed ? 'Season standings' : 'If it ended now'} actions={<span className="muted small">Season total</span>}>
+      <ol className="leaderboard">
+        {rows.map((row, i) => {
+          const team = teamById.get(row.teamId);
+          if (!team) return null;
+          const delta = (was.get(row.teamId) ?? i + 1) - (i + 1);
+          return (
+            <li key={row.teamId}>
+              <Link to={`../team/${row.teamId}`} className={`leader compact ${row.teamId === myTeamId ? 'mine' : ''}`}>
+                <span className="rank">{i + 1}</span>
+                <TeamAvatar team={team} size={32} />
+                <span className="who">
+                  <strong>{team.name}</strong>
+                  <span>
+                    {delta > 0 && (
+                      <span className="move up">
+                        <ArrowUp size={12} />
+                        {delta}
+                      </span>
+                    )}
+                    {delta < 0 && (
+                      <span className="move down">
+                        <ArrowDown size={12} />
+                        {-delta}
+                      </span>
+                    )}
+                    {delta === 0 && 'No change'}
+                  </span>
+                </span>
+                <span className="total">
+                  {fmtPts1(row.before + row.points)}
+                  <small>+{fmtPts1(row.points)}</small>
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
+  );
+}
+
+/** The week's NFL games, with how many league starters are in each. */
+function NflGames({ data }: { data: LiveResponse }) {
+  const starters = new Map<string, number>();
+  for (const t of data.teams) {
+    for (const s of t.starters) {
+      const team = s.playerId ? data.players[s.playerId]?.team : null;
+      if (team) starters.set(team, (starters.get(team) ?? 0) + 1);
+    }
+  }
+  return (
+    <Card title="NFL games">
+      <div className="nfl-games">
+        {data.games.map((g) => {
+          const ours = (starters.get(g.home) ?? 0) + (starters.get(g.away) ?? 0);
+          const lead = g.homeScore != null && g.awayScore != null ? Math.sign(g.homeScore - g.awayScore) : 0;
+          return (
+            <div key={g.id} className={`nfl-game ${g.state}`}>
+              <div className="nfl-game-row">
+                <span className={lead < 0 ? 'winning' : ''}>{g.away}</span>
+                <b>{g.awayScore ?? ''}</b>
+              </div>
+              <div className="nfl-game-row">
+                <span className={lead > 0 ? 'winning' : ''}>{g.home}</span>
+                <b>{g.homeScore ?? ''}</b>
+              </div>
+              <div className="nfl-game-status">
+                {g.state === 'in' && <span className="game-dot" aria-hidden="true" />}
+                {g.state === 'pre' ? fmtKickoff(g.kickoff) : g.detail}
+              </div>
+              {ours > 0 && <div className="nfl-game-ours">{ours} starter{ours === 1 ? '' : 's'}</div>}
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}

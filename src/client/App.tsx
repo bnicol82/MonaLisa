@@ -5,6 +5,7 @@ import { JoinPage } from './pages/Join';
 import { LeagueLayout } from './pages/LeagueLayout';
 import { StandingsPage } from './pages/Standings';
 import { TeamPage } from './pages/Team';
+import { LivePage } from './pages/Live';
 import { DraftPage } from './pages/Draft';
 import { PlayersPage } from './pages/Players';
 import { PlayoffsPage } from './pages/Playoffs';
@@ -36,6 +37,7 @@ export function App() {
             <Route index element={<StandingsPage />} />
             <Route path="team/:teamId" element={<TeamPage />} />
             <Route path="draft" element={<DraftPage />} />
+            <Route path="live" element={<LivePage />} />
             <Route path="players" element={<PlayersPage />} />
             <Route path="playoffs" element={<PlayoffsPage />} />
             <Route path="chat" element={<ChatPage />} />

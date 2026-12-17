@@ -52,6 +52,9 @@ import type {
   DraftStatus,
   GameStatus,
   LeagueDetail,
+  LiveResponse,
+  LiveStarter,
+  LiveState,
   LockMode,
   PlayerDetail,
   PlayerInfo,
@@ -1853,6 +1856,96 @@ export class LeagueService {
     return out;
   }
 
+  // ---------------------------------------------------------------- live
+
+  /**
+   * Game day: every team's starters for a week with points so far, whose games are still to come,
+   * and a projected final (points so far plus each player's projection for what's left of his game).
+   * Without a week, it shows the week under way, the one that just ended (for a day and a half), or
+   * the next one.
+   */
+  async live(leagueId: string, requested?: number): Promise<LiveResponse> {
+    const league = await this.league(leagueId);
+    const scoring = this.scoring(league);
+    const warnings: string[] = [];
+    const players = await this.playersOrEmpty();
+    if (players.size === 0) warnings.push('Player data is unavailable right now.');
+    const { weeks: allWeeks, games: lockGames } = await this.weeksWithGames(league);
+    const { lineups, rosters, teams, weeks } = await this.snapshotLockedWeeks(league, players, allWeeks);
+    const now = this.now().getTime();
+    const week = requested != null ? weeks.find((w) => w.week === requested) : liveWeek(weeks, now);
+    if (!week) throw notFound('That week isn’t part of this league.');
+
+    // The NFL games: already loaded for game-time locks, else fetched when the week is close.
+    const near = Math.abs(defaultLockTime(league.season, week.week).getTime() - now) < SCHEDULE_WINDOW_MS;
+    const games = lockGames.get(week.week) ?? (near ? await this.weekGames(league.season, week.week) : null) ?? [];
+    const gameOf = new Map(games.flatMap((g) => [[g.home, g] as const, [g.away, g] as const]));
+    const anyLive = games.some((g) => g.state === 'in');
+
+    const earlier = weeks.filter((w) => w.locked && w.week < week.week);
+    const [current, past, proj] = await Promise.all([
+      week.locked
+        ? this.sleeper.getWeekStats(league.season, week.week, this.finalSince(week), anyLive ? 60_000 : undefined).catch((err: Error) => {
+            warnings.push(`No stats yet (${err.message}).`);
+            return { stats: {} as Record<string, StatLine>, stale: false };
+          })
+        : Promise.resolve({ stats: {} as Record<string, StatLine>, stale: false }),
+      this.lockedWeekStats(league, earlier),
+      week.closed && games.length > 0 && games.every((g) => g.state === 'post') ? Promise.resolve(new Map<string, number>()) : this.projectedPoints(league, week.week, players),
+    ]);
+    if (current.stale) warnings.push('Showing saved stats: Sleeper couldn’t be reached.');
+    const pointsIn = (w: number, id: string, line = w === week.week ? current.stats[id] : past.stats.get(w)?.[id]) =>
+      computePoints(line, scoring, players.get(id)?.positions ?? []);
+
+    const used: Record<string, PlayerInfo> = {};
+    const liveTeams = teams.map((t) => {
+      const effective = this.effectiveLineups(weeks, this.toEntries(rosters.get(t.id) ?? [], players), lineups.get(t.id) ?? new Map());
+      const before = roundPoints(
+        earlier.reduce((sum, w) => sum + effective.get(w.week)!.slots.reduce((s, id) => s + (id ? pointsIn(w.week, id) : 0), 0), 0),
+      );
+      const starters: LiveStarter[] = effective.get(week.week)!.slots.map((id, slot) => {
+        if (!id) return { slot, playerId: null, points: 0, projection: null, projected: 0, state: 'unknown' as LiveState };
+        const p = players.get(id);
+        if (p) used[id] = p;
+        const points = week.locked ? roundPoints(pointsIn(week.week, id)) : 0;
+        const projection = proj.has(id) ? roundPoints(proj.get(id)!) : null;
+        const game = p?.team ? gameOf.get(p.team) : undefined;
+        const state: LiveState = game ? game.state : games.length > 0 ? 'bye' : 'unknown';
+        // Share of his game still to play: all of it before kickoff, none once it's over (or he has no game).
+        const remaining =
+          state === 'pre' ? 1 : state === 'in' ? (game?.remaining ?? 0.5) : state === 'unknown' ? (week.locked ? 0 : 1) : 0;
+        return { slot, playerId: id, points, projection, projected: roundPoints(points + (projection ?? 0) * remaining), state };
+      });
+      const count = (states: LiveState[]) => starters.filter((s) => s.playerId && states.includes(s.state)).length;
+      return {
+        teamId: t.id,
+        points: roundPoints(starters.reduce((s, x) => s + x.points, 0)),
+        projected: roundPoints(starters.reduce((s, x) => s + x.projected, 0)),
+        before,
+        toPlay: count(week.locked ? ['pre'] : ['pre', 'unknown']),
+        playing: count(['in']),
+        done: count(week.locked ? ['post', 'bye', 'unknown'] : ['post', 'bye']),
+        starters,
+      };
+    });
+    liveTeams.sort((a, b) => (week.locked ? b.points - a.points : 0) || b.projected - a.projected || a.teamId - b.teamId);
+
+    const soon = games.some((g) => g.state === 'pre' && Date.parse(g.kickoff) - now < 15 * 60_000);
+    return {
+      week: week.week,
+      label: week.label,
+      locked: week.locked,
+      closed: week.closed,
+      teams: liveTeams,
+      games: [...games].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff) || a.id.localeCompare(b.id)),
+      players: used,
+      hasProjections: proj.size > 0,
+      warnings,
+      updatedAt: this.now().toISOString(),
+      refreshIn: anyLive ? 30 : soon ? 60 : 300,
+    };
+  }
+
   // ---------------------------------------------------------------- chat
 
   async chat(leagueId: string, limit = 150): Promise<ChatResponse> {
@@ -2383,6 +2476,16 @@ function waiverTurnTeam(row: WaiverRow): number | null {
 const UNAVAILABLE = new Set(['IR', 'Out', 'PUP', 'Sus', 'NA', 'DNR']);
 
 /** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+/** Game day's default week: one under way, else one that ended in the last day and a half, else the next. */
+function liveWeek(weeks: WeekInfo[], now: number): WeekInfo | undefined {
+  const underway = weeks.find((w) => w.locked && !w.closed);
+  if (underway) return underway;
+  const last = [...weeks].reverse().find((w) => w.locked);
+  const lastEnd = last ? Date.parse(last.closeAt ?? last.lockAt ?? '') : NaN;
+  if (last && Number.isFinite(lastEnd) && now < lastEnd + 36 * 3_600_000) return last;
+  return weeks.find((w) => !w.closed) ?? last ?? weeks[0];
+}
+
 /** The week lineups are being set for: the first one still open (some games may have started). */
 function nextWeek(weeks: WeekInfo[]): number | null {
   return weeks.find((w) => !w.closed)?.week ?? null;

@@ -72,6 +72,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
 
 - **Phone-first, dark UI** with a bottom tab bar (League · My team · Draft · Players · Playoffs · Chat); on a wide screen the
   tabs move to the top. Player photos and NFL logos come from Sleeper's image CDN, with initials as a fallback.
+- **Live** (replaces the Draft tab once the draft is done): game day for the week under way. Every team's live
+  points, a dot per starter (still to play, playing, done), and a projected final: points so far plus each
+  player's projection for the share of his game still to play. Tap a team for its starters with opponent, kickoff
+  or live score; "If it ended now" shows the season standings with this week's points; NFL games lists every game
+  and how many league starters are in it. It refreshes every 30 seconds while games are on. The draft board stays
+  a tap away.
 - **League**: a top-3 podium, a leaderboard with rank movement since the last locked week, per-week score bars and
   next week's projections, and weekly awards (Masterpiece of the week, Renaissance man, Starving artist, Forgery)
   that can be shared.
