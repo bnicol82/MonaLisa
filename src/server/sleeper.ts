@@ -1,13 +1,13 @@
 /**
  * Thin, cached client for the public Sleeper API (https://docs.sleeper.com).
  * No auth is needed. Sleeper asks clients to stay under 1000 calls/minute and to
- * fetch the full player list at most once a day, so both are cached in SQLite.
+ * fetch the full player list at most once a day, so both are cached in the database.
  */
-import type { DB } from './db';
-import type { PlayerInfo, SleeperLeaguePreview, SleeperLeagueSummary } from '../shared/types';
-import { isPosition } from '../shared/rules';
-import { normalizeScoring, type StatLine } from '../shared/scoring';
-import { toSleeperWeek } from '../shared/weeks';
+import { one, type DB } from './db.js';
+import type { PlayerInfo, SleeperLeaguePreview, SleeperLeagueSummary } from '../shared/types.js';
+import { isPosition } from '../shared/rules.js';
+import { normalizeScoring, type StatLine } from '../shared/scoring.js';
+import { toSleeperWeek } from '../shared/weeks.js';
 
 export type FetchJson = (url: string) => Promise<unknown>;
 
@@ -116,9 +116,11 @@ export class SleeperClient {
     fresh: number | ((fetchedAt: number) => boolean),
     load: () => Promise<T>,
   ): Promise<{ value: T; stale: boolean }> {
-    const row = this.db.prepare('SELECT value, fetched_at FROM cache WHERE key = ?').get(key) as
-      | { value: string; fetched_at: number }
-      | undefined;
+    const row = await one<{ value: string; fetched_at: number }>(
+      this.db,
+      'SELECT value, fetched_at FROM cache WHERE key = $1',
+      [key],
+    );
     const isFresh = typeof fresh === 'number' ? (at: number) => this.now() - at < fresh : fresh;
     if (row && isFresh(row.fetched_at)) return { value: JSON.parse(row.value) as T, stale: false };
 
@@ -129,9 +131,11 @@ export class SleeperClient {
     }
     try {
       const value = await pending;
-      this.db
-        .prepare('INSERT INTO cache (key, value, fetched_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, fetched_at = excluded.fetched_at')
-        .run(key, JSON.stringify(value), this.now());
+      await this.db.query(
+        `INSERT INTO cache (key, value, fetched_at) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, fetched_at = excluded.fetched_at`,
+        [key, JSON.stringify(value), this.now()],
+      );
       return { value, stale: false };
     } catch (err) {
       if (row) return { value: JSON.parse(row.value) as T, stale: true };

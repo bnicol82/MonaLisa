@@ -18,22 +18,24 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "mock:sleeper": "tsx scripts/mock-sleeper.ts",
-    "dev:mock": "SLEEPER_BASE_URL=http://localhost:4010/v1 concurrently -k -n mock,api,web -c gray,blue,magenta \"npm:mock:sleeper\" \"npm:dev:api\" \"npm:dev:web\""
+    "dev:mock": "SLEEPER_BASE_URL=http://localhost:4010/v1 concurrently -k -n mock,api,web -c gray,blue,magenta \"npm:mock:sleeper\" \"npm:dev:api\" \"npm:dev:web\"",
+    "build:vercel": "vite build && node scripts/build-vercel.mjs"
   },
   "dependencies": {
-    "better-sqlite3": "^13.2.0",
+    "@electric-sql/pglite": "^0.6.3",
     "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^9.6.0",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/supertest": "^7.2.1",

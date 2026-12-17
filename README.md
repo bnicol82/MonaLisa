@@ -59,19 +59,42 @@ starters including a dedicated K and DEF, because Sleeper has no flex slot that 
 uses the four-starter format above instead (one QB/RB/WR/TE + three RB/WR/TE/K/DEF + bench). Sleeper's start week
 (week 1) is not copied; Mona Lisa leagues default to week 16.
 
-## Running it
+## Deploying on Vercel with Neon (works from a phone)
 
-Requires Node 20+.
+The repo is ready for Vercel: `vercel.json` runs `npm run build:vercel`, which builds the web app and bundles the API
+into one serverless function. League data lives in a Neon Postgres database; the tables are created automatically on
+the first request.
+
+1. Go to [vercel.com](https://vercel.com), sign in with GitHub, tap **Add New… → Project** and import
+   `bnicol82/MonaLisa` (if it isn't listed, use **Adjust GitHub App Permissions** to give Vercel access to the repo).
+   Keep the suggested settings and tap **Deploy**. The site loads, but it says the database isn't connected yet.
+2. In the project, open **Storage → Create Database → Neon** (Serverless Postgres). The free plan is plenty. Pick a
+   US East region (Vercel functions run in Washington, D.C. by default) and connect it to the project for all
+   environments. This adds `DATABASE_URL` to the project.
+3. Open **Deployments**, tap **⋯** on the latest one and choose **Redeploy**, so the new setting is picked up.
+4. Open the site, tap **Create a league**, enter `BornClutch` and pick the Mona Lisa league. Share the invite code
+   with the other managers.
+
+Every push to the branch Vercel watches redeploys the site. Nothing else needs configuring; `SLEEPER_BASE_URL` is
+only for testing.
+
+## Running it locally
+
+Requires Node 20+. Without `DATABASE_URL` the server uses an embedded Postgres (PGlite) stored in `./data/pglite`,
+so there is nothing to install.
 
 ```bash
 npm install
 npm run dev          # API on :3001, web app on http://localhost:5173 (talks to the real Sleeper API)
 npm run dev:mock     # same, against a local fake Sleeper API — handy offline
-npm test             # unit + API tests
+npm test             # unit + API tests (in-memory Postgres)
 npm run typecheck
 ```
 
-Production:
+`TEST_DATABASE_URL=postgres://… npm test` runs the API tests against a real Postgres server instead; each test
+creates its own database there.
+
+Self-hosted production (any Node host; set `DATABASE_URL` or keep `PGLITE_DIR` on a persistent disk):
 
 ```bash
 npm run build
@@ -80,25 +103,24 @@ npm start            # serves the API and the built web app on $PORT (default 30
 
 | Variable | Default | |
 | --- | --- | --- |
-| `PORT` | `3001` | |
-| `DATABASE_PATH` | `./data/monalisa.db` | SQLite file — put it on a persistent disk |
+| `DATABASE_URL` | — | Postgres connection string (Neon on Vercel). `POSTGRES_URL` also works |
+| `PGLITE_DIR` | `./data/pglite` | Embedded database folder, used when `DATABASE_URL` is not set |
+| `PORT` | `3001` | Local/self-hosted only |
 | `SLEEPER_BASE_URL` | `https://api.sleeper.app/v1` | |
-| `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS |
+| `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS (always on for Vercel) |
 
 Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
 requests use `HTTPS_PROXY`.
-
-Any host with a persistent disk works (Fly.io volume, Render disk, Railway volume, a small VPS). Serverless hosts
-without a disk won't keep the SQLite file.
 
 ## Project layout
 
 ```
 src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts
-src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client), db.ts
+src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
+              db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function)
 src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, settings
 tests/        Vitest: rules, weeks, scoring, lineups, and end-to-end API tests against a fake Sleeper
-scripts/      mock-sleeper.ts — fake Sleeper API for local development
+scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-vercel.mjs — Vercel build output
 ```
 
 ## Sleeper endpoints used

@@ -1,4 +1,4 @@
-import { STARTER_COUNT, STARTER_SLOTS, isEligibleForSlot } from './rules';
+import { STARTER_COUNT, STARTER_SLOTS, isEligibleForSlot } from './rules.js';
 
 /** A lineup is the ordered starter slots; anything else on the roster is on the bench. */
 export type LineupSlots = (string | null)[];

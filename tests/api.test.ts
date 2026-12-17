@@ -1,5 +1,6 @@
 import request from 'supertest';
-import { openDatabase } from '../src/server/db';
+import pg from 'pg';
+import { createPgDatabase, createPgliteDatabase, type DB } from '../src/server/db';
 import { SleeperClient, type FetchJson } from '../src/server/sleeper';
 import { createApp } from '../src/server/app';
 
@@ -59,8 +60,33 @@ function fakeSleeper() {
   return { fetchJson, calls };
 }
 
-function setup(nowIso = '2026-12-17T12:00:00Z') {
-  const db = openDatabase(':memory:');
+const open: DB[] = [];
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((db) => db.close()));
+});
+
+/**
+ * Each test gets an empty database: in-memory PGlite by default, or a new database on the
+ * Postgres server named by TEST_DATABASE_URL (to exercise the same driver Neon uses).
+ */
+let dbCount = 0;
+async function freshDatabase(): Promise<DB> {
+  const serverUrl = process.env.TEST_DATABASE_URL;
+  if (!serverUrl) return createPgliteDatabase();
+  const name = `mona_lisa_test_${process.pid}_${++dbCount}`;
+  const admin = new pg.Client({ connectionString: serverUrl });
+  await admin.connect();
+  await admin.query(`DROP DATABASE IF EXISTS ${name}`);
+  await admin.query(`CREATE DATABASE ${name}`);
+  await admin.end();
+  const url = new URL(serverUrl);
+  url.pathname = `/${name}`;
+  return createPgDatabase(url.toString());
+}
+
+async function setup(nowIso = '2026-12-17T12:00:00Z') {
+  const db = await freshDatabase();
+  open.push(db);
   const fake = fakeSleeper();
   let now = new Date(nowIso);
   const sleeper = new SleeperClient(db, 'https://api.sleeper.app/v1', fake.fetchJson, () => now.getTime());
@@ -72,7 +98,7 @@ const commish = { name: 'Leonardo', managerName: 'Da Vinci', pin: '1503' };
 
 describe('Mona Lisa API', () => {
   it('serves league rules in /meta', async () => {
-    const { app } = setup();
+    const { app } = await setup();
     const res = await request(app).get('/api/meta').expect(200);
     expect(res.body.defaultStartWeek).toBe(16);
     expect(res.body.maxTeams).toBe(8);
@@ -88,7 +114,7 @@ describe('Mona Lisa API', () => {
   });
 
   it('creates a league with the defaults and signs the creator in', async () => {
-    const { app } = setup();
+    const { app } = await setup();
     const agent = request.agent(app);
     const created = await agent
       .post('/api/leagues')
@@ -116,12 +142,12 @@ describe('Mona Lisa API', () => {
   });
 
   it('rejects leagues over 8 managers', async () => {
-    const { app } = setup();
+    const { app } = await setup();
     await request(app).post('/api/leagues').send({ name: 'Big', season: 2026, maxTeams: 10, team: commish }).expect(400);
   });
 
   it('runs a league end to end: join, draft, lineups, locks and scoring', async () => {
-    const { app, setNow } = setup();
+    const { app, setNow } = await setup();
     const c = request.agent(app);
     const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
     const detail = (await c.get(`/api/leagues/${leagueId}`)).body;
@@ -204,7 +230,7 @@ describe('Mona Lisa API', () => {
   });
 
   it('logs in with a PIN and throttles guesses', async () => {
-    const { app } = setup();
+    const { app } = await setup();
     const c = request.agent(app);
     const { leagueId, teamId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, team: commish })).body;
     const other = request.agent(app);
@@ -216,7 +242,7 @@ describe('Mona Lisa API', () => {
   });
 
   it('imports settings, members and rosters from a Sleeper league', async () => {
-    const { app } = setup();
+    const { app } = await setup();
     const found = (await request(app).get('/api/sleeper/leagues?username=BornClutch&season=2026').expect(200)).body;
     expect(found.leagues).toEqual([expect.objectContaining({ leagueId: '999', name: 'Mona Lisa' })]);
 
@@ -256,7 +282,7 @@ describe('Mona Lisa API', () => {
   });
 
   it('uses Sleeper post weeks for the postseason and caches final weeks', async () => {
-    const { app, fake, setNow } = setup();
+    const { app, fake, setNow } = await setup();
     const c = request.agent(app);
     const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, startWeek: 19, team: commish })).body;
     setNow('2027-03-01T00:00:00Z'); // everything locked and final

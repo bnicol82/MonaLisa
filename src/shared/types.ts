@@ -1,5 +1,5 @@
 /** Shapes shared by the API and the web client. */
-import type { ScoringSettings } from './scoring';
+import type { ScoringSettings } from './scoring.js';
 
 export interface PlayerInfo {
   id: string;

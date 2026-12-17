@@ -1,8 +1,18 @@
-import Database from 'better-sqlite3';
-import fs from 'node:fs';
-import path from 'node:path';
+/**
+ * Postgres access. In production (Vercel) this is Neon via DATABASE_URL; locally and in
+ * tests it falls back to PGlite, an embedded Postgres, so no database server is needed.
+ */
+import pg from 'pg';
 
-export type DB = Database.Database;
+export interface Queryable {
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+}
+
+export interface DB extends Queryable {
+  /** Run `fn` in a transaction; it commits when `fn` resolves and rolls back if it throws. */
+  tx<T>(fn: (q: Queryable) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS leagues (
@@ -12,25 +22,25 @@ CREATE TABLE IF NOT EXISTS leagues (
   start_week        INTEGER NOT NULL,
   max_teams         INTEGER NOT NULL,
   bench_slots       INTEGER NOT NULL,
-  bench_auto        INTEGER NOT NULL DEFAULT 1,
+  bench_auto        SMALLINT NOT NULL DEFAULT 1,
   scoring_json      TEXT NOT NULL,
   scoring_source    TEXT NOT NULL,
   sleeper_league_id TEXT,
   invite_code       TEXT NOT NULL UNIQUE,
-  allow_free_agency INTEGER NOT NULL DEFAULT 1,
+  allow_free_agency SMALLINT NOT NULL DEFAULT 1,
   draft_status      TEXT NOT NULL DEFAULT 'pre',
   created_at        TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS teams (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  id              SERIAL PRIMARY KEY,
   league_id       TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
   name            TEXT NOT NULL,
   manager_name    TEXT NOT NULL,
   sleeper_user_id TEXT,
   avatar          TEXT,
   pin_hash        TEXT,
-  is_commissioner INTEGER NOT NULL DEFAULT 0,
+  is_commissioner SMALLINT NOT NULL DEFAULT 0,
   draft_slot      INTEGER,
   created_at      TEXT NOT NULL
 );
@@ -42,6 +52,7 @@ CREATE TABLE IF NOT EXISTS roster_players (
   player_id    TEXT NOT NULL,
   acquired_via TEXT NOT NULL,
   acquired_at  TEXT NOT NULL,
+  seq          SERIAL,
   PRIMARY KEY (league_id, player_id)
 );
 CREATE INDEX IF NOT EXISTS roster_team ON roster_players(team_id);
@@ -71,7 +82,7 @@ CREATE TABLE IF NOT EXISTS draft_picks (
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  id             SERIAL PRIMARY KEY,
   league_id      TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
   team_id        INTEGER NOT NULL,
   type           TEXT NOT NULL,
@@ -91,20 +102,133 @@ CREATE TABLE IF NOT EXISTS session_teams (
   PRIMARY KEY (token, team_id)
 );
 
+CREATE TABLE IF NOT EXISTS login_failures (
+  key TEXT NOT NULL,
+  at  DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS login_failures_key ON login_failures(key, at);
+
 CREATE TABLE IF NOT EXISTS cache (
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,
-  fetched_at INTEGER NOT NULL
+  fetched_at DOUBLE PRECISION NOT NULL
 );
 `;
 
-export function openDatabase(file: string): DB {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  const db = new Database(file);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.exec(SCHEMA);
-  return db;
+// COUNT(*) and other int8 values come back as strings by default; they are small here.
+pg.types.setTypeParser(20, (v: string) => Number(v));
+
+/**
+ * Create the schema before the first query. `CREATE ... IF NOT EXISTS` is safe to run on
+ * every cold start, and concurrent first runs are serialized with an advisory lock. The whole
+ * string is sent as one simple query, which Postgres runs as one transaction, so the
+ * transaction-level lock is released even if a statement fails (and works through a pooler).
+ */
+function withSchema(raw: DB, exec: (sql: string) => Promise<void>): DB {
+  let ready: Promise<void> | null = null;
+  const ensure = () =>
+    (ready ??= exec(`SELECT pg_advisory_xact_lock(7041503); ${SCHEMA}`).catch((err) => {
+      ready = null;
+      throw err;
+    }));
+  return {
+    async query(sql, params) {
+      await ensure();
+      return raw.query(sql, params);
+    },
+    async tx(fn) {
+      await ensure();
+      return raw.tx(fn);
+    },
+    close: () => raw.close(),
+  };
+}
+
+/** A pooled connection that the server closed while it sat idle (Neon does this when it sleeps). */
+function isDroppedConnection(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : '';
+  const code = (err as { code?: string } | null)?.code;
+  return code === 'ECONNRESET' || code === 'EPIPE' || /Connection terminated|connection.*closed/i.test(message);
+}
+
+/** Neon (or any Postgres) through node-postgres. */
+export function createPgDatabase(connectionString: string): DB {
+  const pool = new pg.Pool({ connectionString, max: 5, idleTimeoutMillis: 10_000 });
+  // An idle client that loses its connection emits 'error' on the pool; without a listener
+  // that would crash the process. The pool drops the client and opens a new one when needed.
+  pool.on('error', (err) => console.warn('Postgres connection dropped:', err.message));
+  const raw: DB = {
+    async query(sql, params) {
+      try {
+        return (await pool.query(sql, params as unknown[])).rows;
+      } catch (err) {
+        // Single statements are safe to retry once on a fresh connection.
+        if (!isDroppedConnection(err)) throw err;
+        return (await pool.query(sql, params as unknown[])).rows;
+      }
+    },
+    async tx(fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await fn({ query: async (sql, params) => (await client.query(sql, params as unknown[])).rows });
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    close: () => pool.end(),
+  };
+  return withSchema(raw, async (sql) => {
+    await pool.query(sql);
+  });
+}
+
+/** Embedded Postgres (PGlite): in memory, or persisted to `dataDir`. */
+export async function createPgliteDatabase(dataDir?: string): Promise<DB> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  if (dataDir) {
+    const fs = await import('node:fs');
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const lite = new PGlite(dataDir);
+  // PGlite runs one statement at a time; serialize work so transactions don't interleave.
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = chain.then(fn, fn);
+    chain = next.catch(() => {});
+    return next;
+  };
+  const raw: DB = {
+    query: (sql, params) => serial(async () => (await lite.query(sql, params as unknown[])).rows as never),
+    tx: (fn) =>
+      serial(() =>
+        lite.transaction((t) => fn({ query: async (sql, params) => (await t.query(sql, params as unknown[])).rows as never })),
+      ),
+    close: () => lite.close(),
+  };
+  return withSchema(raw, async (sql) => {
+    await serial(() => lite.exec(sql).then(() => undefined));
+  });
+}
+
+/** DATABASE_URL (Vercel + Neon sets it) → Postgres; otherwise an embedded database. */
+export async function openDatabase(env: NodeJS.ProcessEnv = process.env): Promise<DB> {
+  const url = env.DATABASE_URL ?? env.POSTGRES_URL;
+  if (url) return createPgDatabase(url);
+  return createPgliteDatabase(env.PGLITE_DIR ?? './data/pglite');
+}
+
+export async function one<T>(q: Queryable, sql: string, params?: unknown[]): Promise<T | undefined> {
+  return (await q.query<T>(sql, params))[0];
+}
+
+export function isUniqueViolation(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'code' in err && (err as { code: string }).code === '23505');
 }
 
 export function nowIso(): string {

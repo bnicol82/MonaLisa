@@ -2,16 +2,22 @@
  * League logic: creation, teams, weekly lineups and locks, the snake draft,
  * free-agent moves, Sleeper imports and scoring.
  */
-import type { DB } from './db';
-import { nowIso } from './db';
-import { SleeperClient } from './sleeper';
-import { hashPin, randomCode, randomId, verifyPin } from './auth';
-import { badRequest, conflict, forbidden, notFound } from './errors';
-import { POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules';
-import { computePoints, roundPoints, DEFAULT_SCORING_PRESET, SCORING_PRESETS, type ScoringPreset, type ScoringSettings } from '../shared/scoring';
-import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks';
-import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup';
-import { shuffle, snakeOrder } from '../shared/draft';
+import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js';
+import { SleeperClient } from './sleeper.js';
+import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
+import { badRequest, conflict, forbidden, notFound } from './errors.js';
+import { POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
+import {
+  computePoints,
+  roundPoints,
+  DEFAULT_SCORING_PRESET,
+  SCORING_PRESETS,
+  type ScoringPreset,
+  type ScoringSettings,
+} from '../shared/scoring.js';
+import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
+import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
+import { shuffle, snakeOrder } from '../shared/draft.js';
 import type {
   DraftState,
   DraftStatus,
@@ -24,7 +30,7 @@ import type {
   TeamWeekScore,
   TeamWeekView,
   WeekInfo,
-} from '../shared/types';
+} from '../shared/types.js';
 
 /** A week's stats are treated as final (stat corrections included) this long after it locks. */
 export const WEEK_FINAL_AFTER_MS = 7 * 86_400_000;
@@ -59,6 +65,12 @@ export interface TeamRow {
   created_at: string;
 }
 
+interface RosterRow {
+  team_id: number;
+  player_id: string;
+  acquired_via: string;
+}
+
 export interface Actor {
   teamId: number | null;
   isCommissioner: boolean;
@@ -80,6 +92,8 @@ export interface CreateLeagueInput {
   team: { name: string; managerName: string; pin: string };
 }
 
+type SavedLineups = Map<number, LineupSlots>; // week → slots
+
 export class LeagueService {
   constructor(
     readonly db: DB,
@@ -89,30 +103,24 @@ export class LeagueService {
 
   // ------------------------------------------------------------------ reads
 
-  league(id: string): LeagueRow {
-    const row = this.db.prepare('SELECT * FROM leagues WHERE id = ?').get(id) as LeagueRow | undefined;
+  async league(id: string, q: Queryable = this.db): Promise<LeagueRow> {
+    const row = await one<LeagueRow>(q, 'SELECT * FROM leagues WHERE id = $1', [id]);
     if (!row) throw notFound('League not found.');
     return row;
   }
 
-  leagueByInvite(code: string): LeagueRow {
-    const row = this.db.prepare('SELECT * FROM leagues WHERE invite_code = ?').get(code.trim().toUpperCase()) as
-      | LeagueRow
-      | undefined;
+  async leagueByInvite(code: string): Promise<LeagueRow> {
+    const row = await one<LeagueRow>(this.db, 'SELECT * FROM leagues WHERE invite_code = $1', [code.trim().toUpperCase()]);
     if (!row) throw notFound('No league uses that invite code.');
     return row;
   }
 
-  teams(leagueId: string): TeamRow[] {
-    return this.db
-      .prepare('SELECT * FROM teams WHERE league_id = ? ORDER BY COALESCE(draft_slot, 999), id')
-      .all(leagueId) as TeamRow[];
+  teams(leagueId: string, q: Queryable = this.db): Promise<TeamRow[]> {
+    return q.query<TeamRow>('SELECT * FROM teams WHERE league_id = $1 ORDER BY COALESCE(draft_slot, 999), id', [leagueId]);
   }
 
-  team(leagueId: string, teamId: number): TeamRow {
-    const row = this.db.prepare('SELECT * FROM teams WHERE id = ? AND league_id = ?').get(teamId, leagueId) as
-      | TeamRow
-      | undefined;
+  async team(leagueId: string, teamId: number, q: Queryable = this.db): Promise<TeamRow> {
+    const row = await one<TeamRow>(q, 'SELECT * FROM teams WHERE id = $1 AND league_id = $2', [teamId, leagueId]);
     if (!row) throw notFound('Team not found.');
     return row;
   }
@@ -121,20 +129,22 @@ export class LeagueService {
     return JSON.parse(league.scoring_json) as ScoringSettings;
   }
 
-  actor(leagueId: string, teamId: number | null): Actor {
+  async actor(leagueId: string, teamId: number | null): Promise<Actor> {
     if (teamId == null) return { teamId: null, isCommissioner: false };
-    const row = this.db.prepare('SELECT is_commissioner FROM teams WHERE id = ? AND league_id = ?').get(teamId, leagueId) as
-      | { is_commissioner: number }
-      | undefined;
+    const row = await one<{ is_commissioner: number }>(
+      this.db,
+      'SELECT is_commissioner FROM teams WHERE id = $1 AND league_id = $2',
+      [teamId, leagueId],
+    );
     if (!row) return { teamId: null, isCommissioner: false };
     return { teamId, isCommissioner: row.is_commissioner === 1 };
   }
 
-  weeks(league: LeagueRow): WeekInfo[] {
-    const rows = this.db.prepare('SELECT week, lock_at FROM week_locks WHERE league_id = ?').all(league.id) as {
-      week: number;
-      lock_at: string | null;
-    }[];
+  async weeks(league: LeagueRow, q: Queryable = this.db): Promise<WeekInfo[]> {
+    const rows = await q.query<{ week: number; lock_at: string | null }>(
+      'SELECT week, lock_at FROM week_locks WHERE league_id = $1',
+      [league.id],
+    );
     const byWeek = new Map(rows.map((r) => [r.week, r.lock_at]));
     const now = this.now().getTime();
     return leagueWeeks(league.start_week).map((week) => {
@@ -147,12 +157,6 @@ export class LeagueService {
         locked: lockAt != null && Date.parse(lockAt) <= now,
       };
     });
-  }
-
-  private weekInfo(league: LeagueRow, week: number): WeekInfo {
-    const info = this.weeks(league).find((w) => w.week === week);
-    if (!info) throw badRequest(`${weekLabel(week)} is not part of this league.`);
-    return info;
   }
 
   toTeamSummary(t: TeamRow): TeamSummary {
@@ -168,10 +172,9 @@ export class LeagueService {
     };
   }
 
-  leagueDetail(id: string, myTeamId: number | null): LeagueDetail {
-    const league = this.league(id);
-    const actor = this.actor(id, myTeamId);
-    const weeks = this.weeks(league);
+  async leagueDetail(id: string, myTeamId: number | null): Promise<LeagueDetail> {
+    const league = await this.league(id);
+    const [actor, weeks, teams] = await Promise.all([this.actor(id, myTeamId), this.weeks(league), this.teams(id)]);
     return {
       id: league.id,
       name: league.name,
@@ -187,7 +190,7 @@ export class LeagueService {
       inviteCode: actor.teamId != null ? league.invite_code : null,
       allowFreeAgency: league.allow_free_agency === 1,
       draftStatus: league.draft_status,
-      teams: this.teams(id).map((t) => this.toTeamSummary(t)),
+      teams: teams.map((t) => this.toTeamSummary(t)),
       weeks,
       currentWeek: weeks.find((w) => !w.locked)?.week ?? null,
       myTeamId: actor.teamId,
@@ -217,20 +220,18 @@ export class LeagueService {
     const createdAt = nowIso();
 
     const importMembers = Boolean(input.sleeperLeagueId && input.importMembers && members.length > 0);
-    let me = importMembers ? members.find((m) => m.userId === input.mySleeperUserId) : undefined;
+    const me = importMembers ? members.find((m) => m.userId === input.mySleeperUserId) : undefined;
     if (importMembers && !me) throw badRequest('Pick which Sleeper manager you are.');
     // Keep the creator plus as many other members as fit in the league.
     const others = importMembers ? members.filter((m) => m !== me).slice(0, maxTeams - 1) : [];
+    const inviteCode = await this.uniqueInviteCode();
 
-    let myTeamId = 0;
-    const tx = this.db.transaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO leagues (id, name, season, start_week, max_teams, bench_slots, bench_auto, scoring_json,
-             scoring_source, sleeper_league_id, invite_code, allow_free_agency, draft_status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pre', ?)`,
-        )
-        .run(
+    const myTeamId = await this.db.tx(async (q) => {
+      await q.query(
+        `INSERT INTO leagues (id, name, season, start_week, max_teams, bench_slots, bench_auto, scoring_json,
+           scoring_source, sleeper_league_id, invite_code, allow_free_agency, draft_status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pre', $13)`,
+        [
           id,
           input.name.trim(),
           input.season,
@@ -241,33 +242,30 @@ export class LeagueService {
           JSON.stringify(scoring),
           scoringSource,
           input.sleeperLeagueId ?? null,
-          this.uniqueInviteCode(),
+          inviteCode,
           input.allowFreeAgency ? 1 : 0,
           createdAt,
-        );
-      this.seedWeekLocks(id, input.season, input.startWeek);
+        ],
+      );
+      await this.seedWeekLocks(q, id, input.season, input.startWeek);
 
-      const insertTeam = this.db.prepare(
-        `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      myTeamId = Number(
-        insertTeam.run(
-          id,
-          input.team.name.trim(),
-          input.team.managerName.trim(),
-          me?.userId ?? null,
-          me?.avatar ?? null,
-          hashPin(input.team.pin),
-          1,
-          createdAt,
-        ).lastInsertRowid,
-      );
+      const insertTeam = `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
+      const mine = await one<{ id: number }>(q, insertTeam, [
+        id,
+        input.team.name.trim(),
+        input.team.managerName.trim(),
+        me?.userId ?? null,
+        me?.avatar ?? null,
+        hashPin(input.team.pin),
+        1,
+        createdAt,
+      ]);
       for (const m of others) {
-        insertTeam.run(id, m.teamName ?? `Team ${m.displayName}`, m.displayName, m.userId, m.avatar, null, 0, createdAt);
+        await q.query(insertTeam, [id, m.teamName ?? `Team ${m.displayName}`, m.displayName, m.userId, m.avatar, null, 0, createdAt]);
       }
+      return mine!.id;
     });
-    tx();
 
     if (importMembers && input.importRosters) {
       await this.importSleeperRosters(id);
@@ -275,34 +273,39 @@ export class LeagueService {
     return { leagueId: id, teamId: myTeamId };
   }
 
-  private uniqueInviteCode(): string {
+  private async uniqueInviteCode(): Promise<string> {
     for (;;) {
       const code = randomCode(6);
-      if (!this.db.prepare('SELECT 1 FROM leagues WHERE invite_code = ?').get(code)) return code;
+      if (!(await one(this.db, 'SELECT 1 FROM leagues WHERE invite_code = $1', [code]))) return code;
     }
   }
 
-  private seedWeekLocks(leagueId: string, season: number, startWeek: number): void {
-    const insert = this.db.prepare('INSERT OR IGNORE INTO week_locks (league_id, week, lock_at) VALUES (?, ?, ?)');
-    for (const week of leagueWeeks(startWeek)) insert.run(leagueId, week, defaultLockTime(season, week).toISOString());
+  private async seedWeekLocks(q: Queryable, leagueId: string, season: number, startWeek: number): Promise<void> {
+    for (const week of leagueWeeks(startWeek)) {
+      await q.query('INSERT INTO week_locks (league_id, week, lock_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [
+        leagueId,
+        week,
+        defaultLockTime(season, week).toISOString(),
+      ]);
+    }
   }
 
-  updateSettings(
+  async updateSettings(
     leagueId: string,
     actor: Actor,
     patch: { name?: string; startWeek?: number; maxTeams?: number; benchSlots?: number | null; allowFreeAgency?: boolean },
-  ): void {
+  ): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
-    const preDraft = league.draft_status === 'pre' && this.rosterCount(leagueId) === 0;
-    const teamCount = this.teams(leagueId).length;
+    const league = await this.league(leagueId);
+    const [rosterCount, teams, weeks] = await Promise.all([this.rosterCount(leagueId), this.teams(leagueId), this.weeks(league)]);
+    const preDraft = league.draft_status === 'pre' && rosterCount === 0;
+    const teamCount = teams.length;
 
     const next = { ...league };
     if (patch.name !== undefined) next.name = patch.name.trim();
     if (patch.allowFreeAgency !== undefined) next.allow_free_agency = patch.allowFreeAgency ? 1 : 0;
     if (patch.startWeek !== undefined && patch.startWeek !== league.start_week) {
-      const firstLocked = this.weeks(league).find((w) => w.locked);
-      if (firstLocked) throw conflict('The start week can’t change once a week has locked.');
+      if (weeks.some((w) => w.locked)) throw conflict('The start week can’t change once a week has locked.');
       next.start_week = patch.startWeek;
     }
     if (patch.maxTeams !== undefined && patch.maxTeams !== league.max_teams) {
@@ -317,63 +320,72 @@ export class LeagueService {
       if (slots !== league.bench_slots && !preDraft) throw conflict('Bench size can’t change after the draft starts.');
       next.bench_slots = slots;
       next.bench_auto = auto ? 1 : 0;
-    } else if (next.bench_auto === 1) {
+    } else if (next.bench_auto === 1 && preDraft) {
       next.bench_slots = defaultBenchSlots(next.max_teams);
     }
 
-    this.db
-      .prepare(
-        `UPDATE leagues SET name = ?, start_week = ?, max_teams = ?, bench_slots = ?, bench_auto = ?, allow_free_agency = ?
-         WHERE id = ?`,
-      )
-      .run(next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, leagueId);
-    if (next.start_week !== league.start_week) this.seedWeekLocks(leagueId, league.season, next.start_week);
+    await this.db.tx(async (q) => {
+      await q.query(
+        `UPDATE leagues SET name = $1, start_week = $2, max_teams = $3, bench_slots = $4, bench_auto = $5, allow_free_agency = $6
+         WHERE id = $7`,
+        [next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, leagueId],
+      );
+      if (next.start_week !== league.start_week) await this.seedWeekLocks(q, leagueId, league.season, next.start_week);
+    });
   }
 
   async setLockTimes(leagueId: string, actor: Actor, locks: { week: number; lockAt: string | null }[]): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     const valid = new Set(leagueWeeks(league.start_week));
+    for (const { week, lockAt } of locks) {
+      if (!valid.has(week)) throw badRequest(`${weekLabel(week)} is not part of this league.`);
+      if (lockAt != null && Number.isNaN(Date.parse(lockAt))) throw badRequest(`Invalid lock time for ${weekLabel(week)}.`);
+    }
     const players = await this.playersOrEmpty();
     // Snapshot lineups for weeks that are locked now, before any lock moves.
-    this.snapshotLockedWeeks(league, players);
-    const upsert = this.db.prepare(
-      'INSERT INTO week_locks (league_id, week, lock_at) VALUES (?, ?, ?) ON CONFLICT(league_id, week) DO UPDATE SET lock_at = excluded.lock_at',
-    );
-    this.db.transaction(() => {
+    await this.snapshotLockedWeeks(league, players);
+    await this.db.tx(async (q) => {
       for (const { week, lockAt } of locks) {
-        if (!valid.has(week)) throw badRequest(`${weekLabel(week)} is not part of this league.`);
-        if (lockAt != null && Number.isNaN(Date.parse(lockAt))) throw badRequest(`Invalid lock time for ${weekLabel(week)}.`);
-        upsert.run(leagueId, week, lockAt == null ? null : new Date(lockAt).toISOString());
+        await q.query(
+          `INSERT INTO week_locks (league_id, week, lock_at) VALUES ($1, $2, $3)
+           ON CONFLICT (league_id, week) DO UPDATE SET lock_at = excluded.lock_at`,
+          [leagueId, week, lockAt == null ? null : new Date(lockAt).toISOString()],
+        );
       }
-    })();
-    this.snapshotLockedWeeks(this.league(leagueId), players);
+    });
+    await this.snapshotLockedWeeks(league, players);
   }
 
   async syncScoringFromSleeper(leagueId: string, actor: Actor, sleeperLeagueId?: string): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     const sid = sleeperLeagueId ?? league.sleeper_league_id;
     if (!sid) throw badRequest('This league isn’t linked to a Sleeper league.');
     const preview = await this.sleeper.getLeaguePreview(sid);
-    this.db
-      .prepare('UPDATE leagues SET scoring_json = ?, scoring_source = ?, sleeper_league_id = ? WHERE id = ?')
-      .run(JSON.stringify(preview.scoring), `sleeper:${preview.leagueId}`, preview.leagueId, leagueId);
+    await this.db.query('UPDATE leagues SET scoring_json = $1, scoring_source = $2, sleeper_league_id = $3 WHERE id = $4', [
+      JSON.stringify(preview.scoring),
+      `sleeper:${preview.leagueId}`,
+      preview.leagueId,
+      leagueId,
+    ]);
   }
 
-  setScoringPreset(leagueId: string, actor: Actor, preset: ScoringPreset): void {
+  async setScoringPreset(leagueId: string, actor: Actor, preset: ScoringPreset): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    this.league(leagueId);
-    this.db
-      .prepare('UPDATE leagues SET scoring_json = ?, scoring_source = ? WHERE id = ?')
-      .run(JSON.stringify(SCORING_PRESETS[preset].settings), `preset:${preset}`, leagueId);
+    await this.league(leagueId);
+    await this.db.query('UPDATE leagues SET scoring_json = $1, scoring_source = $2 WHERE id = $3', [
+      JSON.stringify(SCORING_PRESETS[preset].settings),
+      `preset:${preset}`,
+      leagueId,
+    ]);
   }
 
   // ------------------------------------------------------------------ teams
 
-  joinInfo(code: string) {
-    const league = this.leagueByInvite(code);
-    const teams = this.teams(league.id);
+  async joinInfo(code: string) {
+    const league = await this.leagueByInvite(code);
+    const teams = await this.teams(league.id);
     return {
       league: {
         id: league.id,
@@ -388,71 +400,80 @@ export class LeagueService {
     };
   }
 
-  join(code: string, input: { claimTeamId?: number | null; teamName?: string; managerName?: string; pin: string }): {
-    leagueId: string;
-    teamId: number;
-  } {
-    const league = this.leagueByInvite(code);
+  async join(
+    code: string,
+    input: { claimTeamId?: number | null; teamName?: string; managerName?: string; pin: string },
+  ): Promise<{ leagueId: string; teamId: number }> {
+    const league = await this.leagueByInvite(code);
     if (input.claimTeamId != null) {
-      const team = this.team(league.id, input.claimTeamId);
+      const team = await this.team(league.id, input.claimTeamId);
       if (team.pin_hash) throw conflict('That team has already been claimed. Sign in with its PIN instead.');
-      this.db
-        .prepare('UPDATE teams SET pin_hash = ?, name = ?, manager_name = ? WHERE id = ?')
-        .run(
-          hashPin(input.pin),
-          input.teamName?.trim() || team.name,
-          input.managerName?.trim() || team.manager_name,
-          team.id,
-        );
+      // Only claim if still unclaimed (guards against two people claiming at once).
+      const claimed = await this.db.query(
+        'UPDATE teams SET pin_hash = $1, name = $2, manager_name = $3 WHERE id = $4 AND pin_hash IS NULL RETURNING id',
+        [hashPin(input.pin), input.teamName?.trim() || team.name, input.managerName?.trim() || team.manager_name, team.id],
+      );
+      if (claimed.length === 0) throw conflict('That team has already been claimed. Sign in with its PIN instead.');
       return { leagueId: league.id, teamId: team.id };
     }
     if (!input.teamName?.trim() || !input.managerName?.trim()) throw badRequest('Team name and your name are required.');
     if (league.draft_status !== 'pre') throw conflict('The draft has started; ask the commissioner to add you.');
-    const count = this.teams(league.id).length;
-    if (count >= league.max_teams) throw conflict(`This league is full (${league.max_teams} teams).`);
-    const result = this.db
-      .prepare(
-        `INSERT INTO teams (league_id, name, manager_name, pin_hash, is_commissioner, created_at) VALUES (?, ?, ?, ?, 0, ?)`,
-      )
-      .run(league.id, input.teamName.trim(), input.managerName.trim(), hashPin(input.pin), nowIso());
-    return { leagueId: league.id, teamId: Number(result.lastInsertRowid) };
+    const teamId = await this.db.tx(async (q) => {
+      // Lock the league row so two joins can't both take the last spot.
+      await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [league.id]);
+      const count = await one<{ n: number }>(q, 'SELECT COUNT(*)::int AS n FROM teams WHERE league_id = $1', [league.id]);
+      if ((count?.n ?? 0) >= league.max_teams) throw conflict(`This league is full (${league.max_teams} teams).`);
+      const row = await one<{ id: number }>(
+        q,
+        `INSERT INTO teams (league_id, name, manager_name, pin_hash, is_commissioner, created_at)
+         VALUES ($1, $2, $3, $4, 0, $5) RETURNING id`,
+        [league.id, input.teamName!.trim(), input.managerName!.trim(), hashPin(input.pin), nowIso()],
+      );
+      return row!.id;
+    });
+    return { leagueId: league.id, teamId };
   }
 
-  checkPin(leagueId: string, teamId: number, pin: string): boolean {
-    const team = this.team(leagueId, teamId);
+  async checkPin(leagueId: string, teamId: number, pin: string): Promise<boolean> {
+    const team = await this.team(leagueId, teamId);
     if (!team.pin_hash) throw conflict('That team hasn’t been claimed yet. Use the league invite link to claim it.');
     return verifyPin(pin, team.pin_hash);
   }
 
-  updateTeam(leagueId: string, actor: Actor, teamId: number, patch: { name?: string; managerName?: string; pin?: string }): void {
+  async updateTeam(
+    leagueId: string,
+    actor: Actor,
+    teamId: number,
+    patch: { name?: string; managerName?: string; pin?: string },
+  ): Promise<void> {
     this.requireOwnerOrCommish(actor, teamId);
-    const team = this.team(leagueId, teamId);
-    this.db
-      .prepare('UPDATE teams SET name = ?, manager_name = ?, pin_hash = ? WHERE id = ?')
-      .run(
-        patch.name?.trim() || team.name,
-        patch.managerName?.trim() || team.manager_name,
-        patch.pin ? hashPin(patch.pin) : team.pin_hash,
-        teamId,
-      );
+    const team = await this.team(leagueId, teamId);
+    await this.db.query('UPDATE teams SET name = $1, manager_name = $2, pin_hash = $3 WHERE id = $4', [
+      patch.name?.trim() || team.name,
+      patch.managerName?.trim() || team.manager_name,
+      patch.pin ? hashPin(patch.pin) : team.pin_hash,
+      teamId,
+    ]);
   }
 
   /** Commissioner: release a team so its manager can claim it again with a new PIN. */
-  releaseTeam(leagueId: string, actor: Actor, teamId: number): void {
+  async releaseTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const team = this.team(leagueId, teamId);
+    const team = await this.team(leagueId, teamId);
     if (team.is_commissioner) throw conflict('The commissioner’s team can’t be released.');
-    this.db.prepare('UPDATE teams SET pin_hash = NULL WHERE id = ?').run(teamId);
-    this.db.prepare('DELETE FROM session_teams WHERE team_id = ?').run(teamId);
+    await this.db.tx(async (q) => {
+      await q.query('UPDATE teams SET pin_hash = NULL WHERE id = $1', [teamId]);
+      await q.query('DELETE FROM session_teams WHERE team_id = $1', [teamId]);
+    });
   }
 
-  removeTeam(leagueId: string, actor: Actor, teamId: number): void {
+  async removeTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
-    const team = this.team(leagueId, teamId);
+    const league = await this.league(leagueId);
+    const team = await this.team(leagueId, teamId);
     if (team.is_commissioner) throw conflict('The commissioner’s team can’t be removed.');
     if (league.draft_status !== 'pre') throw conflict('Teams can’t be removed after the draft starts.');
-    this.db.prepare('DELETE FROM teams WHERE id = ?').run(teamId);
+    await this.db.query('DELETE FROM teams WHERE id = $1', [teamId]);
   }
 
   private requireOwnerOrCommish(actor: Actor, teamId: number): void {
@@ -462,18 +483,34 @@ export class LeagueService {
 
   // ---------------------------------------------------------------- rosters
 
-  private rosterCount(leagueId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM roster_players WHERE league_id = ?').get(leagueId) as { n: number }).n;
+  private async rosterCount(leagueId: string, q: Queryable = this.db): Promise<number> {
+    const row = await one<{ n: number }>(q, 'SELECT COUNT(*)::int AS n FROM roster_players WHERE league_id = $1', [leagueId]);
+    return row?.n ?? 0;
   }
 
-  rosterIds(teamId: number): { player_id: string; acquired_via: string }[] {
-    return this.db
-      .prepare('SELECT player_id, acquired_via FROM roster_players WHERE team_id = ? ORDER BY acquired_at, rowid')
-      .all(teamId) as { player_id: string; acquired_via: string }[];
+  /** Every team's roster in the league, in the order players were acquired. */
+  private async leagueRosters(leagueId: string, q: Queryable = this.db): Promise<Map<number, RosterRow[]>> {
+    const rows = await q.query<RosterRow>(
+      'SELECT team_id, player_id, acquired_via FROM roster_players WHERE league_id = $1 ORDER BY acquired_at, seq',
+      [leagueId],
+    );
+    const out = new Map<number, RosterRow[]>();
+    for (const r of rows) {
+      if (!out.has(r.team_id)) out.set(r.team_id, []);
+      out.get(r.team_id)!.push(r);
+    }
+    return out;
   }
 
-  private rosterEntries(teamId: number, players: Map<string, PlayerInfo>): RosterEntry[] {
-    return this.rosterIds(teamId).map(({ player_id }) => {
+  private async teamRoster(teamId: number, q: Queryable = this.db): Promise<RosterRow[]> {
+    return q.query<RosterRow>(
+      'SELECT team_id, player_id, acquired_via FROM roster_players WHERE team_id = $1 ORDER BY acquired_at, seq',
+      [teamId],
+    );
+  }
+
+  private toEntries(rows: RosterRow[], players: Map<string, PlayerInfo>): RosterEntry[] {
+    return rows.map(({ player_id }) => {
       const p = players.get(player_id);
       // If player data is unavailable, don't knock saved starters out of their slots.
       return { playerId: player_id, positions: p?.positions ?? POSITIONS, rank: p?.rank ?? null };
@@ -482,20 +519,20 @@ export class LeagueService {
 
   /** Commissioner: copy each linked team's players from the Sleeper league. */
   async importSleeperRosters(leagueId: string): Promise<{ imported: number; skipped: string[] }> {
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     if (!league.sleeper_league_id) throw badRequest('This league isn’t linked to a Sleeper league.');
     if (league.draft_status === 'drafting') throw conflict('A draft is in progress.');
-    const [preview, players] = await Promise.all([this.sleeper.getLeaguePreview(league.sleeper_league_id), this.sleeper.getPlayers()]);
+    const [preview, players, teams] = await Promise.all([
+      this.sleeper.getLeaguePreview(league.sleeper_league_id),
+      this.sleeper.getPlayers(),
+      this.teams(leagueId),
+    ]);
     const max = rosterSize(league.bench_slots);
     const skipped: string[] = [];
     let imported = 0;
-    const teams = this.teams(leagueId);
-    this.snapshotLockedWeeks(league, players);
-    this.db.transaction(() => {
-      this.db.prepare('DELETE FROM roster_players WHERE league_id = ?').run(leagueId);
-      const insert = this.db.prepare(
-        `INSERT OR IGNORE INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES (?, ?, ?, 'sleeper', ?)`,
-      );
+    await this.snapshotLockedWeeks(league, players);
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM roster_players WHERE league_id = $1', [leagueId]);
       for (const team of teams) {
         const member = preview.members.find((m) => m.userId === team.sleeper_user_id);
         if (!member) continue;
@@ -503,28 +540,38 @@ export class LeagueService {
           .map((id) => players.get(id))
           .filter((p): p is PlayerInfo => p != null)
           .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
-        eligible.forEach((p, i) => {
+        for (const [i, p] of eligible.entries()) {
           if (i >= max) {
             skipped.push(`${p.name} (${team.name}: roster full)`);
-            return;
+            continue;
           }
-          insert.run(leagueId, team.id, p.id, nowIso());
+          await q.query(
+            `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at)
+             VALUES ($1, $2, $3, 'sleeper', $4) ON CONFLICT DO NOTHING`,
+            [leagueId, team.id, p.id, nowIso()],
+          );
           imported++;
-        });
+        }
       }
-      this.db.prepare(`UPDATE leagues SET draft_status = 'complete' WHERE id = ?`).run(leagueId);
-    })();
+      await q.query(`UPDATE leagues SET draft_status = 'complete' WHERE id = $1`, [leagueId]);
+    });
     return { imported, skipped };
   }
 
   // ---------------------------------------------------------------- lineups
 
-  private explicitLineups(teamId: number): Map<number, LineupSlots> {
-    const rows = this.db.prepare('SELECT week, slots_json FROM lineups WHERE team_id = ?').all(teamId) as {
-      week: number;
-      slots_json: string;
-    }[];
-    return new Map(rows.map((r) => [r.week, JSON.parse(r.slots_json) as LineupSlots]));
+  /** Saved lineups for every team in the league: team → week → slots. */
+  private async leagueLineups(leagueId: string, q: Queryable = this.db): Promise<Map<number, SavedLineups>> {
+    const rows = await q.query<{ team_id: number; week: number; slots_json: string }>(
+      `SELECT l.team_id, l.week, l.slots_json FROM lineups l JOIN teams t ON t.id = l.team_id WHERE t.league_id = $1`,
+      [leagueId],
+    );
+    const out = new Map<number, SavedLineups>();
+    for (const r of rows) {
+      if (!out.has(r.team_id)) out.set(r.team_id, new Map());
+      out.get(r.team_id)!.set(r.week, JSON.parse(r.slots_json) as LineupSlots);
+    }
+    return out;
   }
 
   /**
@@ -533,14 +580,12 @@ export class LeagueService {
    * else an automatic lineup from the roster. Locked weeks use the saved copy as-is.
    */
   private effectiveLineups(
-    league: LeagueRow,
-    teamId: number,
-    players: Map<string, PlayerInfo>,
+    weeks: WeekInfo[],
+    roster: RosterEntry[],
+    saved: SavedLineups,
   ): Map<number, { slots: LineupSlots; explicit: boolean }> {
-    const roster = this.rosterEntries(teamId, players);
-    const saved = this.explicitLineups(teamId);
     const out = new Map<number, { slots: LineupSlots; explicit: boolean }>();
-    for (const w of this.weeks(league)) {
+    for (const w of weeks) {
       const own = saved.get(w.week);
       if (own) {
         out.set(w.week, { slots: w.locked ? own : sanitizeLineup(own, roster), explicit: true });
@@ -553,23 +598,49 @@ export class LeagueService {
     return out;
   }
 
-  /** Freeze lineups for locked weeks so later roster moves don't rewrite history. */
-  snapshotLockedWeeks(league: LeagueRow, players: Map<string, PlayerInfo>): void {
-    const locked = this.weeks(league).filter((w) => w.locked);
+  /**
+   * Freeze lineups for locked weeks so later roster moves don't rewrite history.
+   * Returns every team's saved lineups, including any just written.
+   */
+  async snapshotLockedWeeks(
+    league: LeagueRow,
+    players: Map<string, PlayerInfo>,
+    weeks?: WeekInfo[],
+  ): Promise<{ lineups: Map<number, SavedLineups>; rosters: Map<number, RosterRow[]>; teams: TeamRow[]; weeks: WeekInfo[] }> {
+    const [w, teams, rosters, lineups] = await Promise.all([
+      weeks ?? this.weeks(league),
+      this.teams(league.id),
+      this.leagueRosters(league.id),
+      this.leagueLineups(league.id),
+    ]);
+    const locked = w.filter((x) => x.locked);
     // Without player data an automatic lineup would be arbitrary, so wait.
-    if (locked.length === 0 || players.size === 0) return;
-    const insert = this.db.prepare(
-      'INSERT OR IGNORE INTO lineups (team_id, week, slots_json, updated_at) VALUES (?, ?, ?, ?)',
-    );
-    for (const team of this.teams(league.id)) {
-      const saved = this.explicitLineups(team.id);
-      if (locked.every((w) => saved.has(w.week))) continue;
-      const effective = this.effectiveLineups(league, team.id, players);
-      for (const w of locked) {
-        if (saved.has(w.week)) continue;
-        insert.run(team.id, w.week, JSON.stringify(effective.get(w.week)!.slots), nowIso());
+    if (locked.length === 0 || players.size === 0) return { lineups, rosters, teams, weeks: w };
+
+    const inserts: [number, number, string][] = [];
+    for (const team of teams) {
+      const saved = lineups.get(team.id) ?? new Map<number, LineupSlots>();
+      if (locked.every((x) => saved.has(x.week))) continue;
+      const effective = this.effectiveLineups(w, this.toEntries(rosters.get(team.id) ?? [], players), saved);
+      for (const x of locked) {
+        if (saved.has(x.week)) continue;
+        const slots = effective.get(x.week)!.slots;
+        saved.set(x.week, slots);
+        inserts.push([team.id, x.week, JSON.stringify(slots)]);
       }
+      lineups.set(team.id, saved);
     }
+    if (inserts.length) {
+      await this.db.tx(async (q) => {
+        for (const [teamId, week, json] of inserts) {
+          await q.query(
+            'INSERT INTO lineups (team_id, week, slots_json, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+            [teamId, week, json, nowIso()],
+          );
+        }
+      });
+    }
+    return { lineups, rosters, teams, weeks: w };
   }
 
   players(): Promise<Map<string, PlayerInfo>> {
@@ -582,39 +653,40 @@ export class LeagueService {
 
   async setLineup(leagueId: string, actor: Actor, teamId: number, week: number, slots: LineupSlots): Promise<void> {
     this.requireOwnerOrCommish(actor, teamId);
-    const league = this.league(leagueId);
-    this.team(leagueId, teamId);
-    const info = this.weekInfo(league, week);
+    const league = await this.league(leagueId);
+    await this.team(leagueId, teamId);
+    const weeks = await this.weeks(league);
+    const info = weeks.find((w) => w.week === week);
+    if (!info) throw badRequest(`${weekLabel(week)} is not part of this league.`);
     if (info.locked) throw conflict(`${info.label} lineups are locked.`);
     const players = await this.players();
-    const roster = this.rosterEntries(teamId, players);
+    const roster = this.toEntries(await this.teamRoster(teamId), players);
     const errors = validateLineup(slots, roster);
     if (errors.length) throw badRequest(errors.join(' '));
-    this.snapshotLockedWeeks(league, players);
-    this.db
-      .prepare(
-        `INSERT INTO lineups (team_id, week, slots_json, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(team_id, week) DO UPDATE SET slots_json = excluded.slots_json, updated_at = excluded.updated_at`,
-      )
-      .run(teamId, week, JSON.stringify(slots), nowIso());
+    await this.snapshotLockedWeeks(league, players, weeks);
+    await this.db.query(
+      `INSERT INTO lineups (team_id, week, slots_json, updated_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (team_id, week) DO UPDATE SET slots_json = excluded.slots_json, updated_at = excluded.updated_at`,
+      [teamId, week, JSON.stringify(slots), nowIso()],
+    );
   }
 
   // ------------------------------------------------------------------ draft
 
-  private draftOrder(leagueId: string): number[] {
-    return this.teams(leagueId).map((t) => t.id);
-  }
-
   async draftState(leagueId: string): Promise<DraftState> {
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     const rounds = rosterSize(league.bench_slots);
-    const order = this.draftOrder(leagueId);
-    const picks = this.db
-      .prepare('SELECT pick_no, team_id, player_id, made_at FROM draft_picks WHERE league_id = ? ORDER BY pick_no')
-      .all(leagueId) as { pick_no: number; team_id: number; player_id: string; made_at: string }[];
+    const [teams, picks, all] = await Promise.all([
+      this.teams(leagueId),
+      this.db.query<{ pick_no: number; team_id: number; player_id: string; made_at: string }>(
+        'SELECT pick_no, team_id, player_id, made_at FROM draft_picks WHERE league_id = $1 ORDER BY pick_no',
+        [leagueId],
+      ),
+      this.playersOrEmpty(),
+    ]);
+    const order = teams.map((t) => t.id);
     const slots = snakeOrder(order, rounds);
     const next = league.draft_status === 'drafting' ? slots[picks.length] : undefined;
-    const all = await this.playersOrEmpty();
     const players: Record<string, PlayerInfo> = {};
     for (const p of picks) {
       const info = all.get(p.player_id);
@@ -636,39 +708,43 @@ export class LeagueService {
     };
   }
 
-  setDraftOrder(leagueId: string, actor: Actor, order: number[] | 'random'): void {
+  async setDraftOrder(leagueId: string, actor: Actor, order: number[] | 'random'): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     if (league.draft_status !== 'pre') throw conflict('The draft order is set once the draft starts.');
-    const ids = this.teams(leagueId).map((t) => t.id);
+    const ids = (await this.teams(leagueId)).map((t) => t.id);
     const next = order === 'random' ? shuffle(ids) : order;
     if (next.length !== ids.length || new Set(next).size !== ids.length || !next.every((id) => ids.includes(id))) {
       throw badRequest('The draft order must list every team exactly once.');
     }
-    const update = this.db.prepare('UPDATE teams SET draft_slot = ? WHERE id = ?');
-    this.db.transaction(() => next.forEach((id, i) => update.run(i + 1, id)))();
+    await this.db.tx(async (q) => {
+      for (const [i, id] of next.entries()) await q.query('UPDATE teams SET draft_slot = $1 WHERE id = $2', [i + 1, id]);
+    });
   }
 
-  startDraft(leagueId: string, actor: Actor): void {
+  async startDraft(leagueId: string, actor: Actor): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     if (league.draft_status !== 'pre') throw conflict('The draft has already started.');
-    const teams = this.teams(leagueId);
+    const teams = await this.teams(leagueId);
     if (teams.length < 2) throw conflict('You need at least two teams to draft.');
-    if (this.rosterCount(leagueId) > 0) throw conflict('Rosters were already imported, so there’s nothing to draft.');
-    this.db.transaction(() => {
-      // Give any team without a slot one at the end, keeping the current order.
-      const update = this.db.prepare('UPDATE teams SET draft_slot = ? WHERE id = ?');
-      teams.forEach((t, i) => update.run(i + 1, t.id));
+    if ((await this.rosterCount(leagueId)) > 0) throw conflict('Rosters were already imported, so there’s nothing to draft.');
+    await this.db.tx(async (q) => {
+      // Number the teams in their current order (teams without a slot go last).
+      for (const [i, t] of teams.entries()) await q.query('UPDATE teams SET draft_slot = $1 WHERE id = $2', [i + 1, t.id]);
       // Bench size follows the real league size unless the commissioner fixed it.
       const bench = league.bench_auto === 1 ? defaultBenchSlots(teams.length) : league.bench_slots;
-      this.db.prepare(`UPDATE leagues SET draft_status = 'drafting', bench_slots = ? WHERE id = ?`).run(bench, leagueId);
-    })();
+      const started = await q.query(
+        `UPDATE leagues SET draft_status = 'drafting', bench_slots = $1 WHERE id = $2 AND draft_status = 'pre' RETURNING id`,
+        [bench, leagueId],
+      );
+      if (started.length === 0) throw conflict('The draft has already started.');
+    });
   }
 
   async makePick(leagueId: string, actor: Actor, playerId: string): Promise<void> {
     if (actor.teamId == null) throw forbidden('Sign in to your team first.');
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     if (league.draft_status !== 'drafting') throw conflict('The draft isn’t running.');
     const state = await this.draftState(leagueId);
     const clock = state.onClock;
@@ -676,40 +752,51 @@ export class LeagueService {
     if (clock.teamId !== actor.teamId && !actor.isCommissioner) throw forbidden('It’s not your pick.');
     const players = await this.players();
     if (!players.has(playerId)) throw badRequest('Unknown player.');
-    if (this.db.prepare('SELECT 1 FROM roster_players WHERE league_id = ? AND player_id = ?').get(leagueId, playerId)) {
-      throw conflict('That player has already been drafted.');
-    }
     const total = state.rounds * state.order.length;
-    this.db.transaction(() => {
-      const at = nowIso();
-      this.db
-        .prepare('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at) VALUES (?, ?, ?, ?, ?)')
-        .run(leagueId, clock.pickNo, clock.teamId, playerId, at);
-      this.db
-        .prepare(`INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES (?, ?, ?, 'draft', ?)`)
-        .run(leagueId, clock.teamId, playerId, at);
-      if (clock.pickNo >= total) this.db.prepare(`UPDATE leagues SET draft_status = 'complete' WHERE id = ?`).run(leagueId);
-    })();
+    try {
+      await this.db.tx(async (q) => {
+        const at = nowIso();
+        // The primary keys stop a pick slot or a player from being used twice, even if two picks race.
+        await q.query('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at) VALUES ($1, $2, $3, $4, $5)', [
+          leagueId,
+          clock.pickNo,
+          clock.teamId,
+          playerId,
+          at,
+        ]);
+        await q.query(
+          `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, 'draft', $4)`,
+          [leagueId, clock.teamId, playerId, at],
+        );
+        if (clock.pickNo >= total) await q.query(`UPDATE leagues SET draft_status = 'complete' WHERE id = $1`, [leagueId]);
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw conflict('That pick was just made, or that player is already taken — refresh and try again.');
+      throw err;
+    }
   }
 
-  undoPick(leagueId: string, actor: Actor): void {
+  async undoPick(leagueId: string, actor: Actor): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     if (league.draft_status === 'pre') throw conflict('The draft hasn’t started.');
-    const last = this.db
-      .prepare('SELECT pick_no, team_id, player_id FROM draft_picks WHERE league_id = ? ORDER BY pick_no DESC LIMIT 1')
-      .get(leagueId) as { pick_no: number; team_id: number; player_id: string } | undefined;
+    const last = await one<{ pick_no: number; team_id: number; player_id: string }>(
+      this.db,
+      'SELECT pick_no, team_id, player_id FROM draft_picks WHERE league_id = $1 ORDER BY pick_no DESC LIMIT 1',
+      [leagueId],
+    );
     if (!last) throw conflict('No picks to undo.');
-    if (league.draft_status === 'complete' && this.db.prepare('SELECT 1 FROM transactions WHERE league_id = ?').get(leagueId)) {
+    if (league.draft_status === 'complete' && (await one(this.db, 'SELECT 1 FROM transactions WHERE league_id = $1', [leagueId]))) {
       throw conflict('Players have moved since the draft ended, so picks can’t be undone.');
     }
-    this.db.transaction(() => {
-      this.db.prepare('DELETE FROM draft_picks WHERE league_id = ? AND pick_no = ?').run(leagueId, last.pick_no);
-      this.db
-        .prepare(`DELETE FROM roster_players WHERE league_id = ? AND team_id = ? AND player_id = ? AND acquired_via = 'draft'`)
-        .run(leagueId, last.team_id, last.player_id);
-      this.db.prepare(`UPDATE leagues SET draft_status = 'drafting' WHERE id = ?`).run(leagueId);
-    })();
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM draft_picks WHERE league_id = $1 AND pick_no = $2', [leagueId, last.pick_no]);
+      await q.query(
+        `DELETE FROM roster_players WHERE league_id = $1 AND team_id = $2 AND player_id = $3 AND acquired_via = 'draft'`,
+        [leagueId, last.team_id, last.player_id],
+      );
+      await q.query(`UPDATE leagues SET draft_status = 'drafting' WHERE id = $1`, [leagueId]);
+    });
   }
 
   // ----------------------------------------------------------- free agency
@@ -722,46 +809,62 @@ export class LeagueService {
     dropPlayerId: string | null,
   ): Promise<void> {
     this.requireOwnerOrCommish(actor, teamId);
-    const league = this.league(leagueId);
-    this.team(leagueId, teamId);
+    const league = await this.league(leagueId);
+    await this.team(leagueId, teamId);
     if (!addPlayerId && !dropPlayerId) throw badRequest('Pick a player to add or drop.');
     if (league.draft_status !== 'complete') throw conflict('Free agency opens after the draft.');
     if (league.allow_free_agency !== 1 && !actor.isCommissioner) throw conflict('Free agency is turned off in this league.');
 
     const players = await this.players();
-    const roster = this.rosterIds(teamId).map((r) => r.player_id);
-    if (dropPlayerId && !roster.includes(dropPlayerId)) throw badRequest('That player isn’t on this roster.');
-    if (addPlayerId) {
-      if (!players.has(addPlayerId)) throw badRequest('Unknown player.');
-      const owner = this.db.prepare('SELECT team_id FROM roster_players WHERE league_id = ? AND player_id = ?').get(leagueId, addPlayerId);
-      if (owner) throw conflict('That player is already on a roster.');
-      const after = roster.length + 1 - (dropPlayerId ? 1 : 0);
-      if (after > rosterSize(league.bench_slots)) throw conflict('Your roster is full — choose a player to drop.');
-    }
+    if (addPlayerId && !players.has(addPlayerId)) throw badRequest('Unknown player.');
 
     // History first: freeze any locked week that still relies on carry-over.
-    this.snapshotLockedWeeks(league, players);
-    this.db.transaction(() => {
-      const at = nowIso();
-      if (dropPlayerId) this.db.prepare('DELETE FROM roster_players WHERE league_id = ? AND player_id = ?').run(leagueId, dropPlayerId);
-      if (addPlayerId) {
-        this.db
-          .prepare(`INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES (?, ?, ?, 'free_agent', ?)`)
-          .run(leagueId, teamId, addPlayerId, at);
-      }
-      const type = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
-      this.db
-        .prepare('INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(leagueId, teamId, type, addPlayerId, dropPlayerId, at);
-    })();
+    await this.snapshotLockedWeeks(league, players);
+    try {
+      await this.db.tx(async (q) => {
+        // Lock this team's roster rows so two moves by the same team can't overfill it.
+        await q.query('SELECT id FROM teams WHERE id = $1 FOR UPDATE', [teamId]);
+        const roster = (await this.teamRoster(teamId, q)).map((r) => r.player_id);
+        if (dropPlayerId && !roster.includes(dropPlayerId)) throw badRequest('That player isn’t on this roster.');
+        if (addPlayerId) {
+          const owner = await one(q, 'SELECT team_id FROM roster_players WHERE league_id = $1 AND player_id = $2', [leagueId, addPlayerId]);
+          if (owner) throw conflict('That player is already on a roster.');
+          const after = roster.length + 1 - (dropPlayerId ? 1 : 0);
+          if (after > rosterSize(league.bench_slots)) throw conflict('Your roster is full — choose a player to drop.');
+        }
+        const at = nowIso();
+        if (dropPlayerId) await q.query('DELETE FROM roster_players WHERE league_id = $1 AND player_id = $2', [leagueId, dropPlayerId]);
+        if (addPlayerId) {
+          await q.query(
+            `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, 'free_agent', $4)`,
+            [leagueId, teamId, addPlayerId, at],
+          );
+        }
+        const type = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
+        await q.query(
+          'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
+          [leagueId, teamId, type, addPlayerId, dropPlayerId, at],
+        );
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw conflict('That player was just picked up by someone else.');
+      throw err;
+    }
   }
 
   async transactions(leagueId: string) {
-    this.league(leagueId);
-    const rows = this.db
-      .prepare('SELECT * FROM transactions WHERE league_id = ? ORDER BY id DESC LIMIT 200')
-      .all(leagueId) as { id: number; team_id: number; type: string; add_player_id: string | null; drop_player_id: string | null; created_at: string }[];
-    const all = await this.playersOrEmpty();
+    await this.league(leagueId);
+    const [rows, all] = await Promise.all([
+      this.db.query<{
+        id: number;
+        team_id: number;
+        type: string;
+        add_player_id: string | null;
+        drop_player_id: string | null;
+        created_at: string;
+      }>('SELECT * FROM transactions WHERE league_id = $1 ORDER BY id DESC LIMIT 200', [leagueId]),
+      this.playersOrEmpty(),
+    ]);
     const players: Record<string, PlayerInfo> = {};
     for (const r of rows) {
       for (const id of [r.add_player_id, r.drop_player_id]) if (id && all.has(id)) players[id] = all.get(id)!;
@@ -780,14 +883,14 @@ export class LeagueService {
   }
 
   async searchPlayers(leagueId: string, opts: { q?: string; position?: string; available?: boolean; limit?: number }) {
-    this.league(leagueId);
-    const players = await this.players();
-    const owners = new Map(
-      (this.db.prepare('SELECT player_id, team_id FROM roster_players WHERE league_id = ?').all(leagueId) as {
-        player_id: string;
-        team_id: number;
-      }[]).map((r) => [r.player_id, r.team_id]),
-    );
+    await this.league(leagueId);
+    const [players, ownerRows] = await Promise.all([
+      this.players(),
+      this.db.query<{ player_id: string; team_id: number }>('SELECT player_id, team_id FROM roster_players WHERE league_id = $1', [
+        leagueId,
+      ]),
+    ]);
+    const owners = new Map(ownerRows.map((r) => [r.player_id, r.team_id]));
     const q = opts.q?.trim().toLowerCase();
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const out: (PlayerInfo & { teamId: number | null })[] = [];
@@ -832,28 +935,30 @@ export class LeagueService {
   }
 
   async scores(leagueId: string): Promise<ScoresResponse> {
-    const league = this.league(leagueId);
+    const league = await this.league(leagueId);
     const scoring = this.scoring(league);
-    const weeks = this.weeks(league);
-    const teams = this.teams(leagueId);
-    let players: Map<string, PlayerInfo>;
     const warnings: string[] = [];
+    let players: Map<string, PlayerInfo>;
     try {
       players = await this.players();
     } catch (err) {
       players = new Map();
       warnings.push(`Player data unavailable: ${(err as Error).message}`);
     }
-    this.snapshotLockedWeeks(league, players);
+    const { lineups, rosters, teams, weeks } = await this.snapshotLockedWeeks(league, players);
     const { stats, warnings: statWarnings } = await this.lockedWeekStats(league, weeks);
     warnings.push(...statWarnings);
 
     const teamWeeks: TeamWeekScore[] = [];
     const usedPlayers: Record<string, PlayerInfo> = {};
     for (const team of teams) {
-      const lineups = this.effectiveLineups(league, team.id, players);
+      const effective = this.effectiveLineups(
+        weeks,
+        this.toEntries(rosters.get(team.id) ?? [], players),
+        lineups.get(team.id) ?? new Map(),
+      );
       for (const w of weeks) {
-        const slots = lineups.get(w.week)!.slots;
+        const slots = effective.get(w.week)!.slots;
         const weekStats = stats.get(w.week);
         const starters = slots.map((playerId, slot) => {
           if (playerId && players.has(playerId)) usedPlayers[playerId] = players.get(playerId)!;
@@ -897,15 +1002,14 @@ export class LeagueService {
   }
 
   async teamDetail(leagueId: string, teamId: number, actor: Actor): Promise<TeamDetail> {
-    const league = this.league(leagueId);
-    const team = this.team(leagueId, teamId);
+    const league = await this.league(leagueId);
+    const team = await this.team(leagueId, teamId);
     const scoring = this.scoring(league);
     const players = await this.playersOrEmpty();
-    this.snapshotLockedWeeks(league, players);
-    const weeks = this.weeks(league);
+    const { lineups, rosters, weeks } = await this.snapshotLockedWeeks(league, players);
     const { stats } = await this.lockedWeekStats(league, weeks);
-    const lineups = this.effectiveLineups(league, teamId, players);
-    const rosterRows = this.rosterIds(teamId);
+    const rosterRows = rosters.get(teamId) ?? [];
+    const effective = this.effectiveLineups(weeks, this.toEntries(rosterRows, players), lineups.get(teamId) ?? new Map());
 
     const known: Record<string, PlayerInfo> = {};
     const remember = (id: string | null) => {
@@ -921,7 +1025,7 @@ export class LeagueService {
     });
 
     const views: TeamWeekView[] = weeks.map((w) => {
-      const { slots, explicit } = lineups.get(w.week)!;
+      const { slots, explicit } = effective.get(w.week)!;
       slots.forEach(remember);
       const points: Record<string, number> = {};
       if (w.locked) {
@@ -941,4 +1045,3 @@ export class LeagueService {
     };
   }
 }
-
