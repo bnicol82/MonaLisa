@@ -178,6 +178,9 @@ function LeagueHeader({ league, onSignIn, onSwitch }: { league: LeagueDetail; on
   const lastLocked = [...league.weeks].reverse().find((w) => w.locked);
   // A week stays live (stats still moving) for a week after it locks.
   const live = lastLocked?.lockAt && Date.now() < Date.parse(lastLocked.lockAt) + 7 * 86_400_000 ? lastLocked : null;
+  // A scheduled draft is the next big moment until it starts.
+  const draftSoon = league.draftStatus === 'pre' && league.draftAt != null;
+  const draftCountdown = fmtCountdown(league.draftAt);
   // Game-time locks: before the week, count down to its first kickoff; once it's under way, to the next one.
   const underway = current?.locked ?? false;
   const target = underway ? (current?.nextLockAt ?? null) : (current?.lockAt ?? null);
@@ -214,7 +217,17 @@ function LeagueHeader({ league, onSignIn, onSwitch }: { league: LeagueDetail; on
           <Clock3 size={20} />
         </span>
         <div className="grow">
-          {current ? (
+          {draftSoon ? (
+            <>
+              <div className="small muted">Draft starts</div>
+              <div className="countdown">
+                {draftCountdown === 'now' ? 'Any minute' : `in ${draftCountdown}`}
+                <span className="muted small" style={{ fontWeight: 500, marginLeft: 8 }}>
+                  {fmtDateTime(league.draftAt)}
+                </span>
+              </div>
+            </>
+          ) : current ? (
             <>
               <div className="small muted">{heading}</div>
               <div className="countdown">

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Dices, Pause, Play, RotateCcw, Settings2, Share2, Timer, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Dices, Moon, Pause, Play, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -9,9 +9,11 @@ import { PlayerSheet } from '../components/PlayerSheet';
 import { Headshot, PlayerRow } from '../components/PlayerRow';
 import { useToast } from '../components/Toast';
 import { Sheet } from '../components/Sheet';
-import { ClockRing, PickClockSelect, clockTone, fmtClock, useCountdown } from '../components/PickClock';
+import { ClockRing, clockTone, fmtClock, useCountdown } from '../components/PickClock';
+import { DraftClockSettings, DraftTimeSetting, fmtWindow } from '../components/DraftSchedule';
 import type { DraftState, PlayerInfo } from '../../shared/types';
-import { pickClockLabel, snakeOrder } from '../../shared/draft';
+import { pickClockLabel, snakeOrder, type DraftWindow } from '../../shared/draft';
+import { fmtDateTime } from '../format';
 import { buzz, celebrate } from '../fun';
 
 type View = 'players' | 'board' | 'rosters';
@@ -58,13 +60,13 @@ export function DraftPage() {
   }, [d, league.draftStatus, league.myTeamId, league.isCommissioner, reloadLeague, toast]);
 
   // The pick clock: refresh when it runs out (the server makes the pick), buzz at 10 seconds.
-  const left = useCountdown(d?.status === 'drafting' ? d.clockLeftMs : null, d?.paused ?? false);
+  const left = useCountdown(d?.status === 'drafting' ? d.clockLeftMs : null, (d?.paused ?? false) || !(d?.clockRunning ?? true));
   const clockPick = d?.onClock?.pickNo ?? null;
   const expiredFor = useRef<number | null>(null);
   const warnedFor = useRef<number | null>(null);
   const reloadDraft = draft.reload;
   useEffect(() => {
-    if (left == null || clockPick == null || d?.paused) return;
+    if (left == null || clockPick == null || d?.paused || !d?.clockRunning) return;
     if (left === 0 && expiredFor.current !== clockPick) {
       expiredFor.current = clockPick;
       window.setTimeout(() => void reloadDraft(), 500);
@@ -93,6 +95,19 @@ export function DraftPage() {
       await api(`/leagues/${league.id}/draft/clock`, { body: { pickSeconds } });
       toast(pickSeconds == null ? 'Pick clock off' : `${pickClockLabel(pickSeconds)} per pick`, '⏱️');
     });
+  const setWindow = (window: DraftWindow | null) =>
+    void run(async () => {
+      await api(`/leagues/${league.id}/draft/window`, { body: { window } });
+      toast(window ? `Clock runs ${fmtWindow(window)}` : 'Clock runs day and night', '🌙');
+    });
+  const schedule = (at: string | null) =>
+    void run(async () => {
+      await api(`/leagues/${league.id}/draft/schedule`, { body: { at } });
+      toast(at ? `Draft set for ${fmtDateTime(at)}` : 'Draft time cleared', '🗓️');
+    });
+  const clockSettings = (
+    <DraftClockSettings d={d} canEdit={league.isCommissioner} busy={action.busy} onClock={setClock} onWindow={setWindow} />
+  );
   const resetDraft = () => {
     if (!window.confirm('Reset the draft? Every pick and roster is cleared and the league goes back to the draft lobby. This can’t be undone.')) return;
     void run(async () => {
@@ -101,7 +116,6 @@ export function DraftPage() {
       toast('Draft reset. Back to the lobby.', '🧽');
     });
   };
-  const clockText = d.pickSeconds == null ? 'No pick clock' : `${pickClockLabel(d.pickSeconds)} per pick`;
 
   // ------------------------------------------------------------ pre-draft
   if (d.status === 'pre') {
@@ -128,18 +142,8 @@ export function DraftPage() {
               </p>
             </div>
           </div>
-          <div className="setting-row">
-            <Timer size={18} className="faint" />
-            <strong className="grow">Pick clock</strong>
-            {league.isCommissioner ? (
-              <PickClockSelect value={d.pickSeconds} disabled={action.busy} onChange={setClock} />
-            ) : (
-              <span className="muted small">{clockText}</span>
-            )}
-          </div>
-          {d.pickSeconds != null && (
-            <p className="small muted">If time runs out, the best available player who fits the roster is drafted automatically.</p>
-          )}
+          <DraftTimeSetting d={d} canEdit={league.isCommissioner} busy={action.busy} onSave={schedule} />
+          {clockSettings}
           {open > 0 && league.inviteCode && (
             <button
               className="btn btn-block"
@@ -226,11 +230,14 @@ export function DraftPage() {
                     });
                   }}
                 >
-                  <Play size={18} /> Start draft
+                  <Play size={18} /> {d.scheduledAt ? 'Start draft now' : 'Start draft'}
                 </button>
               </>
             ) : (
-              <p className="muted small">The commissioner starts the draft once everyone has joined. This page updates by itself.</p>
+              <p className="muted small">
+                {d.scheduledAt ? 'The draft starts by itself at the draft time.' : 'The commissioner starts the draft once everyone has joined.'} This page
+                updates by itself.
+              </p>
             )}
             <ErrorNote error={action.error} />
             {league.benchAuto && league.teams.length !== league.maxTeams && (
@@ -291,12 +298,24 @@ export function DraftPage() {
               )}
             </div>
             {timed && (
-              <div className={`clock-time tone-${tone} ${d.paused ? 'frozen' : ''}`} role="timer" aria-label={`${fmtClock(left!)} left to pick`}>
+              <div className={`clock-time tone-${tone} ${d.paused || !d.clockRunning ? 'frozen' : ''} ${left! >= 3_600_000 ? 'long' : ''}`} role="timer" aria-label={`${fmtClock(left!)} left to pick`}>
                 <span className="digits">{fmtClock(left!)}</span>
-                <span className="caption">{d.paused ? 'paused' : left === 0 ? 'auto-picking…' : 'to pick'}</span>
+                <span className="caption">
+                  {d.paused ? 'paused' : !d.clockRunning ? 'paused overnight' : left === 0 ? 'auto-picking…' : 'to pick'}
+                </span>
               </div>
             )}
           </div>
+          {timed && !d.paused && d.pickSeconds != null && d.pickSeconds >= 3600 && (
+            <p className="small muted clock-note">
+              {!d.clockRunning && d.clockResumesAt && (
+                <>
+                  <Moon size={13} /> Clock resumes {fmtDateTime(d.clockResumesAt)}.{' '}
+                </>
+              )}
+              {d.pickDueAt && <>Pick due by {fmtDateTime(d.pickDueAt)}.</>}
+            </p>
+          )}
           {league.isCommissioner && (
             <div className="clock-tools">
               <button
@@ -460,12 +479,8 @@ export function DraftPage() {
         <div className="stack">
           {d.status === 'drafting' && (
             <div className="stack-sm">
-              <div className="setting-row">
-                <Timer size={18} className="faint" />
-                <strong className="grow">Pick clock</strong>
-                <PickClockSelect value={d.pickSeconds} disabled={action.busy} onChange={setClock} />
-              </div>
-              <p className="small muted">Changing it gives the team on the clock a fresh clock. When time runs out, the best available player who fits the roster is drafted automatically.</p>
+              {clockSettings}
+              <p className="small muted">Changing the time per pick gives the team on the clock a fresh clock.</p>
             </div>
           )}
           <div className="danger-zone">

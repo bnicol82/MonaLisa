@@ -11,7 +11,8 @@ describe('snake order', () => {
 describe('pick clock labels', () => {
   it('reads naturally', () => {
     expect(PICK_CLOCK_OPTIONS.map(pickClockLabel)).toEqual([
-      'No clock', '30 sec', '1 min', '90 sec', '2 min', '3 min', '5 min', '10 min', '1 hour', '4 hours', '8 hours', '24 hours',
+      'No clock', '30 sec', '1 min', '90 sec', '2 min', '3 min', '5 min', '10 min',
+      '1 hour', '2 hours', '3 hours', '4 hours', '6 hours', '8 hours', '12 hours', '24 hours', '48 hours',
     ]);
   });
 });

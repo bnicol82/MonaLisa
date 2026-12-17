@@ -1114,6 +1114,16 @@ input[type='checkbox'] {
   gap: 10px;
   margin-top: 14px;
 }
+.toggle-row {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .danger-zone {
   display: flex;
   flex-direction: column;
@@ -2176,6 +2186,9 @@ input[type='checkbox'] {
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--mint);
+}
+.clock-time.long .digits {
+  font-size: 22px;
 }
 .clock-time.tone-warn .digits {
   color: var(--gold);

@@ -95,6 +95,8 @@ export interface LeagueDetail {
   weeks: WeekInfo[];
   currentWeek: number | null; // first week whose lineups can still change, or null after the Super Bowl
   lockMode: LockMode;
+  /** When the draft starts by itself, if the commissioner scheduled it. */
+  draftAt: string | null;
   myTeamId: number | null;
   isCommissioner: boolean;
   waivers: WaiverSummary;
@@ -268,6 +270,16 @@ export interface DraftState {
   paused: boolean;
   /** Time left on the current pick, in ms (frozen while paused); null without a clock. */
   clockLeftMs: number | null;
+  /** When the draft starts by itself (before it starts), or null. */
+  scheduledAt: string | null;
+  /** Slow drafts: the clock only runs between these hours (null = around the clock). */
+  clockWindow: { dayStartHour: number; dayEndHour: number; timeZone: string } | null;
+  /** The pick clock is ticking right now (not paused, not overnight). */
+  clockRunning: boolean;
+  /** Overnight: when the clock starts again. */
+  clockResumesAt: string | null;
+  /** When the current pick runs out, counting the overnight pause. */
+  pickDueAt: string | null;
 }
 
 export interface SleeperLeagueSummary {

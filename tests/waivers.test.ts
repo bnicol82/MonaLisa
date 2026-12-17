@@ -8,6 +8,7 @@ import {
   nextOpenTime,
   nextRunning,
   readWaiverSettings,
+  subtractClockTime,
   turnSlots,
   fmtSlot,
   zonedTime,
@@ -45,6 +46,19 @@ describe('waiver clock', () => {
     expect(iso(addClockTime(at('2026-11-01T00:00:00Z'), 4 * H, s))).toBe('2026-11-01T15:00:00.000Z');
     expect(clockTimeBetween(at('2026-12-30T01:00:00Z'), at('2026-12-30T15:00:00Z'), s)).toBe(4 * H);
     expect(clockTimeBetween(at('2026-12-30T04:00:00Z'), at('2026-12-30T05:00:00Z'), s)).toBe(0);
+  });
+
+  it('counts clock time backwards across the night', () => {
+    // 10 AM: two hours back is 8 AM; four hours back is 8 PM last night.
+    expect(iso(subtractClockTime(at('2026-12-30T15:00:00Z'), 2 * H, s))).toBe('2026-12-30T13:00:00.000Z');
+    expect(iso(subtractClockTime(at('2026-12-30T15:00:00Z'), 4 * H, s))).toBe('2026-12-30T01:00:00.000Z');
+    // From the middle of the night it starts at 10 PM.
+    expect(iso(subtractClockTime(at('2026-12-30T05:00:00Z'), 1 * H, s))).toBe('2026-12-30T02:00:00.000Z');
+    // It undoes addClockTime.
+    for (const start of ['2026-12-29T13:00:00Z', '2026-12-30T01:00:00Z', '2026-12-30T02:30:00Z']) {
+      const end = addClockTime(at(start), 6 * H, s);
+      expect(clockTimeBetween(subtractClockTime(end, 6 * H, s), end, s)).toBe(6 * H);
+    }
   });
 
   it('fits whole turns into each day and starts the next group the following morning', () => {

@@ -29,10 +29,15 @@ When the bench is on "automatic", it follows the number of teams that are actual
 2. **Invite** managers with the six-letter code or the invite link. Each manager picks a PIN to sign in.
 3. **Draft**: a snake draft, one round per roster spot. The commissioner sets or randomizes the order and can pick
    for anyone. (Or skip it by copying rosters from the Sleeper league.)
-   - **Pick clock** (optional, 30 seconds to 24 hours): when a team's time runs out, the app drafts the best
-     available player by projection who fits the roster (it fills open starting spots first and avoids a third QB
-     or a second kicker). There's no background job on Vercel, so the pick is made the next time anyone has the
-     draft open (the draft room checks every few seconds); the next team then gets a full clock.
+   - **Draft time** (optional): the commissioner sets a date and time in the draft lobby and the draft starts by
+     itself then (the first time anyone opens the league after that time; the draft room checks every few
+     seconds). The league header counts down to it. The commissioner can still start it early.
+   - **Pick clock** (optional): a live draft (30 seconds to 10 minutes per pick) or a **slow draft** (1 to 48
+     hours per pick, so managers pick whenever suits them). Slow drafts can **pause overnight**: the clock only
+     runs between set hours (8 AM–10 PM Eastern by default), and the draft room shows when each pick is due.
+     When a team's time runs out, the app drafts the best available player by projection who fits the roster (it
+     fills open starting spots first and avoids a third QB or a second kicker). There's no background job on
+     Vercel, so the pick is made the next time anyone has the league open; the next team then gets a full clock.
    - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
      **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.

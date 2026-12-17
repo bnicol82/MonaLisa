@@ -781,6 +781,65 @@ describe('Mona Lisa API', () => {
     expect(d).toMatchObject({ status: 'drafting', picks: [], clockLeftMs: 90_000 });
   });
 
+  it('starts a scheduled draft on time and runs a slow draft that pauses overnight', async () => {
+    const H = 3_600_000;
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const m = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Slow', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    const draft = async () => (await request(app).get(`${base}/draft`).expect(200)).body;
+
+    // The commissioner picks a draft time in the future (7 PM Eastern).
+    await c.post(`${base}/draft/schedule`).send({ at: '2026-12-17T11:00:00Z' }).expect(400);
+    let d = (await c.post(`${base}/draft/schedule`).send({ at: '2026-12-18T00:00:00Z' }).expect(200)).body;
+    expect(d).toMatchObject({ status: 'pre', scheduledAt: '2026-12-18T00:00:00.000Z' });
+    expect((await c.get(base)).body.draftAt).toBe('2026-12-18T00:00:00.000Z');
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    await m.post(`${base}/draft/schedule`).send({ at: '2026-12-19T00:00:00Z' }).expect(403);
+
+    // A slow draft: 3 hours per pick, and the clock only runs 8 AM–10 PM Eastern.
+    await c.post(`${base}/draft/clock`).send({ pickSeconds: 3 * 3600 }).expect(200);
+    const window = { dayStartHour: 8, dayEndHour: 22, timeZone: 'America/New_York' };
+    await m.post(`${base}/draft/window`).send({ window }).expect(403);
+    await c.post(`${base}/draft/window`).send({ window: { ...window, dayStartHour: 23 } }).expect(400);
+    d = (await c.post(`${base}/draft/window`).send({ window }).expect(200)).body;
+    expect(d.clockWindow).toEqual(window);
+
+    // Nothing happens before the draft time; right after it, the draft starts when anyone opens it.
+    setNow('2026-12-17T23:59:00Z');
+    expect((await draft()).status).toBe('pre');
+    setNow('2026-12-18T00:00:30Z');
+    d = await draft();
+    expect(d).toMatchObject({ status: 'drafting', scheduledAt: null, clockLeftMs: 3 * H, clockRunning: true });
+    expect((await c.get(base)).body).toMatchObject({ draftStatus: 'drafting', draftAt: null });
+    // The clock stops at 10 PM with 30 seconds left, which run out at 8:00:30 tomorrow.
+    expect(d.pickDueAt).toBe('2026-12-18T13:00:30.000Z');
+    setNow('2026-12-18T04:00:00Z');
+    d = await draft();
+    expect(d).toMatchObject({ clockRunning: false, clockResumesAt: '2026-12-18T13:00:00.000Z', clockLeftMs: 30_000 });
+    expect(d.picks).toHaveLength(0);
+    setNow('2026-12-18T13:00:31Z');
+    d = await draft();
+    expect(d.picks).toHaveLength(1);
+    expect(d.picks[0].auto).toBe(true);
+    expect(d).toMatchObject({ clockLeftMs: 3 * H, clockRunning: true });
+
+    // Pausing keeps the time used, even when the draft resumes overnight.
+    setNow('2026-12-18T14:00:31Z');
+    await c.post(`${base}/draft/pause`).send({ paused: true }).expect(200);
+    setNow('2026-12-19T04:00:00Z');
+    d = (await c.post(`${base}/draft/pause`).send({ paused: false }).expect(200)).body;
+    expect(d).toMatchObject({ paused: false, clockLeftMs: 2 * H, clockRunning: false });
+    // Turning the overnight pause off keeps the time used too; the clock runs now.
+    d = (await c.post(`${base}/draft/window`).send({ window: null }).expect(200)).body;
+    expect(d).toMatchObject({ clockLeftMs: 2 * H, clockRunning: true, clockWindow: null });
+    // A draft that has started can't be rescheduled.
+    await c.post(`${base}/draft/schedule`).send({ at: '2026-12-20T00:00:00Z' }).expect(409);
+  });
+
   it('projects points in league scoring and shows player details', async () => {
     const { app } = await setup();
     const c = request.agent(app);

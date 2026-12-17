@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { PICK_CLOCK_OPTIONS, pickClockLabel } from '../../shared/draft';
+import { LIVE_CLOCK_OPTIONS, SLOW_CLOCK_OPTIONS, pickClockLabel } from '../../shared/draft';
 
 /**
  * Milliseconds left on the pick clock, ticking locally between polls. The server sends
@@ -31,9 +31,13 @@ export function useCountdown(leftMs: number | null, paused: boolean): number | n
   return Math.max(0, deadline - now);
 }
 
-/** 1:05 · 0:09 · 7h 59m */
+/** 1:05 · 0:09 · 7h 59m · 1d 23h */
 export function fmtClock(ms: number): string {
   const total = Math.ceil(ms / 1000);
+  if (total >= 86_400 + 3600) {
+    const d = Math.floor(total / 86_400);
+    return `${d}d ${Math.floor((total % 86_400) / 3600)}h`;
+  }
   if (total >= 3600) {
     const h = Math.floor(total / 3600);
     const m = Math.floor((total % 3600) / 60);
@@ -73,7 +77,12 @@ export function PickClockSelect({
   onChange: (seconds: number | null) => void;
   disabled?: boolean;
 }) {
-  const options = PICK_CLOCK_OPTIONS.includes(value) ? PICK_CLOCK_OPTIONS : [...PICK_CLOCK_OPTIONS, value];
+  const known = [...LIVE_CLOCK_OPTIONS, ...SLOW_CLOCK_OPTIONS].includes(value);
+  const option = (s: number | null) => (
+    <option key={s ?? 'none'} value={s ?? ''}>
+      {s == null ? 'No clock' : `${pickClockLabel(s)} per pick`}
+    </option>
+  );
   return (
     <select
       aria-label="Time per pick"
@@ -82,11 +91,9 @@ export function PickClockSelect({
       onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
       style={{ width: 'auto' }}
     >
-      {options.map((s) => (
-        <option key={s ?? 'none'} value={s ?? ''}>
-          {s == null ? 'No clock' : `${pickClockLabel(s)} per pick`}
-        </option>
-      ))}
+      <optgroup label="Live draft">{LIVE_CLOCK_OPTIONS.map(option)}</optgroup>
+      <optgroup label="Slow draft">{SLOW_CLOCK_OPTIONS.map(option)}</optgroup>
+      {!known && option(value)}
     </select>
   );
 }

@@ -34,10 +34,40 @@ export function shuffle<T>(items: readonly T[], random: () => number = Math.rand
 
 // ------------------------------------------------------------------ pick clock
 
-/** Pick clock choices offered to the commissioner, in seconds (null = no clock). */
-export const PICK_CLOCK_OPTIONS: readonly (number | null)[] = [null, 30, 60, 90, 120, 180, 300, 600, 3600, 4 * 3600, 8 * 3600, 24 * 3600];
+const HOUR = 3600;
+/** Pick clock choices for a live draft, in seconds (null = no clock). */
+export const LIVE_CLOCK_OPTIONS: readonly (number | null)[] = [null, 30, 60, 90, 120, 180, 300, 600];
+/** Slow draft: hours per pick, so managers can pick whenever suits them. */
+export const SLOW_CLOCK_OPTIONS: readonly number[] = [1, 2, 3, 4, 6, 8, 12, 24, 48].map((h) => h * HOUR);
+export const PICK_CLOCK_OPTIONS: readonly (number | null)[] = [...LIVE_CLOCK_OPTIONS, ...SLOW_CLOCK_OPTIONS];
 export const MIN_PICK_SECONDS = 10;
-export const MAX_PICK_SECONDS = 24 * 3600;
+export const MAX_PICK_SECONDS = 48 * HOUR;
+/** Clocks this long are a slow draft: they can pause overnight. */
+export const SLOW_DRAFT_SECONDS = HOUR;
+
+/** The overnight pause for slow drafts: the clock runs only between these hours. */
+export interface DraftWindow {
+  dayStartHour: number;
+  dayEndHour: number;
+  timeZone: string;
+}
+export const DEFAULT_DRAFT_WINDOW: DraftWindow = { dayStartHour: 8, dayEndHour: 22, timeZone: 'America/New_York' };
+
+/** A stored overnight pause, or null if it's off or unreadable. */
+export function readDraftWindow(raw: unknown): DraftWindow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Record<string, unknown>;
+  const hour = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 24 ? v : null);
+  const start = hour(w.dayStartHour);
+  const end = hour(w.dayEndHour);
+  if (start == null || end == null || end <= start || typeof w.timeZone !== 'string') return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: w.timeZone });
+  } catch {
+    return null;
+  }
+  return { dayStartHour: start, dayEndHour: end, timeZone: w.timeZone };
+}
 
 /** "90 sec", "2 min", "8 hours", or "No clock". */
 export function pickClockLabel(seconds: number | null): string {

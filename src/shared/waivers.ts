@@ -22,6 +22,9 @@ export interface WaiverSettings {
   rounds: number;
 }
 
+/** The daily hours a clock runs in (waiver turns, and slow-draft picks when paused overnight). */
+export type ClockWindow = Pick<WaiverSettings, 'dayStartHour' | 'dayEndHour' | 'timeZone'>;
+
 export const DEFAULT_WAIVERS: WaiverSettings = {
   mode: 'waivers',
   hoursPerTurn: 4,
@@ -139,19 +142,19 @@ function shiftDate(p: LocalParts, days: number): { year: number; month: number; 
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
 }
 
-function dayWindow(ms: number, s: WaiverSettings, days = 0): [number, number] {
+function dayWindow(ms: number, s: ClockWindow, days = 0): [number, number] {
   const d = shiftDate(localParts(ms, s.timeZone), days);
   return [zonedTime(d.year, d.month, d.day, s.dayStartHour, s.timeZone), zonedTime(d.year, d.month, d.day, s.dayEndHour, s.timeZone)];
 }
 
 /** True while the waiver clock runs (inside the daily hours). */
-export function clockRunning(ms: number, s: WaiverSettings): boolean {
+export function clockRunning(ms: number, s: ClockWindow): boolean {
   const [start, end] = dayWindow(ms, s);
   return ms >= start && ms < end;
 }
 
 /** `ms` if the clock is running then, otherwise when it next starts. */
-export function nextRunning(ms: number, s: WaiverSettings): number {
+export function nextRunning(ms: number, s: ClockWindow): number {
   for (let days = 0; days < 3; days++) {
     const [start, end] = dayWindow(ms, s, days);
     if (ms < end) return Math.max(ms, start);
@@ -160,7 +163,7 @@ export function nextRunning(ms: number, s: WaiverSettings): number {
 }
 
 /** When a turn that starts at `start` runs out: `durMs` of clock time, skipping the night. */
-export function addClockTime(start: number, durMs: number, s: WaiverSettings): number {
+export function addClockTime(start: number, durMs: number, s: ClockWindow): number {
   let t = start;
   let left = durMs;
   for (let i = 0; i < 400; i++) {
@@ -201,7 +204,7 @@ export function turnSlots(openedAt: number, count: number, s: WaiverSettings): {
 }
 
 /** Clock time (daytime only) between two instants. */
-export function clockTimeBetween(from: number, to: number, s: WaiverSettings): number {
+export function clockTimeBetween(from: number, to: number, s: ClockWindow): number {
   let total = 0;
   let t = from;
   for (let i = 0; i < 400 && t < to; i++) {
@@ -212,6 +215,27 @@ export function clockTimeBetween(from: number, to: number, s: WaiverSettings): n
     t = end;
   }
   return total;
+}
+
+/** The instant `durMs` of clock time before `end`, skipping the night (the inverse of addClockTime). */
+export function subtractClockTime(end: number, durMs: number, s: ClockWindow): number {
+  let t = end;
+  let left = durMs;
+  for (let i = 0; i < 400; i++) {
+    // Step back to the end of the latest stretch of clock time at or before t.
+    for (let days = 0; days < 3; days++) {
+      const [start, stop] = dayWindow(t, s, -days);
+      if (t > start) {
+        t = Math.min(t, stop);
+        break;
+      }
+    }
+    const [start] = dayWindow(t - 1, s);
+    if (left <= t - start) return t - left;
+    left -= t - start;
+    t = start;
+  }
+  return t;
 }
 
 /** The first `openDay` at `openHour` (local) at or after `after`. */

@@ -23,10 +23,22 @@ import {
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { lockChecker, lockedMoveProblem, readLockMode, weekWindow } from '../shared/locks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
-import { MAX_PICK_SECONDS, MIN_PICK_SECONDS, chooseAutopick, shuffle, snakeOrder } from '../shared/draft.js';
 import {
+  MAX_PICK_SECONDS,
+  MIN_PICK_SECONDS,
+  SLOW_DRAFT_SECONDS,
+  chooseAutopick,
+  pickClockLabel,
+  readDraftWindow,
+  shuffle,
+  snakeOrder,
+  type DraftWindow,
+} from '../shared/draft.js';
+import {
+  addClockTime,
   clockRunning,
   clockTimeBetween,
+  subtractClockTime,
   fmtWaiverTime,
   nextOpenTime,
   nextRunning,
@@ -92,6 +104,8 @@ export interface LeagueRow {
   draft_paused_at: string | null;
   waiver_json: string | null;
   lock_mode: string | null;
+  draft_at: string | null;
+  draft_window_json: string | null;
 }
 
 interface WaiverRow {
@@ -306,7 +320,7 @@ export class LeagueService {
   }
 
   async leagueDetail(id: string, myTeamId: number | null): Promise<LeagueDetail> {
-    const league = await this.league(id);
+    const league = await this.startIfScheduled(await this.league(id));
     const [actor, weeks, teams] = await Promise.all([this.actor(id, myTeamId), this.weeks(league), this.teams(id)]);
     return {
       id: league.id,
@@ -327,6 +341,7 @@ export class LeagueService {
       weeks,
       currentWeek: weeks.find((w) => !w.closed)?.week ?? null,
       lockMode: readLockMode(league.lock_mode),
+      draftAt: league.draft_status === 'pre' ? league.draft_at : null,
       myTeamId: actor.teamId,
       isCommissioner: actor.isCommissioner,
       waivers: await this.waiverSummary(league, weeks),
@@ -907,7 +922,7 @@ export class LeagueService {
   // ------------------------------------------------------------------ draft
 
   async draftState(leagueId: string): Promise<DraftState> {
-    let league = await this.league(leagueId);
+    let league = await this.startIfScheduled(await this.league(leagueId));
     if (this.clockExpired(league)) {
       await this.autopick(league);
       league = await this.league(leagueId);
@@ -924,6 +939,11 @@ export class LeagueService {
     const order = teams.map((t) => t.id);
     const slots = snakeOrder(order, rounds);
     const next = league.draft_status === 'drafting' ? slots[picks.length] : undefined;
+    const paused = league.draft_status === 'drafting' && league.draft_paused_at != null;
+    const left = next ? this.clockLeftMs(league) : null;
+    const window = this.draftWindow(league);
+    const nowMs = this.now().getTime();
+    const overnight = window != null && !clockRunning(nowMs, window);
     const players: Record<string, PlayerInfo> = {};
     for (const p of picks) {
       const info = all.get(p.player_id);
@@ -944,17 +964,52 @@ export class LeagueService {
       onClock: next ? { pickNo: next.pickNo, round: next.round, teamId: next.teamId } : null,
       players,
       pickSeconds: league.pick_seconds,
-      paused: league.draft_status === 'drafting' && league.draft_paused_at != null,
-      clockLeftMs: next ? this.clockLeftMs(league) : null,
+      paused,
+      clockLeftMs: left,
+      scheduledAt: league.draft_status === 'pre' ? league.draft_at : null,
+      clockWindow: window,
+      clockRunning: left != null && !paused && !overnight,
+      clockResumesAt: left != null && !paused && overnight ? new Date(nextRunning(nowMs, window!)).toISOString() : null,
+      pickDueAt: left != null && !paused ? new Date(window ? addClockTime(nowMs, left, window) : nowMs + left).toISOString() : null,
     };
   }
 
-  /** Time left on the current pick (frozen while paused), or null when there's no clock. */
+  /** The overnight pause for a slow draft (a clock of an hour or more), or null. */
+  private draftWindow(league: LeagueRow): DraftWindow | null {
+    if (league.pick_seconds == null || league.pick_seconds < SLOW_DRAFT_SECONDS || !league.draft_window_json) return null;
+    try {
+      return readDraftWindow(JSON.parse(league.draft_window_json));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Time left on the current pick (frozen while paused, and overnight in a slow draft with
+   * the overnight pause on), or null when there's no clock.
+   */
   private clockLeftMs(league: LeagueRow): number | null {
     if (league.pick_seconds == null || league.pick_started_at == null) return null;
-    const deadline = Date.parse(league.pick_started_at) + league.pick_seconds * 1000;
+    const start = Date.parse(league.pick_started_at);
     const at = league.draft_paused_at != null ? Date.parse(league.draft_paused_at) : this.now().getTime();
-    return Math.max(0, deadline - at);
+    const window = this.draftWindow(league);
+    const used = window ? clockTimeBetween(start, at, window) : at - start;
+    return Math.max(0, league.pick_seconds * 1000 - used);
+  }
+
+  /**
+   * A scheduled draft starts the first time anyone opens the league after its start time (there's
+   * no background worker; the draft room checks every few seconds). If it can't start yet (fewer
+   * than two teams), it tries again next time.
+   */
+  private async startIfScheduled(league: LeagueRow): Promise<LeagueRow> {
+    if (league.draft_status !== 'pre' || !league.draft_at || Date.parse(league.draft_at) > this.now().getTime()) return league;
+    try {
+      await this.beginDraft(league);
+    } catch {
+      return league;
+    }
+    return this.league(league.id);
   }
 
   private clockExpired(league: LeagueRow): boolean {
@@ -1045,7 +1100,29 @@ export class LeagueService {
 
   async startDraft(leagueId: string, actor: Actor): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
+    await this.beginDraft(await this.league(leagueId));
+  }
+
+  /** When the draft starts by itself (null = the commissioner starts it). */
+  async scheduleDraft(leagueId: string, actor: Actor, at: string | null): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
     const league = await this.league(leagueId);
+    if (league.draft_status !== 'pre') throw conflict('The draft has already started.');
+    let iso: string | null = null;
+    if (at != null) {
+      const ms = Date.parse(at);
+      const now = this.now().getTime();
+      if (!Number.isFinite(ms)) throw badRequest('That draft time isn’t a valid date.');
+      if (ms <= now) throw badRequest('Pick a draft time in the future.');
+      if (ms > now + 366 * 86_400_000) throw badRequest('Pick a draft time within the next year.');
+      if ((await this.rosterCount(leagueId)) > 0) throw conflict('Rosters were already imported, so there’s nothing to draft.');
+      iso = new Date(ms).toISOString();
+    }
+    await this.db.query('UPDATE leagues SET draft_at = $1 WHERE id = $2', [iso, leagueId]);
+  }
+
+  private async beginDraft(league: LeagueRow): Promise<void> {
+    const leagueId = league.id;
     if (league.draft_status !== 'pre') throw conflict('The draft has already started.');
     const teams = await this.teams(leagueId);
     if (teams.length < 2) throw conflict('You need at least two teams to draft.');
@@ -1056,7 +1133,7 @@ export class LeagueService {
       // Bench size follows the real league size unless the commissioner fixed it.
       const bench = league.bench_auto === 1 ? defaultBenchSlots(teams.length) : league.bench_slots;
       const started = await q.query(
-        `UPDATE leagues SET draft_status = 'drafting', bench_slots = $1, pick_started_at = $2, draft_paused_at = NULL
+        `UPDATE leagues SET draft_status = 'drafting', bench_slots = $1, pick_started_at = $2, draft_paused_at = NULL, draft_at = NULL
          WHERE id = $3 AND draft_status = 'pre' RETURNING id`,
         [bench, this.now().toISOString(), leagueId],
       );
@@ -1145,7 +1222,7 @@ export class LeagueService {
   async setPickClock(leagueId: string, actor: Actor, seconds: number | null): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     if (seconds != null && (!Number.isInteger(seconds) || seconds < MIN_PICK_SECONDS || seconds > MAX_PICK_SECONDS)) {
-      throw badRequest(`The pick clock must be between ${MIN_PICK_SECONDS} seconds and 24 hours.`);
+      throw badRequest(`The pick clock must be between ${MIN_PICK_SECONDS} seconds and ${pickClockLabel(MAX_PICK_SECONDS)}.`);
     }
     const league = await this.league(leagueId);
     if (league.draft_status === 'complete') throw conflict('The draft is over.');
@@ -1159,6 +1236,33 @@ export class LeagueService {
     );
   }
 
+  /**
+   * Slow drafts: run the clock only between these hours (null = around the clock). The pick on
+   * the clock keeps the time it has used so far.
+   */
+  async setDraftWindow(leagueId: string, actor: Actor, window: DraftWindow | null): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const clean = window == null ? null : readDraftWindow(window);
+    if (window != null && clean == null) throw badRequest('Choose a start hour before the end hour and a valid time zone.');
+    const league = await this.league(leagueId);
+    if (league.draft_status === 'complete') throw conflict('The draft is over.');
+    // Keep the time already used on the current pick when the rules for counting it change.
+    const left = this.clockLeftMs(league);
+    const updated = { ...league, draft_window_json: clean ? JSON.stringify(clean) : null };
+    let startedAt = league.pick_started_at;
+    if (left != null && league.draft_status === 'drafting' && league.pick_seconds != null) {
+      const at = league.draft_paused_at != null ? Date.parse(league.draft_paused_at) : this.now().getTime();
+      const used = league.pick_seconds * 1000 - left;
+      const w = this.draftWindow(updated);
+      startedAt = new Date(w ? subtractClockTime(at, used, w) : at - used).toISOString();
+    }
+    await this.db.query('UPDATE leagues SET draft_window_json = $1, pick_started_at = $2 WHERE id = $3', [
+      updated.draft_window_json,
+      startedAt,
+      leagueId,
+    ]);
+  }
+
   /** Pause stops picks and freezes the clock; resuming gives back the time that was left. */
   async pauseDraft(leagueId: string, actor: Actor, paused: boolean): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
@@ -1168,8 +1272,11 @@ export class LeagueService {
     if (paused && league.draft_paused_at == null) {
       await this.db.query('UPDATE leagues SET draft_paused_at = $1 WHERE id = $2 AND draft_paused_at IS NULL', [now.toISOString(), leagueId]);
     } else if (!paused && league.draft_paused_at != null) {
-      const pausedFor = Math.max(0, now.getTime() - Date.parse(league.draft_paused_at));
-      const started = league.pick_started_at ? Date.parse(league.pick_started_at) + pausedFor : now.getTime();
+      // Restart the pick with the clock time it had already used.
+      const left = this.clockLeftMs(league);
+      const window = this.draftWindow(league);
+      const used = left != null && league.pick_seconds != null ? league.pick_seconds * 1000 - left : 0;
+      const started = window ? subtractClockTime(now.getTime(), used, window) : now.getTime() - used;
       await this.db.query('UPDATE leagues SET draft_paused_at = NULL, pick_started_at = $1 WHERE id = $2', [
         new Date(started).toISOString(),
         leagueId,

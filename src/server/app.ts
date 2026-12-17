@@ -367,6 +367,19 @@ export function createApp(opts: AppOptions) {
     res.json(await service.draftState(req.params.id));
   });
 
+  api.post('/leagues/:id/draft/schedule', async (req, res) => {
+    const body = parse(z.object({ at: z.string().max(64).nullable() }), req.body);
+    await service.scheduleDraft(req.params.id, await requireMember(req, req.params.id), body.at);
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/window', async (req, res) => {
+    const window = z.object({ dayStartHour: z.number().int().min(0).max(24), dayEndHour: z.number().int().min(0).max(24), timeZone: z.string().max(64) });
+    const body = parse(z.object({ window: window.nullable() }), req.body);
+    await service.setDraftWindow(req.params.id, await requireMember(req, req.params.id), body.window);
+    res.json(await service.draftState(req.params.id));
+  });
+
   api.post('/leagues/:id/draft/pause', async (req, res) => {
     const body = parse(z.object({ paused: z.boolean() }), req.body);
     await service.pauseDraft(req.params.id, await requireMember(req, req.params.id), body.paused);
