@@ -89,6 +89,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
 - Every team page shows its open bench spots, and a team switcher.
+- **Your leagues**: the home page (tap the logo) lists every league you're signed in to, with your team, and the
+  leagues this phone has opened before: those stay listed after you sign out, with a **Sign in** button. Tap a league's
+  name at the top of any league page (or **Switch league** in the account menu) to jump between leagues. Each league
+  has its own team PIN, and being signed in is remembered per browser.
+- **Sign in on a new phone**: **Sign in** on the home page finds the Mona Lisa leagues imported from Sleeper by your
+  Sleeper username, then asks for your team's PIN; or enter the league's invite code to join or sign in.
 - **Team profile** (account menu → *Customize your team & app colors*, or the pencil on a team page): pick the
   team's logo (an emoji from the grid or any emoji from the keyboard, an uploaded photo, initials, or the manager's
   Sleeper avatar), a team color (12 gradients, or automatic from the team name) that tints the logo, its ring and

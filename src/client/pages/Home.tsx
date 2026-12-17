@@ -1,95 +1,83 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Sparkles } from 'lucide-react';
-import { useApi } from '../hooks';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
+import { ArrowRight, LogIn, Sparkles } from 'lucide-react';
 import { Card } from '../components/ui';
 import { Logo } from '../components/Logo';
-import { weekLabel } from '../../shared/weeks';
-
-interface MyLeagues {
-  leagues: { id: string; name: string; season: number; startWeek: number; teamName: string | null }[];
-}
-
-const ART = ['🖼️', '🎨', '🏛️', '🗿', '🌅', '🦚'];
+import { Sheet } from '../components/Sheet';
+import { FindLeagues, LeagueList } from '../components/MyLeagues';
+import { useMyLeagues } from '../leagues';
 
 export function HomePage() {
-  const mine = useApi<MyLeagues>('/leagues/mine');
-  const [code, setCode] = useState('');
-  const navigate = useNavigate();
-  const leagues = mine.data?.leagues ?? [];
+  const { leagues } = useMyLeagues();
+  const [signIn, setSignIn] = useState(false);
+  const slot = document.getElementById('topbar-slot');
+  const returning = leagues.length > 0;
+
+  const hero = (
+    <section className={`hero ${returning ? 'hero-compact' : ''}`}>
+      <Logo size={150} className="hero-art" />
+      <span className="eyebrow">
+        <Sparkles size={14} /> Playoff fantasy football
+      </span>
+      <h1>
+        Your season isn’t over.
+        <br />
+        <span className="grad-text">It’s a masterpiece.</span>
+      </h1>
+      {!returning && (
+        <p>
+          Draft a small roster, start four players a week, and ride them from the final weeks of the regular season all the way
+          through the Super Bowl. Up to eight managers, scored live with Sleeper stats.
+        </p>
+      )}
+      <div className="hero-actions">
+        <Link className={`btn btn-gold ${returning ? '' : 'btn-lg'}`} to="/create?sleeper=1">
+          {returning ? 'New league from Sleeper' : 'Import from Sleeper'} <ArrowRight size={18} />
+        </Link>
+        <Link className={`btn btn-ghost ${returning ? '' : 'btn-lg'}`} to="/create">
+          Start from scratch
+        </Link>
+      </div>
+    </section>
+  );
 
   return (
     <div className="stack">
-      <section className="hero">
-        <Logo size={150} className="hero-art" />
-        <span className="eyebrow">
-          <Sparkles size={14} /> Playoff fantasy football
-        </span>
-        <h1>
-          Your season isn’t over.
-          <br />
-          <span className="grad-text">It’s a masterpiece.</span>
-        </h1>
-        <p>
-          Draft a tiny roster, start four players a week, and ride them from the final weeks of the regular season all the way
-          through the Super Bowl. Up to eight managers, scored live with Sleeper stats.
-        </p>
-        <div className="hero-actions">
-          <Link className="btn btn-gold btn-lg" to="/create?sleeper=1">
-            Import from Sleeper <ArrowRight size={18} />
-          </Link>
-          <Link className="btn btn-lg btn-ghost" to="/create">
-            Start from scratch
-          </Link>
-        </div>
-      </section>
+      {slot &&
+        createPortal(
+          <button className="btn btn-small btn-ghost" onClick={() => setSignIn(true)}>
+            <LogIn size={16} /> Sign in
+          </button>,
+          slot,
+        )}
 
-      {leagues.length > 0 && (
-        <Card title="Your leagues">
-          <div className="stack-sm">
-            {leagues.map((l, i) => (
-              <Link key={l.id} to={`/l/${l.id}`} className="league-tile">
-                <span className="art" aria-hidden="true">
-                  {ART[i % ART.length]}
-                </span>
-                <span className="grow">
-                  <strong className="block ellipsis" style={{ fontSize: 16 }}>
-                    {l.name}
-                  </strong>
-                  <span className="small muted">
-                    {l.teamName ? `${l.teamName} · ` : ''}
-                    {l.season} · starts {weekLabel(l.startWeek)}
-                  </span>
-                </span>
-                <ArrowRight size={18} className="muted" />
-              </Link>
-            ))}
-          </div>
-        </Card>
+      {returning ? (
+        <>
+          <Card
+            title="Your leagues"
+            actions={
+              <button className="btn-link small" onClick={() => setSignIn(true)}>
+                Find another
+              </button>
+            }
+          >
+            <LeagueList leagues={leagues} />
+          </Card>
+          {hero}
+        </>
+      ) : (
+        <>
+          {hero}
+          <Card title="Already in a league?">
+            <FindLeagues />
+          </Card>
+        </>
       )}
 
-      <Card title="Got an invite code?">
-        <form
-          className="row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (code.trim()) navigate(`/join/${code.trim().toUpperCase()}`);
-          }}
-        >
-          <input
-            aria-label="Invite code"
-            placeholder="ABC123"
-            value={code}
-            maxLength={6}
-            autoCapitalize="characters"
-            onChange={(e) => setCode(e.target.value.toUpperCase())}
-            className="code-input grow"
-          />
-          <button className="btn btn-gold btn-lg" type="submit" disabled={!code.trim()}>
-            Join
-          </button>
-        </form>
-      </Card>
+      <Sheet open={signIn} onClose={() => setSignIn(false)} title="Sign in to a league">
+        <FindLeagues onPick={() => setSignIn(false)} />
+      </Sheet>
 
       <div className="steps">
         <div className="step">

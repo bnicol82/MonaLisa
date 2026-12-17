@@ -531,6 +531,29 @@ export class LeagueService {
     return { leagueId: league.id, teamId };
   }
 
+  /** Teams linked to a Sleeper user, newest league first: how a manager finds their leagues on a new device. */
+  async leaguesForSleeperUser(username: string) {
+    const user = await this.sleeper.getUser(username);
+    if (!user) throw notFound('No Sleeper user goes by that name.');
+    const rows = await this.db.query<TeamRow & { league_name: string; league_season: number; league_start_week: number }>(
+      `SELECT t.*, l.name AS league_name, l.season AS league_season, l.start_week AS league_start_week
+       FROM teams t JOIN leagues l ON l.id = t.league_id
+       WHERE t.sleeper_user_id = $1
+       ORDER BY l.created_at DESC, t.id`,
+      [user.user_id],
+    );
+    return {
+      sleeperName: user.display_name || user.username,
+      leagues: rows.map((r) => ({
+        id: r.league_id,
+        name: r.league_name,
+        season: r.league_season,
+        startWeek: r.league_start_week,
+        team: this.toTeamSummary(r),
+      })),
+    };
+  }
+
   async checkPin(leagueId: string, teamId: number, pin: string): Promise<boolean> {
     const team = await this.team(leagueId, teamId);
     if (!team.pin_hash) throw conflict('That team hasn’t been claimed yet. Use the league invite link to claim it.');

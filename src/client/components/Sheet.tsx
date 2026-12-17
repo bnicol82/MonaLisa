@@ -39,7 +39,14 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
   if (!open) return null;
   return createPortal(
     <div className="sheet-backdrop" ref={backdrop} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-modal="true" ref={panel} tabIndex={-1}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
+        ref={panel}
+        tabIndex={-1}
+      >
         <div className="sheet-top">
           <div className="sheet-grip" />
           {title != null ? (

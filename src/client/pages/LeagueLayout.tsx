@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { BookOpen, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
+import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
@@ -12,6 +12,8 @@ import { NflContext } from '../nfl';
 import { fmtCountdown, fmtDateTime } from '../format';
 import { useUnreadChat } from '../chat-state';
 import { myWaiverTurn } from '../waivers';
+import { rememberLeague, useMyLeagues } from '../leagues';
+import { LeagueList } from '../components/MyLeagues';
 
 export interface LeagueContext {
   league: LeagueDetail;
@@ -28,10 +30,34 @@ export function LeagueLayout() {
   // The NFL playoff picture: badges on players everywhere, and the Playoffs tab.
   const nfl = useApi<NflStandings>(`/leagues/${leagueId}/nfl`, 2 * 60_000);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const [presetTeam, setPresetTeam] = useState<number | null>(null);
+  const [params, setParams] = useSearchParams();
   const location = useLocation();
   const unread = useUnreadChat(leagueId!, league?.myTeamId ?? null);
 
-  useEffect(() => setMenuOpen(false), [location.pathname]);
+  useEffect(() => {
+    setMenuOpen(false);
+    setSwitchOpen(false);
+  }, [location.pathname]);
+
+  // Remember this league on this device, so it stays in "Your leagues" even after signing out.
+  useEffect(() => {
+    if (league) rememberLeague(league.id, league.name);
+  }, [league?.id, league?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ?signin=<teamId> (from the home page) opens the sign-in sheet with that team picked.
+  const signinParam = params.get('signin');
+  useEffect(() => {
+    if (!league || signinParam == null) return;
+    const next = new URLSearchParams(params);
+    next.delete('signin');
+    setParams(next, { replace: true });
+    if (league.myTeamId != null) return;
+    const id = Number(signinParam);
+    setPresetTeam(league.teams.some((t) => t.id === id && t.claimed) ? id : null);
+    setMenuOpen(true);
+  }, [league, signinParam]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) return <ErrorNote error={error} />;
   if (!league) return <Loading />;
@@ -50,7 +76,7 @@ export function LeagueLayout() {
           slot,
         )}
 
-      <LeagueHeader league={league} onSignIn={() => setMenuOpen(true)} />
+      <LeagueHeader league={league} onSignIn={() => setMenuOpen(true)} onSwitch={() => setSwitchOpen(true)} />
       <nav className="bottom-nav" aria-label="League">
         <NavLink end to="." className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <Trophy size={22} />
@@ -106,13 +132,42 @@ export function LeagueLayout() {
       <Outlet context={{ league, reload } satisfies LeagueContext} />
 
 
-      <LeagueMenu league={league} reload={reload} open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <LeagueMenu
+        league={league}
+        reload={reload}
+        open={menuOpen}
+        presetTeamId={presetTeam}
+        onClose={() => setMenuOpen(false)}
+        onSwitch={() => {
+          setMenuOpen(false);
+          setSwitchOpen(true);
+        }}
+      />
+      <LeagueSwitcher currentId={league.id} open={switchOpen} onClose={() => setSwitchOpen(false)} />
     </div>
     </NflContext.Provider>
   );
 }
 
-function LeagueHeader({ league, onSignIn }: { league: LeagueDetail; onSignIn: () => void }) {
+/** Your leagues, from the league name in the header or the account menu. */
+function LeagueSwitcher({ currentId, open, onClose }: { currentId: string; open: boolean; onClose: () => void }) {
+  const { leagues, reload } = useMyLeagues();
+  useEffect(() => {
+    if (open) void reload();
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Sheet open={open} onClose={onClose} title="Your leagues">
+      <div className="stack">
+        <LeagueList leagues={leagues} currentId={currentId} onPick={onClose} />
+        <Link className="btn btn-ghost btn-block" to="/" onClick={onClose}>
+          Find another league or start one
+        </Link>
+      </div>
+    </Sheet>
+  );
+}
+
+function LeagueHeader({ league, onSignIn, onSwitch }: { league: LeagueDetail; onSignIn: () => void; onSwitch: () => void }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => tick((n) => n + 1), 30_000);
@@ -128,7 +183,13 @@ function LeagueHeader({ league, onSignIn }: { league: LeagueDetail; onSignIn: ()
     <div className="league-head">
       <div className="league-title">
         <div className="grow">
-          <h1 className="ellipsis">{league.name}</h1>
+          <h1>
+            <button className="league-switch" onClick={onSwitch} aria-haspopup="dialog">
+              <span className="ellipsis">{league.name}</span>
+              <ChevronDown size={22} aria-hidden="true" />
+              <span className="sr-only"> (switch league)</span>
+            </button>
+          </h1>
           <p className="muted small">
             {league.season} season · {league.teams.length}/{league.maxTeams} managers · {league.rosterSize}-player rosters
           </p>
@@ -167,8 +228,18 @@ function LeagueHeader({ league, onSignIn }: { league: LeagueDetail; onSignIn: ()
   );
 }
 
-function LeagueMenu({ league, reload, open, onClose }: LeagueContext & { open: boolean; onClose: () => void }) {
+function LeagueMenu({
+  league,
+  reload,
+  open,
+  presetTeamId,
+  onClose,
+  onSwitch,
+}: LeagueContext & { open: boolean; presetTeamId: number | null; onClose: () => void; onSwitch: () => void }) {
   const [teamId, setTeamId] = useState<number | ''>('');
+  useEffect(() => {
+    if (open && presetTeamId != null) setTeamId(presetTeamId);
+  }, [open, presetTeamId]);
   const [pin, setPin] = useState('');
   const action = useAction();
   const toast = useToast();
@@ -254,6 +325,13 @@ function LeagueMenu({ league, reload, open, onClose }: LeagueContext & { open: b
         )}
 
         <div className="list">
+          <button
+            className="list-row"
+            style={{ background: 'none', border: 0, font: 'inherit', color: 'var(--text)', cursor: 'pointer', textAlign: 'left' }}
+            onClick={onSwitch}
+          >
+            <ArrowLeftRight size={18} /> <span className="grow">Switch league</span>
+          </button>
           <Link className="list-row" to={`/l/${league.id}/profile`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Palette size={18} /> <span className="grow">{me ? 'Customize your team & app colors' : 'App colors'}</span>
           </Link>

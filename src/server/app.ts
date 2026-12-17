@@ -158,13 +158,26 @@ export function createApp(opts: AppOptions) {
     const ids = await sessionLeagueIds(db, req);
     const leagues = await Promise.all(
       ids.map(async (id) => {
-        const l = await service.league(id);
-        const teamId = await myTeam(req, id);
-        const team = teamId != null ? await service.team(id, teamId) : null;
-        return { id: l.id, name: l.name, season: l.season, startWeek: l.start_week, teamName: team?.name ?? null };
+        try {
+          const l = await service.league(id);
+          const teamId = await myTeam(req, id);
+          const team = teamId != null ? service.toTeamSummary(await service.team(id, teamId)) : null;
+          return { id: l.id, name: l.name, season: l.season, startWeek: l.start_week, teamName: team?.name ?? null, team };
+        } catch {
+          return null; // One league that can't load shouldn't hide the others.
+        }
       }),
     );
-    res.json({ leagues });
+    res.json({ leagues: leagues.filter((l) => l != null) });
+  });
+
+  // Mona Lisa leagues with a team linked to this Sleeper user (imported leagues), to sign in from any device.
+  api.get('/leagues/find', async (req, res) => {
+    const username = parse(
+      z.string({ error: 'Enter your Sleeper username.' }).trim().min(1, 'Enter your Sleeper username.').max(40),
+      req.query.username,
+    );
+    res.json(await service.leaguesForSleeperUser(username));
   });
 
   api.get('/leagues/:id', async (req, res) => {

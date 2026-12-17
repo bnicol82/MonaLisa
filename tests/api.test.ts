@@ -777,6 +777,48 @@ describe('Mona Lisa API', () => {
     await request(app).post(`/api/leagues/${leagueId}/login`).send({ teamId, pin: '1503' }).expect(429);
   });
 
+  it('lists your leagues across sign-ins and finds them by Sleeper username', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const a = (await c.post('/api/leagues').send({ name: 'Gallery A', season: 2026, team: commish }).expect(201)).body;
+    const b = (
+      await c
+        .post('/api/leagues')
+        .send({
+          name: 'Gallery B', season: 2026, maxTeams: 3, sleeperLeagueId: '999', importMembers: true,
+          mySleeperUserId: 'u1', team: { name: 'Smiles', managerName: 'BornClutch', pin: '1234' },
+        })
+        .expect(201)
+    ).body;
+    // One browser, two leagues: both listed, each with the team it's signed in as.
+    let mine = (await c.get('/api/leagues/mine').expect(200)).body.leagues;
+    expect(mine.map((l: { name: string; team: { id: number } }) => [l.name, l.team.id]).sort()).toEqual([
+      ['Gallery A', a.teamId],
+      ['Gallery B', b.teamId],
+    ]);
+    expect(mine.find((l: { id: string }) => l.id === b.leagueId).team).toMatchObject({ name: 'Smiles', isCommissioner: true });
+
+    // Signing out of one league keeps the other.
+    await c.post(`/api/leagues/${a.leagueId}/logout`).send({}).expect(200);
+    mine = (await c.get('/api/leagues/mine').expect(200)).body.leagues;
+    expect(mine.map((l: { name: string }) => l.name)).toEqual(['Gallery B']);
+    await c.post(`/api/leagues/${a.leagueId}/login`).send({ teamId: a.teamId, pin: '1503' }).expect(200);
+    expect((await c.get('/api/leagues/mine')).body.leagues).toHaveLength(2);
+
+    // On a new device: find leagues by Sleeper username, then sign in with the PIN.
+    const phone = request.agent(app);
+    expect((await phone.get('/api/leagues/mine')).body.leagues).toEqual([]);
+    const found = (await phone.get('/api/leagues/find?username=BornClutch').expect(200)).body;
+    expect(found.sleeperName).toBe('BornClutch');
+    expect(found.leagues.map((l: { id: string; team: { name: string; claimed: boolean } }) => [l.id, l.team.name, l.team.claimed])).toEqual([
+      [b.leagueId, 'Smiles', true],
+    ]);
+    await phone.post(`/api/leagues/${b.leagueId}/login`).send({ teamId: found.leagues[0].team.id, pin: '1234' }).expect(200);
+    expect((await phone.get('/api/leagues/mine')).body.leagues.map((l: { id: string }) => l.id)).toEqual([b.leagueId]);
+    await request(app).get('/api/leagues/find?username=nobody-here').expect(404);
+    await request(app).get('/api/leagues/find').expect(400);
+  });
+
   it('imports settings, members and rosters from a Sleeper league', async () => {
     const { app } = await setup();
     const found = (await request(app).get('/api/sleeper/leagues?username=BornClutch&season=2026').expect(200)).body;
