@@ -334,7 +334,8 @@ export function createApp(opts: AppOptions) {
       position,
       available: req.query.available === '1' || req.query.available === 'true',
       limit: req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined,
-      sort: req.query.sort === 'proj' ? 'proj' : 'rank',
+      sort: req.query.sort === 'proj' ? 'proj' : req.query.sort === 'seed' ? 'seed' : 'rank',
+      playoffs: req.query.playoffs === '1' || req.query.playoffs === 'true',
     });
     res.json({ players });
   });
@@ -365,6 +366,17 @@ export function createApp(opts: AppOptions) {
   api.get('/leagues/:id/trending', async (req, res) => {
     await service.league(req.params.id);
     res.json(await service.trending(req.params.id));
+  });
+
+  // ------------------------------------------------------------- NFL playoffs
+
+  api.get('/leagues/:id/nfl', async (req, res) => {
+    const actor = await actorFor(req, req.params.id);
+    res.json(await service.nflStandings(req.params.id, actor.teamId));
+  });
+
+  api.get('/leagues/:id/nfl/teams/:team', async (req, res) => {
+    res.json(await service.nflTeam(req.params.id, req.params.team.toUpperCase()));
   });
 
   // ------------------------------------------------------------------ waivers

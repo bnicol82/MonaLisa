@@ -109,7 +109,8 @@ export function WaiverCard({
 
       {mine && (
         <p className="small" style={{ margin: 0 }}>
-          Tap <strong>+</strong> on any available player below to claim them. One pickup per turn — or pass to let the next team go.
+          Tap <strong>+</strong> on any available player below to claim them. One pickup per turn — or pass if you don’t want
+          anyone, so the next team can go early.
         </p>
       )}
 
@@ -124,7 +125,13 @@ export function WaiverCard({
                 <span className="rank">{i + 1}</span>
                 {team && <TeamAvatar team={team} size={28} />}
                 <span className="grow ellipsis">{teamName(teamId)}</span>
-                <TurnStatus result={result} current={current} upNext={open && i === period.turn + 1} state={state} />
+                <TurnStatus
+                  result={result}
+                  current={current}
+                  upNext={open && i === period.turn + 1}
+                  deadline={open && i > period.turn ? (period.deadlines?.[i] ?? null) : null}
+                  state={state}
+                />
               </li>
             );
           })}
@@ -132,7 +139,8 @@ export function WaiverCard({
       )}
 
       <p className="tiny faint" style={{ margin: 0 }}>
-        Lowest season points picks first · {waiverRules(s)}. Unused time doesn’t carry over.
+        Lowest season points picks first · {waiverRules(s)}. Each team’s deadline is set when waivers open; when a team
+        passes or picks early, the next team can start sooner.
       </p>
 
       <ErrorNote error={action.error} />
@@ -184,15 +192,21 @@ function TurnStatus({
   result,
   current,
   upNext,
+  deadline,
   state,
 }: {
   result: WaiverTurnResult | undefined;
   current: boolean;
   upNext: boolean;
+  deadline: string | null;
   state: WaiverState;
 }) {
   if (current) return <span className="turn-tag now">On the clock</span>;
-  if (!result) return <span className="turn-tag">{upNext ? 'Up next' : state.period?.closedAt ? 'Closed' : 'Waiting'}</span>;
+  if (!result) {
+    if (state.period?.closedAt) return <span className="turn-tag">Closed</span>;
+    const by = deadline ? ` · by ${fmtWaiverTime(Date.parse(deadline), state.settings)}` : '';
+    return <span className="turn-tag ellipsis">{(upNext ? 'Up next' : 'Waiting') + by}</span>;
+  }
   switch (result.outcome) {
     case 'pick': {
       const p = result.playerId ? state.players[result.playerId] : undefined;

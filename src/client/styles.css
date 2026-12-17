@@ -2740,3 +2740,435 @@ input[type='checkbox'] {
 .turn-tag.pick {
   color: var(--mint);
 }
+
+/* ------------------------------------------------------------ NFL playoffs */
+
+.po-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  color: #1b1405;
+  background: linear-gradient(135deg, #ffe08a, var(--gold));
+  box-shadow: 0 0 0 1px rgba(255, 201, 77, 0.35), 0 0 10px -2px rgba(255, 201, 77, 0.7);
+  vertical-align: middle;
+}
+.po-badge.lg {
+  width: 30px;
+  height: 30px;
+}
+.chip-playoff {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.chip-playoff.chip-on svg {
+  color: var(--gold);
+}
+.nfl-logo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.nfl-logo.shown {
+  opacity: 1;
+}
+.nfl-logo-fallback {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.nfl-logo-fallback.has-logo {
+  background: none;
+}
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.nfl-table,
+.stat-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.nfl-table th,
+.stat-table th {
+  padding: 10px 10px;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  text-align: center;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.nfl-table td,
+.stat-table td {
+  padding: 9px 10px;
+  text-align: center;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+  text-align: left !important;
+}
+.nfl-team-col {
+  min-width: 158px;
+  max-width: 190px;
+}
+.nfl-row {
+  cursor: pointer;
+}
+.nfl-row:hover td {
+  background: rgba(255, 255, 255, 0.03);
+}
+.nfl-row:hover td.sticky-col {
+  background: var(--surface-2, var(--surface));
+}
+.nfl-row.is-out td:not(.sticky-col),
+.nfl-row.is-out .nfl-name {
+  opacity: 0.5;
+}
+.nfl-team-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nfl-rank {
+  width: 18px;
+  flex: none;
+  text-align: right;
+  color: var(--faint);
+  font-weight: 700;
+  font-size: 13px;
+}
+.nfl-name {
+  font-weight: 700;
+  min-width: 0;
+}
+.clinch {
+  flex: none;
+  font-size: 12px;
+  font-weight: 800;
+  font-style: normal;
+}
+.clinch-star,
+.clinch-z {
+  color: var(--gold);
+}
+.clinch-x {
+  color: var(--mint);
+}
+.clinch-e {
+  color: var(--coral);
+}
+.mine-dot {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text);
+  background: rgba(141, 123, 255, 0.35);
+}
+.alive-tag {
+  display: block;
+  margin: 3px 0 0 26px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--faint);
+}
+.alive-tag.on {
+  color: var(--mint);
+}
+.pos-diff {
+  color: var(--mint);
+}
+.neg-diff {
+  color: #ff9aa8;
+}
+.nfl-section td {
+  padding: 14px 0 6px;
+  border-bottom: 0;
+  text-align: left;
+}
+.nfl-section span {
+  position: sticky;
+  left: 12px;
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface);
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.post-round {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.post-game {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.post-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.post-side.lost {
+  opacity: 0.5;
+}
+
+/* team sheet */
+.nfl-team-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.nfl-team-record {
+  font-size: 16px;
+}
+.sched {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sched-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 6px;
+  border-radius: 14px;
+  min-width: 0;
+}
+.sched-row.next {
+  background: var(--surface-3);
+}
+.sched-week {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-3);
+  line-height: 1.05;
+}
+.sched-row.next .sched-week {
+  background: var(--text);
+  color: var(--bg, #0b0e19);
+}
+.sched-week small {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  opacity: 0.75;
+}
+.sched-week b {
+  font-size: 17px;
+  font-family: var(--display);
+}
+.sched-opp {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sched-opp > .muted {
+  flex: none;
+  white-space: nowrap;
+}
+.sched-result {
+  flex: none;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.sched-result.r-W b {
+  color: var(--mint);
+}
+.sched-result.r-L b {
+  color: #ff9aa8;
+}
+.sched-result.live b {
+  color: var(--coral);
+}
+.depth-wrap {
+  overflow-x: auto;
+}
+.depth-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 4px;
+  table-layout: fixed;
+}
+.depth-grid thead th {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  text-align: left;
+  padding: 0 6px 2px;
+}
+.depth-grid thead th:first-child {
+  width: 46px;
+}
+.depth-grid td,
+.depth-slot {
+  background: var(--surface-3);
+  vertical-align: top;
+}
+.depth-slot {
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  vertical-align: middle !important;
+  border-radius: 12px 0 0 12px;
+}
+.depth-grid td:last-child {
+  border-radius: 0 12px 12px 0;
+}
+.depth-grid td + td {
+  border-left: 1px dashed var(--line-2);
+}
+.depth-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 6px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.depth-cell strong {
+  font-size: 14px;
+}
+.pos-text-QB {
+  color: var(--pos-QB);
+}
+.pos-text-RB {
+  color: var(--pos-RB);
+}
+.pos-text-WR {
+  color: var(--pos-WR);
+}
+.pos-text-TE {
+  color: var(--pos-TE);
+}
+.pos-text-K {
+  color: var(--pos-K);
+}
+.stat-table .sticky-col {
+  min-width: 140px;
+}
+.stat-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 170px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.inj-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 2px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inj-row .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.inj-status {
+  flex: none;
+  font-size: 12px;
+  font-weight: 800;
+  color: #ffd27a;
+}
+.inj-IR,
+.inj-Out,
+.inj-PUP,
+.inj-Sus {
+  color: #ff9aa8;
+}

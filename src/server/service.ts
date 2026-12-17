@@ -3,7 +3,9 @@
  * free-agent moves, Sleeper imports and scoring.
  */
 import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js';
-import { SleeperClient } from './sleeper.js';
+import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.js';
+import { isNflTeam } from '../shared/nfl.js';
+import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsResult, type PlayoffMark } from '../shared/standings.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { CHAT_MAX_LENGTH, CHAT_REACTIONS, POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
@@ -44,6 +46,12 @@ import type {
   TeamWeekScore,
   TeamWeekView,
   TrendingResponse,
+  NflDepthSlot,
+  NflInjury,
+  NflScheduleItem,
+  NflStandings,
+  NflStatTable,
+  NflTeamDetail,
   WaiverState,
   WaiverSummary,
   WaiverTurnResult,
@@ -1167,11 +1175,20 @@ export class LeagueService {
     });
   }
 
-  private waiverDeadline(row: WaiverRow, s: WaiverSettings): number {
-    return addClockTime(Date.parse(row.turn_started_at), s.hoursPerTurn * 3_600_000, s);
+  /**
+   * Each turn's deadline is fixed when waivers open: the k-th team has until k × hoursPerTurn
+   * of daytime clock after the opening. A pass or an early pickup lets the next team start
+   * sooner, but doesn't move anyone's deadline.
+   */
+  private turnDeadline(row: WaiverRow, s: WaiverSettings, turn: number): number {
+    return addClockTime(Date.parse(row.opened_at), (turn + 1) * s.hoursPerTurn * 3_600_000, s);
   }
 
-  /** Time out every turn whose clock ran out by `until`. */
+  private waiverDeadline(row: WaiverRow, s: WaiverSettings): number {
+    return this.turnDeadline(row, s, row.turn);
+  }
+
+  /** Time out every turn whose deadline passed by `until`. */
   private async advanceWaivers(q: Queryable, row: WaiverRow, s: WaiverSettings, until: number): Promise<WaiverRow> {
     const order = JSON.parse(row.order_json) as number[];
     const results = JSON.parse(row.results_json) as WaiverTurnResult[];
@@ -1180,7 +1197,7 @@ export class LeagueService {
     let closed: string | null = row.closed_at;
     let changed = false;
     while (closed == null && turn < order.length) {
-      const deadline = addClockTime(started, s.hoursPerTurn * 3_600_000, s);
+      const deadline = this.turnDeadline(row, s, turn);
       if (until < deadline) break;
       results.push({ teamId: order[turn]!, outcome: 'timeout', at: new Date(deadline).toISOString() });
       turn++;
@@ -1204,7 +1221,7 @@ export class LeagueService {
     return next;
   }
 
-  /** End the current turn (a claim, a pass or a skip); the next team's clock starts now. */
+  /** End the current turn (a claim, a pass or a skip); the next team can go now, with its own deadline. */
   private async finishWaiverTurn(q: Queryable, row: WaiverRow, result: Omit<WaiverTurnResult, 'at'>): Promise<void> {
     const order = JSON.parse(row.order_json) as number[];
     const results = JSON.parse(row.results_json) as WaiverTurnResult[];
@@ -1303,6 +1320,7 @@ export class LeagueService {
             week: row.week,
             label: weeks.find((w) => w.week === row.week)?.label ?? `Week ${row.week}`,
             order: JSON.parse(row.order_json) as number[],
+            deadlines: (JSON.parse(row.order_json) as number[]).map((_, i) => new Date(this.turnDeadline(row, s, i)).toISOString()),
             turn: row.turn,
             onClockTeamId: open ? waiverTurnTeam(row) : null,
             turnStartedAt: row.turn_started_at,
@@ -1398,7 +1416,7 @@ export class LeagueService {
 
   async searchPlayers(
     leagueId: string,
-    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' },
+    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' | 'seed'; playoffs?: boolean },
   ): Promise<SearchPlayer[]> {
     const league = await this.league(leagueId);
     const [players, ownerRows, weeks] = await Promise.all([
@@ -1409,16 +1427,25 @@ export class LeagueService {
       this.weeks(league),
     ]);
     const proj = await this.projectedPoints(league, nextWeek(weeks), players);
+    // Playoff teams, only when asked for (it needs the NFL standings).
+    const marks = opts.playoffs || opts.sort === 'seed' ? await this.nflMarks(league.season) : {};
     const owners = new Map(ownerRows.map((r) => [r.player_id, r.team_id]));
     const q = opts.q?.trim().toLowerCase();
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const out: SearchPlayer[] = [];
     const byRank = (a: PlayerInfo, b: PlayerInfo) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name);
+    const byProj = (a: PlayerInfo, b: PlayerInfo) => (proj.size ? (proj.get(b.id) ?? 0) - (proj.get(a.id) ?? 0) : 0) || byRank(a, b);
+    // Seed order: both #1 seeds, then both #2 seeds, …; players off playoff teams last.
+    const seedKey = (p: PlayerInfo) => {
+      const m = p.team ? marks[p.team] : undefined;
+      return m ? m.seed * 2 + (m.conference === 'AFC' ? 0 : 1) : 1e6;
+    };
     const sorted = [...players.values()].sort(
-      opts.sort === 'proj' && proj.size ? (a, b) => (proj.get(b.id) ?? 0) - (proj.get(a.id) ?? 0) || byRank(a, b) : byRank,
+      opts.sort === 'seed' ? (a, b) => seedKey(a) - seedKey(b) || byProj(a, b) : opts.sort === 'proj' && proj.size ? byProj : byRank,
     );
     for (const p of sorted) {
       if (opts.position && !p.positions.includes(opts.position)) continue;
+      if (opts.playoffs && !(p.team && marks[p.team])) continue;
       if (q && !p.name.toLowerCase().includes(q) && p.team?.toLowerCase() !== q) continue;
       const teamId = owners.get(p.id) ?? null;
       if (opts.available && teamId != null) continue;
@@ -1754,9 +1781,247 @@ export class LeagueService {
       players: known,
     };
   }
+
+  // ------------------------------------------------------------------ NFL playoff picture
+
+  private nflMemo = new Map<number, { at: number; value: Promise<NflCore> }>();
+
+  /** Every NFL game of the season with its score, and the standings worked out from them. */
+  private nflCore(season: number): Promise<NflCore> {
+    const now = this.now().getTime();
+    const memo = this.nflMemo.get(season);
+    if (memo && now - memo.at < NFL_MEMO_MS) return memo.value;
+    const value = this.loadNflCore(season);
+    this.nflMemo.set(season, { at: now, value });
+    value.catch(() => this.nflMemo.delete(season));
+    return value;
+  }
+
+  private async loadNflCore(season: number): Promise<NflCore> {
+    const [regular, post] = await Promise.all([
+      this.sleeper.getNflSchedule(season, 'regular'),
+      this.sleeper.getNflSchedule(season, 'post').catch(() => [] as NflScheduleGame[]),
+    ]);
+    const all = [...regular.map((g) => ({ ...g, type: 'regular' as const })), ...post.map((g) => ({ ...g, type: 'post' as const }))];
+    const byWeek = new Map<string, typeof all>();
+    for (const g of all) byWeek.set(`${g.type}:${g.week}`, [...(byWeek.get(`${g.type}:${g.week}`) ?? []), g]);
+    const scores = new Map<string, Record<string, number>>();
+    await Promise.all(
+      [...byWeek.entries()]
+        .filter(([, games]) => games.some((g) => g.status !== 'pre_game'))
+        .map(async ([key, games]) => {
+          const settled = games.every((g) => g.status === 'complete');
+          try {
+            scores.set(key, await this.sleeper.getNflWeekScores(season, games[0]!.type, games[0]!.week, settled));
+          } catch (err) {
+            console.error(`NFL scores for ${season} ${key} unavailable:`, (err as Error).message);
+          }
+        }),
+    );
+    const games: NflGame[] = all
+      .map((g) => {
+        const s = g.status === 'pre_game' ? undefined : scores.get(`${g.type}:${g.week}`);
+        const homePts = s?.[g.home] ?? null;
+        const awayPts = s?.[g.away] ?? null;
+        return {
+          id: g.id,
+          week: g.type === 'post' ? 18 + g.week : g.week,
+          date: g.date,
+          home: g.home,
+          away: g.away,
+          status: g.status,
+          homePts: homePts != null && awayPts != null ? homePts : null,
+          awayPts: homePts != null && awayPts != null ? awayPts : null,
+        };
+      })
+      .sort((a, b) => a.week - b.week || (a.date ?? '').localeCompare(b.date ?? '') || a.id.localeCompare(b.id));
+    const current = games.find((g) => !isFinal(g))?.week ?? null;
+    return { games, standings: computeStandings(games), week: current, at: this.now().toISOString() };
+  }
+
+  /** NFL teams in playoff position (or still alive); empty if Sleeper can't be reached. */
+  async nflMarks(season: number): Promise<Record<string, PlayoffMark>> {
+    try {
+      return (await this.nflCore(season)).standings.marks;
+    } catch {
+      return {};
+    }
+  }
+
+  async nflStandings(leagueId: string, myTeamId: number | null): Promise<NflStandings> {
+    const league = await this.league(leagueId);
+    const core = await this.nflCore(league.season);
+    const mine: Record<string, number> = {};
+    if (myTeamId != null) {
+      const [roster, players] = await Promise.all([this.teamRoster(myTeamId), this.playersOrEmpty()]);
+      for (const r of roster) {
+        const team = players.get(r.player_id)?.team;
+        if (team) mine[team] = (mine[team] ?? 0) + 1;
+      }
+    }
+    return {
+      season: league.season,
+      phase: core.standings.phase,
+      week: core.week,
+      weekLabel: core.week != null ? weekLabel(core.week) : null,
+      conferences: core.standings.conferences,
+      marks: core.standings.marks,
+      postGames: core.games.filter((g) => g.week >= 19),
+      mine,
+      updatedAt: core.at,
+    };
+  }
+
+  /** One NFL team: schedule and results, depth chart, season stats and injuries. */
+  async nflTeam(leagueId: string, abbr: string): Promise<NflTeamDetail> {
+    const league = await this.league(leagueId);
+    if (!isNflTeam(abbr)) throw notFound('Unknown NFL team.');
+    const [core, players, seasonStats, ownerRows] = await Promise.all([
+      this.nflCore(league.season),
+      this.playersOrEmpty(),
+      this.sleeper.getNflSeasonStats(league.season).catch(() => ({}) as Record<string, SeasonLine>),
+      this.db.query<{ player_id: string; team_id: number }>('SELECT player_id, team_id FROM roster_players WHERE league_id = $1', [leagueId]),
+    ]);
+    const rows = core.standings.conferences.flatMap((c) => c.rows);
+    const row = rows.find((r) => r.team === abbr)!;
+    const recordOf = new Map(rows.map((r) => [r.team, fmtRecord(r.record)]));
+
+    // Schedule, with the bye week in its place.
+    const mineGames = core.games.filter((g) => g.home === abbr || g.away === abbr);
+    const schedule: NflScheduleItem[] = mineGames.map((g) => {
+      const home = g.home === abbr;
+      const teamPts = home ? g.homePts : g.awayPts;
+      const oppPts = home ? g.awayPts : g.homePts;
+      const final = isFinal(g);
+      return {
+        week: g.week,
+        label: weekLabel(g.week),
+        date: g.date,
+        opponent: home ? g.away : g.home,
+        home,
+        status: g.status,
+        teamPts,
+        oppPts,
+        result: final ? (teamPts! > oppPts! ? 'W' : teamPts! < oppPts! ? 'L' : 'T') : null,
+        oppRecord: recordOf.get(home ? g.away : g.home) ?? null,
+      };
+    });
+    const regularWeeks = new Set(mineGames.filter((g) => g.week <= 18).map((g) => g.week));
+    if (regularWeeks.size > 0) {
+      for (let w = 1; w <= 18; w++) {
+        if (!regularWeeks.has(w) && core.games.some((g) => g.week === w)) {
+          schedule.push({ week: w, label: weekLabel(w), date: null, opponent: null, home: false, status: 'bye', teamPts: null, oppPts: null, result: null, oppRecord: null });
+        }
+      }
+    }
+    schedule.sort((a, b) => a.week - b.week);
+
+    const roster = [...players.values()].filter((p) => p.team === abbr && p.position !== 'DEF');
+    const profiles = new Map(
+      await Promise.all(roster.map(async (p) => [p.id, await this.sleeper.getPlayerProfile(p.id).catch(() => null)] as const)),
+    );
+
+    // Depth chart: one row per position (three receiver spots), up to three deep.
+    const groups = new Map<string, { player: PlayerInfo; order: number; age: number | null }[]>();
+    for (const p of roster) {
+      const m = /^([A-Z]+?)(\d+)$/.exec(profiles.get(p.id)?.depthChart ?? '');
+      if (!m) continue;
+      const pos = m[1] === 'PK' ? 'K' : m[1]!;
+      groups.set(pos, [...(groups.get(pos) ?? []), { player: p, order: Number(m[2]), age: profiles.get(p.id)?.age ?? null }]);
+    }
+    for (const list of groups.values()) list.sort((a, b) => a.order - b.order);
+    const wrGroups = ['LWR', 'RWR', 'SWR', 'WR']
+      .filter((g) => groups.get(g)?.length)
+      .sort((a, b) => groups.get(a)![0]!.order - groups.get(b)![0]!.order)
+      .slice(0, 3);
+    const depth: NflDepthSlot[] = [
+      ['QB', 'QB'],
+      ['RB', 'RB'],
+      ...wrGroups.map((g, i) => [`WR${i + 1}`, g] as [string, string]),
+      ['TE', 'TE'],
+      ['K', 'K'],
+    ]
+      .filter(([, key]) => groups.get(key)?.length)
+      .map(([slot, key]) => ({ slot, players: groups.get(key)!.slice(0, 3) }));
+
+    // Season stats.
+    const line = (p: PlayerInfo) => seasonStats[p.id] ?? {};
+    const n = (v: number | undefined) => String(Math.round(v ?? 0));
+    const avg = (a: number | undefined, b: number | undefined) => (b ? ((a ?? 0) / b).toFixed(1) : '0.0');
+    const pctStr = (a: number | undefined, b: number | undefined) => (b ? (((a ?? 0) / b) * 100).toFixed(1) : '0.0');
+    const table = (
+      key: NflStatTable['key'],
+      title: string,
+      columns: string[],
+      has: (s: SeasonLine) => boolean,
+      sortBy: (s: SeasonLine) => number,
+      values: (s: SeasonLine) => string[],
+    ): NflStatTable => ({
+      key,
+      title,
+      columns,
+      rows: roster
+        .filter((p) => has(line(p)))
+        .sort((a, b) => sortBy(line(b)) - sortBy(line(a)))
+        .map((p) => ({ player: p, values: values(line(p)) })),
+    });
+    const stats = [
+      table('passing', 'Passing', ['GP', 'CMP', 'ATT', 'CMP%', 'YDS', 'TD', 'INT'], (s) => (s.pass_att ?? 0) > 0, (s) => s.pass_yd ?? 0, (s) => [
+        n(s.gp), n(s.pass_cmp), n(s.pass_att), pctStr(s.pass_cmp, s.pass_att), n(s.pass_yd), n(s.pass_td), n(s.pass_int),
+      ]),
+      table('rushing', 'Rushing', ['GP', 'CAR', 'YDS', 'AVG', 'TD', 'LNG'], (s) => (s.rush_att ?? 0) > 0, (s) => s.rush_yd ?? 0, (s) => [
+        n(s.gp), n(s.rush_att), n(s.rush_yd), avg(s.rush_yd, s.rush_att), n(s.rush_td), n(s.rush_lng),
+      ]),
+      table('receiving', 'Receiving', ['GP', 'REC', 'TGT', 'YDS', 'AVG', 'TD'], (s) => (s.rec_tgt ?? 0) > 0 || (s.rec ?? 0) > 0, (s) => s.rec_yd ?? 0, (s) => [
+        n(s.gp), n(s.rec), n(s.rec_tgt), n(s.rec_yd), avg(s.rec_yd, s.rec), n(s.rec_td),
+      ]),
+      table('kicking', 'Kicking', ['GP', 'FGM', 'FGA', 'FG%', 'LNG', 'XPM'], (s) => (s.fga ?? 0) > 0 || (s.xpa ?? 0) > 0, (s) => s.fgm ?? 0, (s) => [
+        n(s.gp), n(s.fgm), n(s.fga), pctStr(s.fgm, s.fga), n(s.fgm_lng), n(s.xpm),
+      ]),
+    ].filter((t) => t.rows.length > 0);
+
+    // Injury report, most serious first.
+    const severity = (s: string) => ({ IR: 0, PUP: 1, Sus: 2, Out: 3, Doubtful: 4, Questionable: 5 })[s] ?? 6;
+    const injuries: NflInjury[] = roster
+      .filter((p) => p.injury)
+      .map((p) => {
+        const prof = profiles.get(p.id);
+        return {
+          player: p,
+          status: p.injury!,
+          bodyPart: prof?.injuryBodyPart ?? null,
+          notes: prof?.injuryNotes ?? null,
+          practice: prof?.practice ?? null,
+          since: prof?.injuryStartDate ?? null,
+        };
+      })
+      .sort((a, b) => severity(a.status) - severity(b.status) || (a.player.rank ?? 1e9) - (b.player.rank ?? 1e9));
+
+    const ids = new Set(roster.map((p) => p.id));
+    return {
+      team: abbr,
+      row,
+      mark: core.standings.marks[abbr] ?? null,
+      phase: core.standings.phase,
+      schedule,
+      depth,
+      stats,
+      injuries,
+      owners: Object.fromEntries(ownerRows.filter((r) => ids.has(r.player_id)).map((r) => [r.player_id, r.team_id])),
+    };
+  }
 }
 
-/** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+/** Standings are worked out at most every few minutes per server instance. */
+const NFL_MEMO_MS = 3 * 60_000;
+
+interface NflCore {
+  games: NflGame[];
+  standings: NflStandingsResult;
+  week: number | null;
+  at: string;
+}
+
 /** The team whose waiver turn it is, or null once everyone has gone. */
 function waiverTurnTeam(row: WaiverRow): number | null {
   if (row.closed_at != null) return null;
@@ -1766,6 +2031,7 @@ function waiverTurnTeam(row: WaiverRow): number | null {
 /** Sleeper injury statuses that mean a player won't play; autopick skips them. */
 const UNAVAILABLE = new Set(['IR', 'Out', 'PUP', 'Sus', 'NA', 'DNR']);
 
+/** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
 function nextWeek(weeks: WeekInfo[]): number | null {
   return weeks.find((w) => !w.locked)?.week ?? null;
 }

@@ -2,6 +2,8 @@
 import type { ScoringSettings } from './scoring.js';
 
 import type { WaiverSettings } from './waivers.js';
+import type { Conference } from './nfl.js';
+import type { NflGame, NflPhase, NflStandingRow, PlayoffMark } from './standings.js';
 
 export interface PlayerInfo {
   id: string;
@@ -80,6 +82,8 @@ export interface WaiverPeriodView {
   label: string;
   /** Turn order (team ids), worst season total first; repeated for each round. */
   order: number[];
+  /** Each turn's fixed deadline (same index as `order`). Passing early doesn't move them. */
+  deadlines: string[];
   turn: number;
   onClockTeamId: number | null;
   turnStartedAt: string;
@@ -248,4 +252,70 @@ export interface ChatMessage {
 export interface ChatResponse {
   messages: ChatMessage[]; // oldest first
   reactions: readonly string[];
+}
+
+// ------------------------------------------------------------------ NFL playoff picture
+
+export interface NflStandings {
+  season: number;
+  phase: NflPhase;
+  /** The NFL week in progress or up next (Mona Lisa numbering, 19–22 = postseason). */
+  week: number | null;
+  weekLabel: string | null;
+  conferences: { name: Conference; rows: NflStandingRow[] }[];
+  /** NFL teams whose players count as "in the playoffs". */
+  marks: Record<string, PlayoffMark>;
+  /** Postseason games, once the matchups are set. */
+  postGames: NflGame[];
+  /** NFL team → how many players the signed-in manager rosters from it. */
+  mine: Record<string, number>;
+  updatedAt: string;
+}
+
+export interface NflScheduleItem {
+  week: number;
+  label: string;
+  date: string | null;
+  /** null for the bye week. */
+  opponent: string | null;
+  home: boolean;
+  status: NflGame['status'] | 'bye';
+  teamPts: number | null;
+  oppPts: number | null;
+  result: 'W' | 'L' | 'T' | null;
+  oppRecord: string | null;
+}
+
+export interface NflDepthSlot {
+  slot: string;
+  players: { player: PlayerInfo; order: number; age: number | null }[];
+}
+
+export interface NflStatTable {
+  key: 'passing' | 'rushing' | 'receiving' | 'kicking';
+  title: string;
+  columns: string[];
+  rows: { player: PlayerInfo; values: string[] }[];
+}
+
+export interface NflInjury {
+  player: PlayerInfo;
+  status: string;
+  bodyPart: string | null;
+  notes: string | null;
+  practice: string | null;
+  since: string | null;
+}
+
+export interface NflTeamDetail {
+  team: string;
+  row: NflStandingRow;
+  mark: PlayoffMark | null;
+  phase: NflPhase;
+  schedule: NflScheduleItem[];
+  depth: NflDepthSlot[];
+  stats: NflStatTable[];
+  injuries: NflInjury[];
+  /** Player id → fantasy team id, for players rostered in this league. */
+  owners: Record<string, number>;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Search } from 'lucide-react';
+import { Medal, Search } from 'lucide-react';
 import { api } from '../api';
 import { PlayerRow } from './PlayerRow';
 import { Empty, Loading, Segmented } from './ui';
@@ -26,7 +26,8 @@ export function PlayerSearch({
 }) {
   const [q, setQ] = useState('');
   const [pos, setPos] = useState('');
-  const [sort, setSort] = useState<'proj' | 'rank'>('proj');
+  const [sort, setSort] = useState<'proj' | 'rank' | 'seed'>('proj');
+  const [playoffs, setPlayoffs] = useState(false);
   const [players, setPlayers] = useState<SearchPlayer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastRefresh = useRef(refreshKey);
@@ -43,6 +44,7 @@ export function PlayerSearch({
       if (q.trim()) params.set('q', q.trim());
       if (pos) params.set('pos', pos);
       if (availableOnly) params.set('available', '1');
+      if (playoffs) params.set('playoffs', '1');
       api<{ players: SearchPlayer[] }>(`/leagues/${leagueId}/players?${params}`)
         .then((r) => {
           setPlayers(r.players);
@@ -51,7 +53,7 @@ export function PlayerSearch({
         .catch((e: Error) => setError(e.message));
     }, refreshed ? 0 : 200); // debounce typing, not refreshes
     return () => window.clearTimeout(handle);
-  }, [q, pos, sort, availableOnly, leagueId, refreshKey]);
+  }, [q, pos, sort, playoffs, availableOnly, leagueId, refreshKey]);
 
   const hasProj = players?.some((p) => p.proj != null) ?? false;
 
@@ -69,21 +71,34 @@ export function PlayerSearch({
             </button>
           ))}
         </div>
-        <Segmented
-          label="Sort"
-          value={sort}
-          onChange={setSort}
-          options={[
-            { value: 'proj', label: 'Projected' },
-            { value: 'rank', label: 'Rank' },
-          ]}
-        />
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`chip chip-playoff ${playoffs ? 'chip-on' : ''}`}
+            aria-pressed={playoffs}
+            onClick={() => setPlayoffs((v) => !v)}
+          >
+            <Medal size={14} /> Playoff teams
+          </button>
+          <Segmented
+            label="Sort"
+            value={sort}
+            onChange={setSort}
+            options={[
+              { value: 'proj', label: 'Projected' },
+              { value: 'rank', label: 'Rank' },
+              { value: 'seed', label: 'Seed' },
+            ]}
+          />
+        </div>
       </div>
       {error && <p className="error">{error}</p>}
       {players == null ? (
         <Loading label="Scouting players…" />
       ) : players.length === 0 ? (
-        <Empty emoji="🔍" title="No players match" />
+        <Empty emoji="🔍" title="No players match">
+          {playoffs ? 'Only players on teams in playoff position are shown.' : null}
+        </Empty>
       ) : (
         <div>
           {players.map((p) => (

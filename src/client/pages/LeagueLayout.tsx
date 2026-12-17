@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { BookOpen, Clock3, LogOut, MessageCircle, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
+import { BookOpen, Clock3, LogOut, Medal, MessageCircle, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
 import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
-import type { LeagueDetail } from '../../shared/types';
+import type { LeagueDetail, NflStandings } from '../../shared/types';
+import { NflContext } from '../nfl';
 import { fmtCountdown, fmtDateTime } from '../format';
 import { useUnreadChat } from '../chat-state';
 import { myWaiverTurn } from '../waivers';
@@ -24,6 +25,8 @@ export function useLeague(): LeagueContext {
 export function LeagueLayout() {
   const { leagueId } = useParams();
   const { data: league, error, reload } = useApi<LeagueDetail>(`/leagues/${leagueId}`, 60_000);
+  // The NFL playoff picture: badges on players everywhere, and the Playoffs tab.
+  const nfl = useApi<NflStandings>(`/leagues/${leagueId}/nfl`, 2 * 60_000);
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
   const unread = useUnreadChat(leagueId!, league?.myTeamId ?? null);
@@ -37,6 +40,7 @@ export function LeagueLayout() {
   const slot = document.getElementById('topbar-slot');
 
   return (
+    <NflContext.Provider value={{ data: nfl.data, error: nfl.error, reload: nfl.reload }}>
     <div className="stack">
       {slot &&
         createPortal(
@@ -82,6 +86,10 @@ export function LeagueLayout() {
             </>
           )}
         </NavLink>
+        <NavLink to="playoffs" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <Medal size={22} />
+          <span>Playoffs</span>
+        </NavLink>
         <NavLink to="chat" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <MessageCircle size={22} />
           <span>Chat</span>
@@ -100,6 +108,7 @@ export function LeagueLayout() {
 
       <LeagueMenu league={league} reload={reload} open={menuOpen} onClose={() => setMenuOpen(false)} />
     </div>
+    </NflContext.Provider>
   );
 }
 

@@ -7,7 +7,8 @@ import { one, type DB } from './db.js';
 import type { PlayerInfo, PlayerProfile, SleeperLeaguePreview, SleeperLeagueSummary } from '../shared/types.js';
 import { isPosition } from '../shared/rules.js';
 import { normalizeScoring, type StatLine } from '../shared/scoring.js';
-import { toSleeperWeek } from '../shared/weeks.js';
+import { toSleeperWeek, type SeasonType } from '../shared/weeks.js';
+import { isNflTeam } from '../shared/nfl.js';
 
 export type FetchJson = (url: string) => Promise<unknown>;
 
@@ -26,6 +27,60 @@ const TRENDING_TTL = 60 * 60 * 1000;
 const LIVE_STATS_TTL = 5 * 60_000;
 const LEAGUE_TTL = 10 * 60_000;
 const PROJECTIONS_TTL = 3 * 3_600_000;
+const SCHEDULE_TTL = 10 * 60_000;
+const SETTLED_SCORES_TTL = 3 * DAY;
+const SEASON_STATS_TTL = 3 * 3_600_000;
+
+/** One NFL game from Sleeper's schedule. */
+export interface NflScheduleGame {
+  id: string;
+  week: number; // Sleeper's numbering: 1–18 regular, 1–4 post
+  date: string | null;
+  home: string;
+  away: string;
+  status: 'complete' | 'in_game' | 'pre_game';
+}
+
+/** Season totals kept for the team pages (everything else Sleeper sends is dropped). */
+export const SEASON_STAT_KEYS = [
+  'gp', 'pass_cmp', 'pass_att', 'pass_yd', 'pass_td', 'pass_int', 'pass_lng',
+  'rush_att', 'rush_yd', 'rush_td', 'rush_lng',
+  'rec', 'rec_tgt', 'rec_yd', 'rec_td', 'rec_lng',
+  'fgm', 'fga', 'fgm_lng', 'xpm', 'xpa',
+] as const;
+export type SeasonLine = Partial<Record<(typeof SEASON_STAT_KEYS)[number], number>>;
+
+interface PositionRow {
+  team?: string | null;
+  player_id?: string;
+  stats?: Record<string, number | null> | null;
+}
+
+/**
+ * Final (or live) points for every team in one week. Sleeper has no box-score endpoint, but
+ * its weekly stats add up exactly: touchdowns (from the team defense row, which counts all of
+ * the team's TDs) × 6, plus field goals and extra points (kickers, punters and anyone else),
+ * two-point conversions, safeties and defensive two-point returns.
+ */
+export function teamPointsFromRows(rows: PositionRow[]): Record<string, number> {
+  const pts: Record<string, number> = {};
+  const add = (team: string | null | undefined, n: number) => {
+    if (team && isNflTeam(team) && n) pts[team] = (pts[team] ?? 0) + n;
+  };
+  const defs = new Set<string>();
+  for (const r of rows) {
+    const s = r.stats ?? {};
+    const v = (k: string) => Number(s[k] ?? 0) || 0;
+    if (r.player_id && r.player_id === r.team) {
+      defs.add(r.team);
+      add(r.team, 6 * v('td') + 2 * v('safe') + 2 * v('def_2pt'));
+    } else {
+      add(r.team, 3 * v('fgm') + v('xpm') + 2 * (v('rush_2pt') + v('rec_2pt')));
+    }
+  }
+  for (const team of defs) pts[team] ??= 0;
+  return pts;
+}
 
 export const defaultFetchJson: FetchJson = async (url) => {
   const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
@@ -165,6 +220,20 @@ export class SleeperClient {
 
   private url(path: string): string {
     return `${this.baseUrl.replace(/\/$/, '')}${path}`;
+  }
+
+  /** Sleeper's schedule and season-stat endpoints live outside /v1. */
+  private rootUrl(path: string): string {
+    return `${this.baseUrl.replace(/\/$/, '').replace(/\/v1$/, '')}${path}`;
+  }
+
+  private async getRoot(path: string): Promise<unknown> {
+    try {
+      return await this.fetchJson(this.rootUrl(path));
+    } catch (err) {
+      if (err instanceof SleeperError) throw err;
+      throw new SleeperError(`Could not reach Sleeper: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -320,6 +389,57 @@ export class SleeperClient {
       normalizeWeekStats(await this.get(`/stats/nfl/${sw.seasonType}/${season}/${sw.week}`)),
     );
     return { stats: value, stale };
+  }
+
+  /** The NFL schedule for a season (regular or post), refreshed every 10 minutes. */
+  async getNflSchedule(season: number, type: SeasonType): Promise<NflScheduleGame[]> {
+    const { value } = await this.cached(`nfl:schedule:${season}:${type}`, SCHEDULE_TTL, async () => {
+      const raw = await this.getRoot(`/schedule/nfl/${type}/${season}`);
+      const out: NflScheduleGame[] = [];
+      for (const g of Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []) {
+        // Placeholders ("TBD", "NFC Divisional (win)") and canceled games are left out.
+        if (!isNflTeam(g.home) || !isNflTeam(g.away) || g.status === 'canceled') continue;
+        const status = g.status === 'complete' ? 'complete' : g.status === 'pre_game' ? 'pre_game' : 'in_game';
+        out.push({ id: String(g.game_id ?? `${g.week}-${g.away}-${g.home}`), week: Number(g.week), date: text(g.date), home: g.home, away: g.away, status });
+      }
+      return out;
+    });
+    return value;
+  }
+
+  /**
+   * Points for every team that played in one Sleeper week. Weeks whose games are all over
+   * are kept for days (only stat corrections could change them); others refresh every 5 minutes.
+   */
+  async getNflWeekScores(season: number, type: SeasonType, week: number, settled: boolean): Promise<Record<string, number>> {
+    const key = `nfl:scores:${season}:${type}:${week}`;
+    const { value } = await this.cached(key, settled ? SETTLED_SCORES_TTL : LIVE_STATS_TTL, async () => {
+      const query = (positions: string[]) =>
+        this.getRoot(`/stats/nfl/${season}/${week}?season_type=${type}&${positions.map((p) => `position%5B%5D=${p}`).join('&')}`);
+      const groups = await Promise.all([query(['DEF']), query(['K', 'P']), query(['QB', 'RB', 'WR', 'TE'])]);
+      return teamPointsFromRows(groups.flatMap((g) => (Array.isArray(g) ? (g as PositionRow[]) : [])));
+    });
+    return value;
+  }
+
+  /** Regular-season totals for every QB/RB/WR/TE/K (refreshed every few hours). */
+  async getNflSeasonStats(season: number): Promise<Record<string, SeasonLine>> {
+    const { value } = await this.cached(`nfl:season:${season}:regular`, SEASON_STATS_TTL, async () => {
+      const positions = ['QB', 'RB', 'WR', 'TE', 'K'].map((p) => `position%5B%5D=${p}`).join('&');
+      const raw = await this.getRoot(`/stats/nfl/${season}?season_type=regular&${positions}`);
+      const out: Record<string, SeasonLine> = {};
+      for (const r of Array.isArray(raw) ? (raw as PositionRow[]) : []) {
+        if (!r.player_id || !r.stats || !(Number(r.stats.gp) > 0)) continue;
+        const line: SeasonLine = {};
+        for (const k of SEASON_STAT_KEYS) {
+          const n = Number(r.stats[k]);
+          if (Number.isFinite(n) && n !== 0) line[k] = n;
+        }
+        out[r.player_id] = line;
+      }
+      return out;
+    });
+    return value;
   }
 
   /**

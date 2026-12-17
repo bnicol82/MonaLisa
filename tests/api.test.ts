@@ -25,8 +25,33 @@ function fakeSleeper() {
 
   const calls: string[] = [];
   const fetchJson: FetchJson = async (url) => {
-    const path = new URL(url).pathname.replace(/^\/v1/, '');
+    const u = new URL(url);
+    const path = u.pathname.replace(/^\/v1/, '');
+    const positions = u.searchParams.getAll('position[]');
     calls.push(path);
+    // A sliver of an NFL season: KC won at BUF in week 14; week 15 and 16 are still to come.
+    if (path === '/schedule/nfl/regular/2026') {
+      return [
+        { game_id: 'g1', week: 14, date: '2026-12-13', away: 'KC', home: 'BUF', status: 'complete' },
+        { game_id: 'g2', week: 15, date: '2026-12-20', away: 'DET', home: 'KC', status: 'pre_game' },
+        { game_id: 'g3', week: 15, date: '2026-12-20', away: 'PHI', home: 'BUF', status: 'pre_game' },
+        { game_id: 'g4', week: 16, date: '2026-12-27', away: 'PHI', home: 'DET', status: 'pre_game' },
+        { game_id: 'g5', week: 16, date: '2026-12-27', away: 'TBD', home: 'TBD', status: 'pre_game' },
+      ];
+    }
+    if (path === '/schedule/nfl/post/2026') return [];
+    if (path === '/stats/nfl/2026/14' && u.searchParams.get('season_type') === 'regular') {
+      if (positions.includes('DEF')) return [{ player_id: 'KC', team: 'KC', stats: { td: 3, pts_allow: 20 } }, { player_id: 'BUF', team: 'BUF', stats: { td: 2 } }];
+      if (positions.includes('K')) return [{ player_id: 'K1', team: 'KC', stats: { xpm: 3, fgm: 2 } }, { player_id: 'K2', team: 'BUF', stats: { xpm: 2, fgm: 2 } }];
+      return [{ player_id: 'QB1', team: 'KC', stats: { pass_td: 3 } }];
+    }
+    if (path === '/stats/nfl/2026' && u.searchParams.get('season_type') === 'regular') {
+      return [
+        { player_id: 'QB1', stats: { gp: 13, pass_cmp: 251, pass_att: 352, pass_yd: 3149, pass_td: 29, pass_int: 5, rush_att: 54, rush_yd: 260, rush_td: 2 } },
+        { player_id: 'RB1', stats: { gp: 12, rush_att: 100, rush_yd: 449, rush_td: 3, rush_lng: 30, rec: 20, rec_tgt: 25, rec_yd: 150 } },
+        { player_id: 'WR4', stats: { gp: 0 } },
+      ];
+    }
     if (path === '/players/nfl') return players;
     if (path === '/user/BornClutch') return { user_id: 'u1', username: 'bornclutch', display_name: 'BornClutch', avatar: null };
     if (path === '/user/u1/leagues/nfl/2026') {
@@ -252,7 +277,45 @@ describe('Mona Lisa API', () => {
     expect(avail).toEqual(['QB3', 'QB4']);
   });
 
-  it('runs weekly waivers: worst team first, 4-hour turns from 8am to 10pm', async () => {
+  it('shows the NFL playoff picture, team pages, and players on playoff teams', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+
+    const nfl = (await c.get(`${base}/nfl`).expect(200)).body;
+    expect(nfl).toMatchObject({ season: 2026, phase: 'regular', week: 15, weekLabel: 'Week 15', postGames: [] });
+    const afc = nfl.conferences.find((x: { name: string }) => x.name === 'AFC').rows;
+    expect(afc[0]).toMatchObject({ team: 'KC', seed: 1, status: 'division', record: { w: 1, l: 0, t: 0 }, pf: 27, pa: 20, streak: 'W1' });
+    expect(afc.find((r: { team: string }) => r.team === 'BUF')).toMatchObject({ record: { w: 0, l: 1, t: 0 }, pf: 20, pa: 27 });
+    expect(afc).toHaveLength(16);
+    expect(nfl.marks.KC).toMatchObject({ conference: 'AFC', seed: 1 });
+
+    // A team page: schedule with results and the bye, depth chart, stats, injuries.
+    const kc = (await c.get(`${base}/nfl/teams/kc`).expect(200)).body;
+    expect(kc.team).toBe('KC');
+    expect(kc.schedule.map((x: { week: number; status: string }) => [x.week, x.status])).toEqual([[14, 'complete'], [15, 'pre_game'], [16, 'bye']]);
+    expect(kc.schedule[0]).toMatchObject({ opponent: 'BUF', home: false, teamPts: 27, oppPts: 20, result: 'W', oppRecord: '0-1' });
+    expect(kc.depth[0]).toMatchObject({ slot: 'QB', players: [{ player: { id: 'QB3' }, order: 1, age: 27 }] });
+    const passing = kc.stats.find((t: { key: string }) => t.key === 'passing');
+    expect(passing.columns).toEqual(['GP', 'CMP', 'ATT', 'CMP%', 'YDS', 'TD', 'INT']);
+    expect(passing.rows[0]).toMatchObject({ player: { id: 'QB1' }, values: ['13', '251', '352', '71.3', '3149', '29', '5'] });
+    expect(kc.stats.find((t: { key: string }) => t.key === 'rushing').rows.map((r: { player: { id: string } }) => r.player.id)).toEqual(['RB1', 'QB1']);
+    expect(kc.injuries[0]).toMatchObject({ player: { id: 'QB3' }, status: 'Questionable', bodyPart: 'Ankle', practice: 'Limited' });
+    await c.get(`${base}/nfl/teams/XYZ`).expect(404);
+
+    // Players on playoff teams: filter and sort.
+    const playoffs = (await c.get(`${base}/players?playoffs=1&limit=200`).expect(200)).body.players as { id: string; team: string }[];
+    expect(playoffs.length).toBeGreaterThan(0);
+    expect(playoffs.every((p) => nfl.marks[p.team])).toBe(true);
+    expect(playoffs.map((p) => p.id)).toContain('QB1');
+    const bySeed = (await c.get(`${base}/players?sort=seed&limit=200`).expect(200)).body.players as { team: string }[];
+    const firstOff = bySeed.findIndex((p) => !nfl.marks[p.team]);
+    expect(bySeed[0]!.team).toBe('KC');
+    expect(bySeed.slice(firstOff).every((p) => !nfl.marks[p.team])).toBe(true);
+  });
+
+  it('runs weekly waivers: worst team first, fixed 4-hour slots from 8am to 10pm', async () => {
     const { app, setNow } = await setup('2026-12-17T12:00:00Z');
     const c = request.agent(app);
     const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
@@ -311,6 +374,8 @@ describe('Mona Lisa API', () => {
       leftMs: 3.5 * 3_600_000,
       clockRunning: true,
     });
+    // Every team's deadline is set when waivers open: noon, 4 PM and 8 PM Eastern.
+    expect(state.period.deadlines).toEqual(['2026-12-29T17:00:00.000Z', '2026-12-29T21:00:00.000Z', '2026-12-30T01:00:00.000Z']);
 
     // Only the team on the clock can move.
     const notYet = await m1.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'WR1', dropPlayerId: 'RB3' }).expect(409);
@@ -318,7 +383,8 @@ describe('Mona Lisa API', () => {
     await m1.post(`${base}/waivers/pass`).expect(403);
     await m2.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' }).expect(200);
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-29T13:30:00.000Z' });
+    // M2 went early, so M1 can start now, and still has until 4 PM (its own slot).
+    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-29T13:30:00.000Z', deadline: '2026-12-29T21:00:00.000Z' });
     expect(state.period.results).toEqual([{ teamId: M2, outcome: 'pick', playerId: 'WR1', at: '2026-12-29T13:30:00.000Z' }]);
     expect(state.players.WR1.name).toBeTruthy();
     const feed = (await c.get(`${base}/transactions`)).body.transactions;
@@ -330,30 +396,32 @@ describe('Mona Lisa API', () => {
     await m1.post(`${base}/waivers/pass`).expect(200);
     await c.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'WR3', dropPlayerId: 'BUF' }).expect(200);
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ turn: 2, onClockTeamId: C });
+    expect(state.period).toMatchObject({ turn: 2, onClockTeamId: C, deadline: '2026-12-30T01:00:00.000Z' });
     expect(state.period.results[1]).toMatchObject({ teamId: M1, outcome: 'pass' });
 
-    // C lets the clock run out: waivers close when the last turn ends.
-    setNow('2026-12-29T18:00:00Z');
+    // C lets the clock run out at 8 PM: waivers close when the last turn ends.
+    setNow('2026-12-29T23:00:00Z');
+    expect((await c.get(`${base}/waivers`)).body.period.onClockTeamId).toBe(C);
+    setNow('2026-12-30T02:00:00Z');
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ onClockTeamId: null, closedAt: '2026-12-29T17:30:00.000Z', deadline: null });
-    expect(state.period.results[2]).toEqual({ teamId: C, outcome: 'timeout', at: '2026-12-29T17:30:00.000Z' });
+    expect(state.period).toMatchObject({ onClockTeamId: null, closedAt: '2026-12-30T01:00:00.000Z', deadline: null });
+    expect(state.period.results[2]).toEqual({ teamId: C, outcome: 'timeout', at: '2026-12-30T01:00:00.000Z' });
     const next = new Date(state.nextOpenAt);
     expect([next.getUTCDay(), next.getUTCHours()]).toEqual([2, 13]); // a Tuesday, 8 AM ET
     await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(409);
 
-    // The commissioner can run waivers again tonight at 8 PM ET. The clock stops at 10 PM and
-    // picks up at 8 AM, so the first 4-hour turn ends at 10 AM.
-    setNow('2026-12-30T01:00:00Z');
+    // The commissioner can run waivers again tonight at 9 PM ET. The clock stops at 10 PM and
+    // picks up at 8 AM, so the first 4-hour turn ends at 11 AM, the next at 3 PM, the last at 7 PM.
     await m1.post(`${base}/waivers/open`).expect(403);
     state = (await c.post(`${base}/waivers/open`).expect(200)).body;
-    expect(state.period).toMatchObject({ week: 17, turn: 0, results: [], onClockTeamId: M2, deadline: '2026-12-30T15:00:00.000Z' });
+    expect(state.period).toMatchObject({ week: 17, turn: 0, results: [], onClockTeamId: M2, deadline: '2026-12-30T16:00:00.000Z' });
+    expect(state.period.deadlines).toEqual(['2026-12-30T16:00:00.000Z', '2026-12-30T20:00:00.000Z', '2026-12-31T00:00:00.000Z']);
     setNow('2026-12-30T04:00:00Z'); // 11 PM ET
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ onClockTeamId: M2, clockRunning: false, resumesAt: '2026-12-30T13:00:00.000Z', leftMs: 2 * 3_600_000 });
-    setNow('2026-12-30T15:00:00Z'); // 10 AM ET: M2 timed out, M1 is up
+    expect(state.period).toMatchObject({ onClockTeamId: M2, clockRunning: false, resumesAt: '2026-12-30T13:00:00.000Z', leftMs: 3 * 3_600_000 });
+    setNow('2026-12-30T16:00:00Z'); // 11 AM ET: M2 timed out, M1 is up until 3 PM
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-30T15:00:00.000Z' });
+    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-30T16:00:00.000Z', deadline: '2026-12-30T20:00:00.000Z' });
 
     // The commissioner can skip a team, or make their claim for them (which uses their turn).
     await c.post(`${base}/waivers/pass`).expect(200);
@@ -361,7 +429,7 @@ describe('Mona Lisa API', () => {
     expect(state.period.results.map((r: { outcome: string }) => r.outcome)).toEqual(['timeout', 'skip']);
     await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(200);
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period.closedAt).toBe('2026-12-30T15:00:00.000Z');
+    expect(state.period.closedAt).toBe('2026-12-30T16:00:00.000Z');
     expect((await c.get(base)).body.waivers).toMatchObject({ open: false, onClockTeamId: null });
 
     // Open pickups: anyone can move at any time.

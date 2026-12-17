@@ -42,8 +42,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
    Tuesday after that week's games (8 AM Eastern). Teams then take turns, **lowest season points first** (ties: the
    later draft slot goes first). The team on the clock picks up one player (dropping one if full) or passes; each
    team gets **4 hours on the clock, counted only between 8 AM and 10 PM** — a turn that starts at 8 PM gets two
-   hours that night and the rest from 8 AM the next day. When a turn ends, the next team's clock starts right away.
-   There's no background job, so timeouts are recorded the next time anyone looks.
+   hours that night and the rest from 8 AM the next day. Every team's deadline is set when waivers open (the first
+   team has the first 4 clock hours, the second the next 4, …). A team that picks early or **passes** (doesn't want
+   anyone) hands the clock to the next team right away, and that team keeps its original deadline — it just gets
+   to start sooner. There's no background job, so timeouts are recorded the next time anyone looks.
    - The commissioner can add or drop for any team at any time (labeled in the feed); doing it for the team on the
      clock counts as that team's claim. The commissioner can also skip the team on the clock, open waivers now (or
      restart them with a fresh order), and close them.
@@ -56,7 +58,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
 
 ## In the app
 
-- **Phone-first, dark UI** with a bottom tab bar (League · My team · Draft · Players · Chat); on a wide screen the
+- **Phone-first, dark UI** with a bottom tab bar (League · My team · Draft · Players · Playoffs · Chat); on a wide screen the
   tabs move to the top. Player photos and NFL logos come from Sleeper's image CDN, with initials as a fallback.
 - **League**: a top-3 podium, a leaderboard with rank movement since the last locked week, per-week score bars and
   next week's projections, and weekly awards (Masterpiece of the week, Renaissance man, Starving artist, Forgery)
@@ -74,6 +76,14 @@ When the bench is on "automatic", it follows the number of teams that are actual
   their ESPN profile and the latest news.
 - **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
   Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
+- **Playoffs**: the NFL playoff picture for each conference in seed order (division leaders, wild cards, in the
+  hunt, eliminated) with W-L-T, win %, division and conference records, points for and against, point
+  differential and streak, plus clinch marks (`*` #1 seed, `z` division, `x` playoff spot, `e` eliminated). In the
+  postseason it shows who's still alive and the playoff games. Tap a team for its schedule and results, depth chart,
+  season stats (passing, rushing, receiving, kicking), injuries and a news link; tap a player there for their sheet.
+- **Playoff badge**: a small gold medal next to the team of any player on a team in playoff position (or still alive
+  in the postseason), everywhere players are listed. Player search has a **Playoff teams** filter and a **Seed**
+  sort (both #1 seeds' players first, then the #2s, and so on).
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
 - Every team page shows its open bench spots, and a team switcher.
@@ -157,7 +167,8 @@ requests use `HTTPS_PROXY`.
 ## Project layout
 
 ```
-src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts
+src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts,
+              waivers.ts (waiver clock), nfl.ts (NFL teams), standings.ts (NFL standings, seeds, clinch marks)
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
               db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function)
 src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, chat,
@@ -177,7 +188,20 @@ scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-
 | Injury, depth chart and bio details | part of `/v1/players/nfl` (cached daily) |
 | Trending adds and drops (cached 1 h) | `/v1/players/nfl/trending/add?lookback_hours=24` and `/drop` |
 | Weekly projections (cached 3 h) | `/v1/projections/nfl/regular/<season>/<week>` and `/v1/projections/nfl/post/<season>/<1-4>` |
+| NFL schedule (cached 10 min) | `/schedule/nfl/regular/<season>` and `/schedule/nfl/post/<season>` (Sleeper's root API, no `/v1`) |
+| NFL game scores and team stats | `/stats/nfl/<season>/<week>?season_type=regular&position[]=DEF` (also `K`/`P` and `QB`/`RB`/`WR`/`TE`) |
+| Season stats for team pages (cached 3 h) | `/stats/nfl/<season>?season_type=regular&position[]=QB…K` |
 | Player photos, team logos, avatars | `sleepercdn.com` (loaded by the browser) |
 
 Mona Lisa numbers postseason weeks 19 (Wild Card) to 22 (Super Bowl); `src/shared/weeks.ts` maps them to Sleeper's
 postseason weeks 1–4.
+
+### How the playoff picture is worked out
+
+Sleeper's schedule has no scores, so each game's score is rebuilt from the players' and defenses' stat lines:
+6 per touchdown (the team defense line counts all of a team's TDs), 3 per field goal and 1 per extra point
+(kickers, punters and anyone else), and 2 per two-point conversion, safety and defensive two-point return (`teamPointsFromRows` in
+`src/server/sleeper.ts`). It matches real final scores. Standings and seeds follow the NFL's main tiebreakers
+(head-to-head, division and conference record, strength of victory and schedule, net points), simplified
+(no common-games step or coin flips) in `src/shared/standings.ts`. Clinch marks are conservative: a team only gets
+one when no remaining result can change it, so a mark may appear a little later than on TV.

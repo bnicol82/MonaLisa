@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { PlayerInfo } from '../../shared/types';
 import { fmtPts1, playerHeadshot, teamLogo } from '../format';
 import { PosBadge } from './ui';
+import { PlayoffBadge } from '../nfl';
 
 const POS_COLOR: Record<string, string> = {
   QB: 'var(--pos-QB)',
@@ -90,6 +91,7 @@ export function PlayerRow({
           ) : player.position !== 'DEF' ? (
             <span>FA</span>
           ) : null}
+          <PlayoffBadge team={player.team} />
           <InjuryTag injury={player.injury} />
           {extraMeta}
         </span>
