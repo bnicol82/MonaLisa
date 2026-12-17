@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Check, ImagePlus, Trash2 } from 'lucide-react';
+import { Check, ImagePlus, Moon, Sun, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -9,6 +9,7 @@ import { useToast } from '../components/Toast';
 import { APP_THEMES, TEAM_COLORS, TEAM_EMOJIS, isEmoji } from '../../shared/profile';
 import type { TeamSummary } from '../../shared/types';
 import { saveTheme, savedTheme } from '../theme';
+import { useMode } from '../components/ModeToggle';
 
 type LogoTab = 'emoji' | 'photo' | 'initials' | 'sleeper';
 
@@ -226,12 +227,25 @@ function TeamIdentity({ team, mine, leagueId, reload }: { team: TeamSummary; min
 
 function ThemePicker() {
   const [theme, setTheme] = useState(savedTheme);
+  const [mode, setMode] = useMode();
   useEffect(() => saveTheme(theme), [theme]);
   return (
     <Card title="App colors">
       <p className="small muted" style={{ margin: '0 0 10px' }}>
-        Just for you, on this device.
+        Just for you, on this device. Light mode is easier on the printer, and printing always uses it.
       </p>
+      <div style={{ marginBottom: 12 }}>
+        <Segmented
+          label="Dark or light"
+          fill
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'dark', label: <><Moon size={15} /> Dark</> },
+            { value: 'light', label: <><Sun size={15} /> Light</> },
+          ]}
+        />
+      </div>
       <div className="theme-grid" role="group" aria-label="App colors">
         {APP_THEMES.map((t) => (
           <button key={t.id} type="button" className={`theme-pick ${theme === t.id ? 'on' : ''}`} aria-pressed={theme === t.id} onClick={() => setTheme(t.id)}>

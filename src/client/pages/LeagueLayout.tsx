@@ -14,6 +14,7 @@ import { useUnreadChat } from '../chat-state';
 import { myWaiverTurn } from '../waivers';
 import { rememberLeague, useMyLeagues } from '../leagues';
 import { LeagueList } from '../components/MyLeagues';
+import { ModeRow } from '../components/ModeToggle';
 
 export interface LeagueContext {
   league: LeagueDetail;
@@ -335,6 +336,7 @@ function LeagueMenu({
           <Link className="list-row" to={`/l/${league.id}/profile`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Palette size={18} /> <span className="grow">{me ? 'Customize your team & app colors' : 'App colors'}</span>
           </Link>
+          <ModeRow />
           <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
             <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
           </Link>

@@ -104,6 +104,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **App colors**: each person can pick the app's accent colors (Masterpiece, Ocean, Emerald, Royal, Ember, Rose,
   Gallery). It's saved on that device only and doesn't change what anyone else sees. Red for injuries, errors and
   eliminated teams stays red in every theme.
+- **Light mode**: a switch in the account menu (also on the home page and under App colors) turns the app light, for
+  bright rooms or for screenshots you'll print. Saved per device; printing from the browser always uses light mode.
 
 ## Scoring
 

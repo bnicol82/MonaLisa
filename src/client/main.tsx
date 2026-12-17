@@ -6,9 +6,10 @@ import '@fontsource-variable/bricolage-grotesque';
 import { App } from './App';
 import { ToastProvider } from './components/Toast';
 import './styles.css';
-import { applyTheme, savedTheme } from './theme';
+import { applyMode, printInLight, savedMode } from './theme';
 
-applyTheme(savedTheme());
+applyMode(savedMode());
+printInLight();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

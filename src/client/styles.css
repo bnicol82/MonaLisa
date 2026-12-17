@@ -167,7 +167,7 @@ strong {
   white-space: nowrap;
 }
 .grad-text {
-  background: var(--grad);
+  background: var(--grad-ink, var(--grad));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -3545,4 +3545,213 @@ button.news-sum {
   .profile-actions {
     bottom: 16px;
   }
+}
+
+.mode-row {
+  width: 100%;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.switch {
+  position: relative;
+  flex: none;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-2);
+  transition: background 0.2s;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.2s var(--ease);
+}
+.switch.on {
+  background: var(--accent);
+  border-color: transparent;
+}
+.switch.on::after {
+  background: #fff;
+  transform: translateX(18px);
+}
+.segmented button svg {
+  vertical-align: -2px;
+}
+
+/* -------------------------------------------------------------- light mode */
+/* Picked per device (account menu or App colors); also used when printing, to save ink. */
+
+:root[data-mode='light'] {
+  color-scheme: light;
+  --bg: #f3f4f8;
+  --bg-2: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f4f5f9;
+  --surface-3: #e7e9f1;
+  --line: rgba(22, 26, 43, 0.09);
+  --line-2: rgba(22, 26, 43, 0.16);
+  --text: #161a2b;
+  --muted: #5a6180;
+  --faint: #868ca5;
+
+  /* The bright accents, deepened so they read on white. */
+  --gold: #b07800;
+  --peach: #d4561c;
+  --coral: #dc3550;
+  --violet: #6650e6;
+  --mint: #0b9466;
+  --sky: #1275c2;
+  --danger: #d32f47;
+  --accent: #dc3550;
+  --grad-ink: linear-gradient(115deg, #c27f00 0%, #db5a24 38%, #dc3550 64%, #6650e6 100%);
+  --grad-soft: linear-gradient(115deg, rgba(255, 201, 77, 0.24), rgba(255, 93, 115, 0.16) 55%, rgba(141, 123, 255, 0.2));
+  --glow: 0 10px 30px -14px rgba(255, 93, 115, 0.4);
+
+  --pos-QB: #e2457c;
+  --pos-RB: #13ad82;
+  --pos-WR: #2a8fe0;
+  --pos-TE: #ea8613;
+  --pos-K: #9467f5;
+  --pos-DEF: #8790ab;
+}
+
+[data-mode='light'] body::before {
+  opacity: 0.4;
+}
+[data-mode='light'] ::selection {
+  background: rgba(255, 93, 115, 0.25);
+}
+[data-mode='light'] .topbar {
+  background: rgba(255, 255, 255, 0.85);
+}
+[data-mode='light'] .bottom-nav {
+  background: rgba(255, 255, 255, 0.94);
+}
+[data-mode='light'] .nav-item.active svg {
+  filter: none;
+}
+[data-mode='light'] .logo {
+  filter: drop-shadow(0 4px 10px rgba(22, 26, 43, 0.18));
+}
+[data-mode='light'] .card {
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(22, 26, 43, 0.05), 0 8px 24px -16px rgba(22, 26, 43, 0.16);
+}
+[data-mode='light'] .btn-ghost:hover,
+[data-mode='light'] .react-picker button:hover {
+  background: rgba(22, 26, 43, 0.06);
+}
+[data-mode='light'] .chip:hover {
+  border-color: rgba(22, 26, 43, 0.28);
+}
+[data-mode='light'] .warn,
+[data-mode='light'] .inj-status {
+  color: #8a5a00;
+}
+[data-mode='light'] .error,
+[data-mode='light'] .neg-diff,
+[data-mode='light'] .sched-result.r-L b,
+[data-mode='light'] .inj-Sus {
+  color: #c42a43;
+}
+[data-mode='light'] .player-row.has-hit:hover,
+[data-mode='light'] .leader:hover,
+[data-mode='light'] .nfl-row:hover td,
+[data-mode='light'] .feed-event {
+  background: rgba(22, 26, 43, 0.035);
+}
+[data-mode='light'] .sheet-backdrop {
+  background: rgba(22, 26, 43, 0.32);
+}
+[data-mode='light'] .sheet {
+  box-shadow: 0 -12px 40px rgba(22, 26, 43, 0.18);
+}
+[data-mode='light'] .toast,
+[data-mode='light'] .save-bar,
+[data-mode='light'] .profile-actions {
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--text);
+  box-shadow: 0 10px 30px rgba(22, 26, 43, 0.16);
+}
+[data-mode='light'] .react-picker {
+  box-shadow: 0 10px 30px rgba(22, 26, 43, 0.16);
+}
+[data-mode='light'] .hero {
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(141, 123, 255, 0.14), transparent 55%),
+    radial-gradient(100% 80% at 0% 100%, rgba(255, 93, 115, 0.1), transparent 55%),
+    var(--surface);
+}
+[data-mode='light'] .hero p {
+  color: var(--muted);
+}
+[data-mode='light'] .hero-art {
+  opacity: 0.16;
+}
+[data-mode='light'] .eyebrow {
+  background: rgba(22, 26, 43, 0.05);
+}
+[data-mode='light'] .podium-block {
+  color: var(--text);
+}
+[data-mode='light'] .podium-spot.p2 .podium-block {
+  background: linear-gradient(180deg, rgba(140, 150, 180, 0.45), rgba(140, 150, 180, 0.12));
+}
+[data-mode='light'] .hero-stat {
+  background: rgba(22, 26, 43, 0.04);
+}
+[data-mode='light'] .clock-ring .track {
+  stroke: rgba(22, 26, 43, 0.1);
+}
+[data-mode='light'] .clock-time .caption {
+  text-shadow: none;
+}
+[data-mode='light'] .composer {
+  background: linear-gradient(180deg, transparent, rgba(243, 244, 248, 0.95) 30%);
+}
+[data-mode='light'] .profile-hero {
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.9)),
+    var(--team-bg, var(--grad)) border-box;
+}
+[data-mode='light'] .empty .emoji {
+  filter: drop-shadow(0 6px 16px rgba(22, 26, 43, 0.15));
+}
+[data-mode='light'] .board-cell.picked {
+  color: var(--text);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-QB {
+  background: color-mix(in srgb, var(--pos-QB) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-QB);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-RB {
+  background: color-mix(in srgb, var(--pos-RB) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-RB);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-WR {
+  background: color-mix(in srgb, var(--pos-WR) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-WR);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-TE {
+  background: color-mix(in srgb, var(--pos-TE) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-TE);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-K {
+  background: color-mix(in srgb, var(--pos-K) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-K);
+}
+[data-mode='light'] .board-cell.picked.pos-bg-DEF {
+  background: color-mix(in srgb, var(--pos-DEF) 24%, #fff);
+  box-shadow: inset 3px 0 0 var(--pos-DEF);
 }

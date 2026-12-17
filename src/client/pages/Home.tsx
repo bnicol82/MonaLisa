@@ -6,6 +6,7 @@ import { Card } from '../components/ui';
 import { Logo } from '../components/Logo';
 import { Sheet } from '../components/Sheet';
 import { FindLeagues, LeagueList } from '../components/MyLeagues';
+import { ModeButton } from '../components/ModeToggle';
 import { useMyLeagues } from '../leagues';
 
 export function HomePage() {
@@ -46,9 +47,12 @@ export function HomePage() {
     <div className="stack">
       {slot &&
         createPortal(
-          <button className="btn btn-small btn-ghost" onClick={() => setSignIn(true)}>
-            <LogIn size={16} /> Sign in
-          </button>,
+          <>
+            <ModeButton />
+            <button className="btn btn-small btn-ghost" onClick={() => setSignIn(true)}>
+              <LogIn size={16} /> Sign in
+            </button>
+          </>,
           slot,
         )}
 
