@@ -1,34 +1,52 @@
 import { useState } from 'react';
+import { Plus } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, ErrorNote, PlayerLabel } from '../components/ui';
+import { Card, ErrorNote, Segmented } from '../components/ui';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
-import type { TeamDetail } from '../../shared/types';
+import { PlayerSheet } from '../components/PlayerSheet';
+import { PlayerRow } from '../components/PlayerRow';
+import { Sheet } from '../components/Sheet';
+import { useToast } from '../components/Toast';
+import type { PlayerInfo, TeamDetail } from '../../shared/types';
+import { celebrate } from '../fun';
 
 export function PlayersPage() {
   const { league } = useLeague();
-  const [availableOnly, setAvailableOnly] = useState(true);
-  const [pending, setPending] = useState<SearchPlayer | null>(null);
-  const [dropId, setDropId] = useState('');
+  const [filter, setFilter] = useState<'available' | 'all'>('available');
+  const [pending, setPending] = useState<PlayerInfo | null>(null);
+  const [dropId, setDropId] = useState<string | null>(null);
+  const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
   const [refresh, setRefresh] = useState(0);
   const mine = useApi<TeamDetail>(league.myTeamId != null ? `/leagues/${league.id}/teams/${league.myTeamId}` : null);
   const action = useAction();
+  const toast = useToast();
   const teamName = (id: number) => league.teams.find((t) => t.id === id)?.name ?? '';
 
-  const faOpen = league.draftStatus === 'complete' && (league.allowFreeAgency || league.isCommissioner);
+  const faOpen = league.draftStatus === 'complete' && (league.allowFreeAgency || league.isCommissioner) && league.myTeamId != null;
   const roster = mine.data?.roster ?? [];
   const full = roster.length >= league.rosterSize;
+  const nextWeek = mine.data?.weeks.find((w) => w.projected != null);
 
-  const add = (player: SearchPlayer, drop: string | null) =>
+  const startAdd = (p: PlayerInfo) => {
+    setSheetPlayer(null);
+    setPending(p);
+    setDropId(null);
+    action.setError(null);
+  };
+
+  const add = (player: PlayerInfo, drop: string | null) =>
     action.run(async () => {
       await api(`/leagues/${league.id}/transactions`, {
         body: { teamId: league.myTeamId, addPlayerId: player.id, dropPlayerId: drop },
       });
       setPending(null);
-      setDropId('');
+      setDropId(null);
       setRefresh((n) => n + 1);
       await mine.reload();
+      celebrate('small');
+      toast(`${player.name} joins the gallery`, '🖼️');
     });
 
   let note: string | null = null;
@@ -38,68 +56,83 @@ export function PlayersPage() {
 
   return (
     <div className="stack">
-      {note && <div className="callout">{note}</div>}
-      {pending && (
-        <Card title={`Add ${pending.name}`}>
-          {full ? (
-            <div className="stack-sm">
-              <p>Your roster is full ({league.rosterSize}). Choose a player to drop:</p>
-              <select value={dropId} onChange={(e) => setDropId(e.target.value)}>
-                <option value="">Choose…</option>
-                {roster.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.position} · {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <p>
-              Add <PlayerLabel player={pending} /> to your roster?
-            </p>
-          )}
-          <ErrorNote error={action.error} />
-          <div className="row end">
-            <button className="btn btn-link" onClick={() => setPending(null)}>
-              Cancel
-            </button>
-            <button className="btn btn-gold" disabled={action.busy || (full && !dropId)} onClick={() => void add(pending, full ? dropId : null)}>
-              {full ? 'Add & drop' : 'Add player'}
-            </button>
-          </div>
-        </Card>
-      )}
-      <Card
-        title="Players"
-        actions={
-          <label className="toggle">
-            <input type="checkbox" checked={availableOnly} onChange={(e) => setAvailableOnly(e.target.checked)} />
-            Available only
-          </label>
-        }
-      >
+      <div className="row between">
+        <h2>Players</h2>
+        <Segmented
+          label="Which players"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: 'available', label: 'Available' },
+            { value: 'all', label: 'All' },
+          ]}
+        />
+      </div>
+      {note && <div className="callout small">{note}</div>}
+      <Card>
         <PlayerSearch
           leagueId={league.id}
-          availableOnly={availableOnly}
+          availableOnly={filter === 'available'}
           refreshKey={refresh}
           ownerName={teamName}
-          action={(p) =>
-            p.teamId == null && faOpen && league.myTeamId != null ? (
-              <button
-                className="btn btn-small"
-                onClick={() => {
-                  setPending(p);
-                  setDropId('');
-                  action.setError(null);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-              >
-                Add
+          onPlayer={(p) => setSheetPlayer(p)}
+          action={(p: SearchPlayer) =>
+            p.teamId == null && faOpen ? (
+              <button className="icon-btn" aria-label={`Add ${p.name}`} onClick={() => startAdd(p)} style={{ color: 'var(--mint)' }}>
+                <Plus size={20} />
               </button>
             ) : null
           }
         />
       </Card>
+
+      <PlayerSheet
+        league={league}
+        player={sheetPlayer}
+        onClose={() => setSheetPlayer(null)}
+        actions={(d) =>
+          d.teamId == null && faOpen ? (
+            <button className="btn btn-gold" onClick={() => startAdd(d.player)}>
+              <Plus size={18} /> Add {d.player.name}
+            </button>
+          ) : null
+        }
+      />
+
+      <Sheet open={pending != null} onClose={() => setPending(null)} title={pending ? `Add ${pending.name}` : ''}>
+        {pending && (
+          <div className="stack">
+            <PlayerRow player={pending} />
+            {full ? (
+              <div className="stack-sm">
+                <p className="small muted">Your roster is full ({league.rosterSize}). Tap a player to drop:</p>
+                <div>
+                  {roster.map((p) => (
+                    <PlayerRow
+                      key={p.id}
+                      player={p}
+                      onClick={() => setDropId(p.id)}
+                      state={dropId === p.id ? 'selected' : undefined}
+                      stats={nextWeek?.projected ? [{ label: 'proj', value: nextWeek.projected[p.id] ?? 0, kind: 'proj' }] : []}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="small muted">There’s room on your roster. They’ll start on your bench.</p>
+            )}
+            <ErrorNote error={action.error} />
+            <div className="row end">
+              <button className="btn btn-ghost" onClick={() => setPending(null)}>
+                Cancel
+              </button>
+              <button className="btn btn-gold" disabled={action.busy || (full && !dropId)} onClick={() => void add(pending, full ? dropId : null)}>
+                {full ? (dropId ? `Add & drop ${roster.find((p) => p.id === dropId)?.name ?? ''}` : 'Choose a drop') : 'Add player'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </div>
   );
 }

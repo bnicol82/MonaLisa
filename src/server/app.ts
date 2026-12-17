@@ -301,8 +301,13 @@ export function createApp(opts: AppOptions) {
       position,
       available: req.query.available === '1' || req.query.available === 'true',
       limit: req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined,
+      sort: req.query.sort === 'proj' ? 'proj' : 'rank',
     });
     res.json({ players });
+  });
+
+  api.get('/leagues/:id/players/:playerId', async (req, res) => {
+    res.json(await service.playerDetail(req.params.id, req.params.playerId));
   });
 
   api.post('/leagues/:id/transactions', async (req, res) => {
@@ -326,6 +331,32 @@ export function createApp(opts: AppOptions) {
 
   api.get('/leagues/:id/transactions', async (req, res) => {
     res.json(await service.transactions(req.params.id));
+  });
+
+  // ------------------------------------------------------------------ chat
+
+  api.get('/leagues/:id/chat', async (req, res) => {
+    await requireMember(req, req.params.id);
+    const limit = req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined;
+    res.json(await service.chat(req.params.id, limit));
+  });
+
+  api.post('/leagues/:id/chat', async (req, res) => {
+    const body = parse(z.object({ body: z.string() }), req.body);
+    await service.postChat(req.params.id, await requireMember(req, req.params.id), body.body);
+    res.status(201).json(await service.chat(req.params.id));
+  });
+
+  api.post('/leagues/:id/chat/:messageId/reactions', async (req, res) => {
+    const body = parse(z.object({ emoji: z.string() }), req.body);
+    const actor = await requireMember(req, req.params.id);
+    await service.reactToChat(req.params.id, actor, intParam(req.params.messageId, 'message'), body.emoji);
+    res.json(await service.chat(req.params.id));
+  });
+
+  api.delete('/leagues/:id/chat/:messageId', async (req, res) => {
+    await service.deleteChat(req.params.id, await requireMember(req, req.params.id), intParam(req.params.messageId, 'message'));
+    res.json(await service.chat(req.params.id));
   });
 
   // ---------------------------------------------------------------- scores

@@ -1,39 +1,45 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Search } from 'lucide-react';
 import { api } from '../api';
-import { PlayerLabel } from './ui';
-import type { PlayerInfo } from '../../shared/types';
+import { PlayerRow } from './PlayerRow';
+import { Empty, Loading, Segmented } from './ui';
+import type { SearchPlayer } from '../../shared/types';
 import { POSITIONS } from '../../shared/rules';
 
-export type SearchPlayer = PlayerInfo & { teamId: number | null };
+export type { SearchPlayer };
 
-/** Debounced player search against the league's player pool. */
+/** Debounced player search against the league's player pool, with projections. */
 export function PlayerSearch({
   leagueId,
   availableOnly,
   refreshKey,
   action,
   ownerName,
+  onPlayer,
 }: {
   leagueId: string;
   availableOnly: boolean;
   refreshKey?: unknown;
   action: (p: SearchPlayer) => ReactNode;
   ownerName?: (teamId: number) => string;
+  onPlayer?: (p: SearchPlayer) => void;
 }) {
   const [q, setQ] = useState('');
   const [pos, setPos] = useState('');
+  const [sort, setSort] = useState<'proj' | 'rank'>('proj');
   const [players, setPlayers] = useState<SearchPlayer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastRefresh = useRef(refreshKey);
 
   useEffect(() => {
-    // After a pick or pickup the old list is stale: hide it so nobody clicks a taken player.
-    if (lastRefresh.current !== refreshKey) {
+    // After a pick or pickup the old list is stale: hide it so nobody taps a taken player.
+    const refreshed = lastRefresh.current !== refreshKey;
+    if (refreshed) {
       lastRefresh.current = refreshKey;
       setPlayers(null);
     }
     const handle = window.setTimeout(() => {
-      const params = new URLSearchParams({ limit: '60' });
+      const params = new URLSearchParams({ limit: '60', sort });
       if (q.trim()) params.set('q', q.trim());
       if (pos) params.set('pos', pos);
       if (availableOnly) params.set('available', '1');
@@ -43,14 +49,19 @@ export function PlayerSearch({
           setError(null);
         })
         .catch((e: Error) => setError(e.message));
-    }, 200);
+    }, refreshed ? 0 : 200); // debounce typing, not refreshes
     return () => window.clearTimeout(handle);
-  }, [q, pos, availableOnly, leagueId, refreshKey]);
+  }, [q, pos, sort, availableOnly, leagueId, refreshKey]);
+
+  const hasProj = players?.some((p) => p.proj != null) ?? false;
 
   return (
     <div className="stack-sm">
-      <div className="row wrap">
-        <input className="grow" placeholder="Search players or NFL team (e.g. KC)" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="search-box">
+        <Search size={18} />
+        <input placeholder="Search players or an NFL team (KC)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search players" />
+      </div>
+      <div className="row between wrap">
         <div className="chips" role="group" aria-label="Position">
           {['', ...POSITIONS].map((p) => (
             <button key={p || 'all'} type="button" className={`chip ${pos === p ? 'chip-on' : ''}`} onClick={() => setPos(p)}>
@@ -58,24 +69,34 @@ export function PlayerSearch({
             </button>
           ))}
         </div>
+        <Segmented
+          label="Sort"
+          value={sort}
+          onChange={setSort}
+          options={[
+            { value: 'proj', label: 'Projected' },
+            { value: 'rank', label: 'Rank' },
+          ]}
+        />
       </div>
       {error && <p className="error">{error}</p>}
       {players == null ? (
-        <p className="muted">Loading players…</p>
+        <Loading label="Scouting players…" />
       ) : players.length === 0 ? (
-        <p className="muted">No players match.</p>
+        <Empty emoji="🔍" title="No players match" />
       ) : (
-        <ul className="player-results">
+        <div>
           {players.map((p) => (
-            <li key={p.id} className="slot-row">
-              <span className="grow">
-                <PlayerLabel player={p} />
-              </span>
-              {p.teamId != null && ownerName ? <span className="muted small">{ownerName(p.teamId)}</span> : null}
-              {action(p)}
-            </li>
+            <PlayerRow
+              key={p.id}
+              player={p}
+              onClick={onPlayer ? () => onPlayer(p) : undefined}
+              extraMeta={p.teamId != null && ownerName ? <span className="tag tag-owner">{ownerName(p.teamId)}</span> : null}
+              stats={hasProj ? [{ label: 'proj', value: p.proj, kind: 'proj' }] : []}
+              trailing={action(p)}
+            />
           ))}
-        </ul>
+        </div>
       )}
     </div>
   );

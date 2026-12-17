@@ -80,3 +80,46 @@ export function fillLineup(slots: LineupSlots, roster: readonly RosterEntry[]): 
   for (let i = 1; i < STARTER_COUNT; i++) if (out[i] == null) take(i);
   return out;
 }
+
+/**
+ * The legal lineup with the highest total `value` (e.g. projected points). Among equal
+ * totals it keeps the most current starters in place. Slots stay empty only when no
+ * eligible player is left.
+ */
+export function optimalLineup(
+  roster: readonly RosterEntry[],
+  value: (playerId: string) => number,
+  current: LineupSlots = emptyLineup(),
+): LineupSlots {
+  let best = emptyLineup();
+  let bestScore = -Infinity;
+  let bestKept = -1;
+  const slots = emptyLineup();
+  const used = new Set<string>();
+
+  const visit = (i: number, score: number) => {
+    if (i === STARTER_COUNT) {
+      const kept = slots.filter((id, k) => id != null && current[k] === id).length;
+      if (score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && kept > bestKept)) {
+        best = [...slots];
+        bestScore = score;
+        bestKept = kept;
+      }
+      return;
+    }
+    let placed = false;
+    for (const r of roster) {
+      if (used.has(r.playerId) || !isEligibleForSlot(i, r.positions)) continue;
+      placed = true;
+      used.add(r.playerId);
+      slots[i] = r.playerId;
+      visit(i + 1, score + value(r.playerId));
+      used.delete(r.playerId);
+      slots[i] = null;
+    }
+    if (!placed) visit(i + 1, score);
+  };
+
+  visit(0, 0);
+  return best;
+}

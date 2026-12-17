@@ -108,6 +108,22 @@ CREATE TABLE IF NOT EXISTS login_failures (
 );
 CREATE INDEX IF NOT EXISTS login_failures_key ON login_failures(key, at);
 
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id         SERIAL PRIMARY KEY,
+  league_id  TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  team_id    INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  body       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_messages_league ON chat_messages(league_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_reactions (
+  message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  emoji      TEXT NOT NULL,
+  PRIMARY KEY (message_id, team_id, emoji)
+);
+
 CREATE TABLE IF NOT EXISTS cache (
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,

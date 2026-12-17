@@ -50,6 +50,9 @@ function fakeSleeper() {
         { roster_id: 3, owner_id: 'u3', players: [] },
       ];
     }
+    if (path === '/projections/nfl/regular/2026/16') {
+      return { QB3: { pass_yd: 200, pass_td: 3 }, QB1: { pass_yd: 100 }, RB1: { rush_yd: 50 } };
+    }
     const stats = /^\/stats\/nfl\/(regular|post)\/2026\/(\d+)$/.exec(path);
     if (stats) {
       // Everyone's QB1 throws for 250 and 2 TDs; RB1 runs 100 yards every week.
@@ -227,6 +230,90 @@ describe('Mona Lisa API', () => {
     // Available-player search hides rostered players and retired ones.
     const avail = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
     expect(avail).toEqual(['QB3', 'QB4']);
+  });
+
+  it('projects points in league scoring and shows player details', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const detail = (await c.get(`/api/leagues/${leagueId}`)).body;
+    await c.patch(`/api/leagues/${leagueId}`).send({ benchSlots: 0 }).expect(200);
+    const m = request.agent(app);
+    await m.post(`/api/join/${detail.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+
+    // Mona Lisa scoring: QB3 200 yds (8) + 3 TD (18) = 26; QB1 100 yds = 4; RB1 50 rush yds = 5.
+    const byProj = (await c.get(`/api/leagues/${leagueId}/players?pos=QB&sort=proj`)).body.players;
+    expect(byProj.map((p: { id: string; proj: number }) => [p.id, p.proj])).toEqual([
+      ['QB3', 26],
+      ['QB1', 4],
+      ['QB2', 0],
+      ['QB4', 0],
+    ]);
+    const qb3 = (await c.get(`/api/leagues/${leagueId}/players/QB3`).expect(200)).body;
+    expect(qb3.teamId).toBeNull();
+    expect(qb3.weeks[0]).toMatchObject({ week: 16, locked: false, points: null, projected: 26 });
+    expect(qb3.weeks[1]).toMatchObject({ week: 17, projected: null });
+    await c.get(`/api/leagues/${leagueId}/players/nobody`).expect(404);
+
+    const teams = (await c.get(`/api/leagues/${leagueId}`)).body.teams as { id: number; isCommissioner: boolean }[];
+    const cTeam = teams.find((t) => t.isCommissioner)!.id;
+    const mTeam = teams.find((t) => !t.isCommissioner)!.id;
+    await c.post(`/api/leagues/${leagueId}/draft/order`).send({ order: [cTeam, mTeam] }).expect(200);
+    await c.post(`/api/leagues/${leagueId}/draft/start`).expect(200);
+    const picks: [request.Agent, string][] = [
+      [c, 'QB3'], [m, 'QB2'], [m, 'RB2'], [c, 'RB1'], [c, 'K1'], [m, 'WR2'], [m, 'TE2'], [c, 'KC'],
+    ];
+    for (const [agent, playerId] of picks) await agent.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId }).expect(200);
+
+    const team = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`)).body;
+    const w16 = team.weeks.find((w: { week: number }) => w.week === 16);
+    expect(w16.projected).toEqual({ QB3: 26, RB1: 5, K1: 0, KC: 0 });
+    expect(w16.projectedTotal).toBe(31);
+    expect(team.weeks.find((w: { week: number }) => w.week === 17).projected).toBeNull();
+    expect((await c.get(`/api/leagues/${leagueId}/players/QB3`)).body.teamId).toBe(cTeam);
+
+    const scores = (await c.get(`/api/leagues/${leagueId}/scores`)).body;
+    expect(scores.projected).toEqual({ week: 16, totals: { [cTeam]: 31, [mTeam]: 0 } });
+  });
+
+  it('lets league members chat and react', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const { leagueId, teamId: cTeam } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, team: commish }).expect(201)).body;
+    const { inviteCode } = (await c.get(`/api/leagues/${leagueId}`)).body;
+    const m = request.agent(app);
+    await m.post(`/api/join/${inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const mTeam = (await m.get(`/api/leagues/${leagueId}`)).body.myTeamId;
+
+    await request(app).get(`/api/leagues/${leagueId}/chat`).expect(401);
+    await request(app).post(`/api/leagues/${leagueId}/chat`).send({ body: 'hi' }).expect(401);
+    await c.post(`/api/leagues/${leagueId}/chat`).send({ body: '   ' }).expect(400);
+    await c.post(`/api/leagues/${leagueId}/chat`).send({ body: 'x'.repeat(501) }).expect(400);
+
+    const posted = (await c.post(`/api/leagues/${leagueId}/chat`).send({ body: '  Your lineup is a forgery.  ' }).expect(201)).body;
+    expect(posted.reactions).toContain('🔥');
+    expect(posted.messages).toHaveLength(1);
+    const msg = posted.messages[0];
+    expect(msg).toMatchObject({ teamId: cTeam, body: 'Your lineup is a forgery.', reactions: {} });
+
+    let chat = (await m.post(`/api/leagues/${leagueId}/chat/${msg.id}/reactions`).send({ emoji: '💀' }).expect(200)).body;
+    expect(chat.messages[0].reactions).toEqual({ '💀': [mTeam] });
+    chat = (await c.post(`/api/leagues/${leagueId}/chat/${msg.id}/reactions`).send({ emoji: '💀' }).expect(200)).body;
+    expect(chat.messages[0].reactions).toEqual({ '💀': [cTeam, mTeam] });
+    chat = (await m.post(`/api/leagues/${leagueId}/chat/${msg.id}/reactions`).send({ emoji: '💀' }).expect(200)).body;
+    expect(chat.messages[0].reactions).toEqual({ '💀': [cTeam] });
+    await m.post(`/api/leagues/${leagueId}/chat/${msg.id}/reactions`).send({ emoji: '🍕' }).expect(400);
+    await m.post(`/api/leagues/${leagueId}/chat/99999/reactions`).send({ emoji: '🔥' }).expect(404);
+
+    await m.post(`/api/leagues/${leagueId}/chat`).send({ body: 'Says the man with a kicker at flex' }).expect(201);
+    chat = (await m.get(`/api/leagues/${leagueId}/chat`).expect(200)).body;
+    expect(chat.messages.map((x: { teamId: number }) => x.teamId)).toEqual([cTeam, mTeam]);
+    expect((await m.get(`/api/leagues/${leagueId}/chat?limit=1`)).body.messages).toHaveLength(1);
+
+    // Only the author or the commissioner can delete a message.
+    await m.delete(`/api/leagues/${leagueId}/chat/${msg.id}`).expect(403);
+    chat = (await c.delete(`/api/leagues/${leagueId}/chat/${chat.messages[1].id}`).expect(200)).body;
+    expect(chat.messages.map((x: { body: string }) => x.body)).toEqual(['Your lineup is a forgery.']);
   });
 
   it('logs in with a PIN and throttles guesses', async () => {

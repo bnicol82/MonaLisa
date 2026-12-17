@@ -1,0 +1,234 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
+import { api } from '../api';
+import { useAction, useApi } from '../hooks';
+import { useLeague } from './LeagueLayout';
+import { Empty, ErrorNote, Loading, PlayerLabel, TeamAvatar } from '../components/ui';
+import { useToast } from '../components/Toast';
+import type { ChatMessage, ChatResponse, PlayerInfo } from '../../shared/types';
+import { CHAT_MAX_LENGTH } from '../../shared/rules';
+import { fmtDay, fmtTime } from '../format';
+import { markSeen } from '../chat-state';
+import { QUICK_CHAT, buzz } from '../fun';
+
+interface Activity {
+  transactions: { id: number; teamId: number; type: string; addPlayerId: string | null; dropPlayerId: string | null; createdAt: string }[];
+  players: Record<string, PlayerInfo>;
+}
+
+type FeedItem = { kind: 'msg'; at: string; msg: ChatMessage } | { kind: 'tx'; at: string; tx: Activity['transactions'][number] };
+
+const ONLY_EMOJI = /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u;
+
+export function ChatPage() {
+  const { league } = useLeague();
+  const member = league.myTeamId != null;
+  const chat = useApi<ChatResponse>(member ? `/leagues/${league.id}/chat` : null, 4000);
+  const activity = useApi<Activity>(`/leagues/${league.id}/transactions`, 30_000);
+  const [text, setText] = useState('');
+  const [picker, setPicker] = useState<number | null>(null);
+  const send = useAction();
+  const react = useAction();
+  const toast = useToast();
+  const bottom = useRef<HTMLDivElement>(null);
+  const lastCount = useRef(0);
+
+  const teamById = useMemo(() => new Map(league.teams.map((t) => [t.id, t])), [league.teams]);
+
+  const feed = useMemo<FeedItem[]>(() => {
+    const items: FeedItem[] = [
+      ...(chat.data?.messages ?? []).map((msg) => ({ kind: 'msg' as const, at: msg.createdAt, msg })),
+      ...(activity.data?.transactions ?? []).map((tx) => ({ kind: 'tx' as const, at: tx.createdAt, tx })),
+    ];
+    return items.sort((a, b) => a.at.localeCompare(b.at));
+  }, [chat.data, activity.data]);
+
+  const latestId = chat.data?.messages.at(-1)?.id ?? 0;
+  useEffect(() => {
+    if (latestId) markSeen(league.id, latestId);
+  }, [latestId, league.id]);
+
+  // Follow new messages to the bottom.
+  useEffect(() => {
+    if (feed.length !== lastCount.current) {
+      bottom.current?.scrollIntoView({ behavior: lastCount.current === 0 ? 'auto' : 'smooth', block: 'end' });
+      lastCount.current = feed.length;
+    }
+  }, [feed.length]);
+
+  const post = (body: string) =>
+    send.run(async () => {
+      const res = await api<ChatResponse>(`/leagues/${league.id}/chat`, { body: { body } });
+      chat.setData(res);
+      setText('');
+      buzz(15);
+    });
+
+  const toggle = (messageId: number, emoji: string) =>
+    react.run(async () => {
+      const res = await api<ChatResponse>(`/leagues/${league.id}/chat/${messageId}/reactions`, { body: { emoji } });
+      chat.setData(res);
+      setPicker(null);
+      buzz(10);
+    });
+
+  const remove = (messageId: number) =>
+    react.run(async () => {
+      if (!window.confirm('Delete this message?')) return;
+      const res = await api<ChatResponse>(`/leagues/${league.id}/chat/${messageId}`, { method: 'DELETE' });
+      chat.setData(res);
+      setPicker(null);
+      toast('Message deleted', '🗑️');
+    });
+
+  if (member && chat.error) return <ErrorNote error={chat.error} />;
+  if ((member && !chat.data) || !activity.data) return <Loading label="Opening the studio chat…" />;
+  const emojis = chat.data?.reactions ?? [];
+
+  let lastDay = '';
+  return (
+    <div className="chat">
+      {!member && <div className="callout small">Sign in to your team to read and send messages. League moves are shown below.</div>}
+      {feed.length === 0 && (
+        <Empty emoji="💬" title="It’s quiet in the gallery">
+          Start the trash talk. Your league is waiting.
+        </Empty>
+      )}
+      {feed.map((item, i) => {
+        const day = fmtDay(item.at);
+        const header = day !== lastDay ? <div className="chat-day">{day}</div> : null;
+        lastDay = day;
+        if (item.kind === 'tx') {
+          const team = teamById.get(item.tx.teamId);
+          const players = activity.data!.players;
+          return (
+            <Fragment key={`tx${item.tx.id}`}>
+              {header}
+              <div className="feed-event">
+                {team && <TeamAvatar team={team} size={30} />}
+                <div className="players">
+                  <span className="small">
+                    <strong>{team?.name ?? 'A team'}</strong> <span className="muted">· {fmtTime(item.tx.createdAt)}</span>
+                  </span>
+                  {item.tx.addPlayerId && (
+                    <span>
+                      <span className="tx tx-add">+ ADD</span> <PlayerLabel player={players[item.tx.addPlayerId]} fallbackId={item.tx.addPlayerId} />
+                    </span>
+                  )}
+                  {item.tx.dropPlayerId && (
+                    <span>
+                      <span className="tx tx-drop">− DROP</span> <PlayerLabel player={players[item.tx.dropPlayerId]} fallbackId={item.tx.dropPlayerId} />
+                    </span>
+                  )}
+                </div>
+              </div>
+            </Fragment>
+          );
+        }
+        const m = item.msg;
+        const mine = m.teamId === league.myTeamId;
+        const team = m.teamId != null ? teamById.get(m.teamId) : undefined;
+        const big = ONLY_EMOJI.test(m.body) && [...m.body.replace(/\s/g, '')].length <= 6;
+        const reactions = Object.entries(m.reactions);
+        const canDelete = mine || league.isCommissioner;
+        // Messages from one manager a few minutes apart read as one group:
+        // the name on the first, the avatar and time on the last.
+        const joinsPrev = !header && sameSender(feed[i - 1], m);
+        const joinsNext = sameSender(feed[i + 1], m) && fmtDay(feed[i + 1]!.at) === day;
+        return (
+          <Fragment key={m.id}>
+            {header}
+            <div className={`msg ${mine ? 'mine' : ''} ${big ? 'big' : ''} ${joinsPrev ? 'joined' : ''}`}>
+              {!mine && <span className="avatar-slot">{team && !joinsNext ? <TeamAvatar team={team} size={30} /> : null}</span>}
+              <div className="bubble-wrap">
+                {!mine && !joinsPrev && <span className="msg-author">{team?.name ?? 'Former manager'}</span>}
+                <div className="bubble" onClick={() => setPicker(picker === m.id ? null : m.id)} title="Tap to react">
+                  {m.body}
+                </div>
+                {picker === m.id && (
+                  <div className="react-picker" role="group" aria-label="React">
+                    {emojis.map((e) => (
+                      <button key={e} onClick={() => void toggle(m.id, e)} aria-label={`React ${e}`}>
+                        {e}
+                      </button>
+                    ))}
+                    {canDelete && (
+                      <button onClick={() => void remove(m.id)} aria-label="Delete message" style={{ fontSize: 16, color: 'var(--coral)' }}>
+                        <Trash2 size={18} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {reactions.length > 0 && (
+                  <div className="reactions">
+                    {reactions.map(([emoji, teams]) => (
+                      <button
+                        key={emoji}
+                        className={`reaction ${league.myTeamId != null && teams.includes(league.myTeamId) ? 'on' : ''}`}
+                        onClick={() => void toggle(m.id, emoji)}
+                        title={teams.map((id) => teamById.get(id)?.name ?? 'Someone').join(', ')}
+                      >
+                        {emoji} {teams.length}
+                      </button>
+                    ))}
+                    <button className="reaction" aria-label="Add reaction" onClick={() => setPicker(picker === m.id ? null : m.id)}>
+                      <SmilePlus size={14} />
+                    </button>
+                  </div>
+                )}
+                {!joinsNext && <span className="msg-time">{fmtTime(m.createdAt)}</span>}
+              </div>
+            </div>
+          </Fragment>
+        );
+      })}
+      <ErrorNote error={react.error} />
+      <div ref={bottom} />
+
+      {member && (
+        <div className="composer">
+          <div className="composer-inner">
+            {text.length === 0 && (
+              <div className="quick-row">
+                {QUICK_CHAT.map((q) => (
+                  <button key={q} className="chip" disabled={send.busy} onClick={() => void post(q)}>
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+            <ErrorNote error={send.error} />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (text.trim()) void post(text);
+              }}
+            >
+              <input
+                aria-label="Message"
+                placeholder="Talk your trash…"
+                value={text}
+                maxLength={CHAT_MAX_LENGTH}
+                onChange={(e) => setText(e.target.value)}
+                enterKeyHint="send"
+              />
+              <button className="send-btn" aria-label="Send" disabled={send.busy || !text.trim()}>
+                <SendHorizontal size={20} />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const GROUP_GAP_MS = 5 * 60_000;
+
+function sameSender(other: FeedItem | undefined, m: ChatMessage): boolean {
+  return (
+    other?.kind === 'msg' &&
+    other.msg.teamId === m.teamId &&
+    Math.abs(Date.parse(other.msg.createdAt) - Date.parse(m.createdAt)) < GROUP_GAP_MS
+  );
+}

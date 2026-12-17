@@ -1,10 +1,15 @@
-import { useState } from 'react';
-import { NavLink, Outlet, useOutletContext, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { BookOpen, Clock3, LogOut, MessageCircle, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
-import { ErrorNote, Loading } from '../components/ui';
+import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
+import { Sheet } from '../components/Sheet';
+import { useToast } from '../components/Toast';
 import type { LeagueDetail } from '../../shared/types';
-import { fmtDateTime } from '../format';
+import { fmtCountdown, fmtDateTime } from '../format';
+import { useUnreadChat } from '../chat-state';
 
 export interface LeagueContext {
   league: LeagueDetail;
@@ -18,125 +23,245 @@ export function useLeague(): LeagueContext {
 export function LeagueLayout() {
   const { leagueId } = useParams();
   const { data: league, error, reload } = useApi<LeagueDetail>(`/leagues/${leagueId}`, 60_000);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const location = useLocation();
+  const unread = useUnreadChat(leagueId!, league?.myTeamId ?? null);
+
+  useEffect(() => setMenuOpen(false), [location.pathname]);
 
   if (error) return <ErrorNote error={error} />;
   if (!league) return <Loading />;
 
-  const current = league.weeks.find((w) => w.week === league.currentWeek);
+  const me = league.teams.find((t) => t.id === league.myTeamId);
+  const slot = document.getElementById('topbar-slot');
 
   return (
     <div className="stack">
-      <div className="league-head">
-        <div>
-          <h1>{league.name}</h1>
-          <p className="muted">
-            {league.season} season · {league.teams.length}/{league.maxTeams} teams ·{' '}
-            {current ? (
-              <>
-                {current.label} lineups lock {fmtDateTime(current.lockAt)}
-              </>
-            ) : (
-              'Season complete'
-            )}
-          </p>
-        </div>
-        <SessionBox league={league} reload={reload} />
-      </div>
+      {slot &&
+        createPortal(
+          <button className="icon-btn" onClick={() => setMenuOpen(true)} aria-label={me ? `Account: ${me.name}` : 'League menu'}>
+            {me ? <TeamAvatar team={me} size={34} /> : <Menu size={18} />}
+          </button>,
+          slot,
+        )}
 
-      <nav className="tabs" aria-label="League">
-        <NavLink end to=".">
-          Standings
+      <LeagueHeader league={league} onSignIn={() => setMenuOpen(true)} />
+      <nav className="bottom-nav" aria-label="League">
+        <NavLink end to="." className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <Trophy size={22} />
+          <span>League</span>
         </NavLink>
-        {league.myTeamId != null && <NavLink to={`team/${league.myTeamId}`}>My team</NavLink>}
-        <NavLink to="draft">Draft</NavLink>
-        <NavLink to="players">Players</NavLink>
-        <NavLink to="activity">Activity</NavLink>
-        <NavLink to="rules">Rules</NavLink>
-        {league.isCommissioner && <NavLink to="settings">Settings</NavLink>}
+        {me && (
+          <NavLink to={`team/${me.id}`} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+            <Shirt size={22} />
+            <span>My team</span>
+          </NavLink>
+        )}
+        <NavLink to="draft" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <ListOrdered size={22} />
+          <span>Draft</span>
+          {league.draftStatus === 'drafting' && (
+            <>
+              <span className="nav-badge" aria-hidden="true">
+                !
+              </span>
+              <span className="sr-only"> (live)</span>
+            </>
+          )}
+        </NavLink>
+        <NavLink to="players" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <UserSearch size={22} />
+          <span>Players</span>
+        </NavLink>
+        <NavLink to="chat" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <MessageCircle size={22} />
+          <span>Chat</span>
+          {unread > 0 && (
+            <>
+              <span className="nav-badge" aria-hidden="true">
+                {unread > 9 ? '9+' : unread}
+              </span>
+              <span className="sr-only"> ({unread} new)</span>
+            </>
+          )}
+        </NavLink>
       </nav>
-
       <Outlet context={{ league, reload } satisfies LeagueContext} />
+
+
+      <LeagueMenu league={league} reload={reload} open={menuOpen} onClose={() => setMenuOpen(false)} />
     </div>
   );
 }
 
-function SessionBox({ league, reload }: LeagueContext) {
-  const [open, setOpen] = useState(false);
-  const [teamId, setTeamId] = useState<number | ''>('');
-  const [pin, setPin] = useState('');
-  const [copied, setCopied] = useState(false);
-  const action = useAction();
-  const me = league.teams.find((t) => t.id === league.myTeamId);
+function LeagueHeader({ league, onSignIn }: { league: LeagueDetail; onSignIn: () => void }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => tick((n) => n + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const current = league.weeks.find((w) => w.week === league.currentWeek);
+  const lastLocked = [...league.weeks].reverse().find((w) => w.locked);
+  // A week stays live (stats still moving) for a week after it locks.
+  const live = lastLocked?.lockAt && Date.now() < Date.parse(lastLocked.lockAt) + 7 * 86_400_000 ? lastLocked : null;
+  const countdown = fmtCountdown(current?.lockAt ?? null);
 
-  if (me) {
-    const link = league.inviteCode ? `${window.location.origin}/join/${league.inviteCode}` : null;
-    return (
-      <div className="session">
-        <span className="muted small">
-          Signed in as <strong>{me.name}</strong>
-        </span>
-        {link && (
-          <button
-            className="btn btn-small btn-ghost"
-            onClick={() => {
-              void navigator.clipboard?.writeText(link).then(() => {
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 2000);
-              });
-            }}
-            title={link}
-          >
-            {copied ? 'Link copied' : `Invite: ${league.inviteCode}`}
-          </button>
-        )}
-        <button
-          className="btn btn-small btn-link"
-          onClick={() => void action.run(async () => {
-            await api(`/leagues/${league.id}/logout`, { body: {} });
-            await reload();
-          })}
-        >
-          Sign out
-        </button>
-      </div>
-    );
-  }
-
-  const claimed = league.teams.filter((t) => t.claimed);
   return (
-    <div className="session">
-      {!open ? (
-        <button className="btn btn-small" onClick={() => setOpen(true)}>
-          Sign in to your team
-        </button>
-      ) : (
-        <form
-          className="row wrap"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (teamId === '') return;
-            void action.run(async () => {
-              await api(`/leagues/${league.id}/login`, { body: { teamId, pin } });
-              setPin('');
-              await reload();
-            });
-          }}
-        >
-          <select aria-label="Team" value={teamId} onChange={(e) => setTeamId(e.target.value ? Number(e.target.value) : '')}>
-            <option value="">Your team…</option>
-            {claimed.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-          <input aria-label="PIN" type="password" placeholder="PIN" className="w-sm" value={pin} onChange={(e) => setPin(e.target.value)} />
-          <button className="btn btn-small" disabled={action.busy || teamId === '' || pin.length < 4}>
+    <div className="league-head">
+      <div className="league-title">
+        <div className="grow">
+          <h1 className="ellipsis">{league.name}</h1>
+          <p className="muted small">
+            {league.season} season · {league.teams.length}/{league.maxTeams} managers · {league.rosterSize}-player rosters
+          </p>
+        </div>
+      </div>
+      <div className="week-banner">
+        <span className="icon">
+          <Clock3 size={20} />
+        </span>
+        <div className="grow">
+          {current ? (
+            <>
+              <div className="small muted">{current.label} lineups lock</div>
+              <div className="countdown">
+                {countdown === 'now' ? 'Any minute' : countdown ? `in ${countdown}` : 'Not scheduled'}
+                <span className="muted small" style={{ fontWeight: 500, marginLeft: 8 }}>
+                  {current.lockAt ? fmtDateTime(current.lockAt) : ''}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="small muted">Season complete</div>
+              <div className="countdown">The gallery is closed 🏆</div>
+            </>
+          )}
+        </div>
+        {live ? <span className="pill-live">{live.short}</span> : null}
+        {league.myTeamId == null && (
+          <button className="btn btn-small btn-gold" onClick={onSignIn}>
             Sign in
           </button>
-        </form>
-      )}
-      <ErrorNote error={action.error} />
+        )}
+      </div>
     </div>
+  );
+}
+
+function LeagueMenu({ league, reload, open, onClose }: LeagueContext & { open: boolean; onClose: () => void }) {
+  const [teamId, setTeamId] = useState<number | ''>('');
+  const [pin, setPin] = useState('');
+  const action = useAction();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const me = league.teams.find((t) => t.id === league.myTeamId);
+  const link = league.inviteCode ? `${window.location.origin}/join/${league.inviteCode}` : null;
+
+  const share = async () => {
+    if (!link) return;
+    const text = `Join ${league.name} on Mona Lisa — invite code ${league.inviteCode}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: league.name, text, url: link });
+        return;
+      } catch {
+        // Cancelled or unsupported: fall through to copying.
+      }
+    }
+    await navigator.clipboard?.writeText(link);
+    toast('Invite link copied', '📋');
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} title={me ? 'Your account' : 'Sign in'}>
+      <div className="stack">
+        {me ? (
+          <>
+            <div className="row">
+              <TeamAvatar team={me} size={52} ring />
+              <div className="grow">
+                <div className="small muted">Signed in as</div>
+                <strong style={{ fontSize: 18 }}>{me.name}</strong>
+                <div className="small muted">
+                  {me.managerName}
+                  {me.isCommissioner ? ' · commissioner 🎩' : ''}
+                </div>
+              </div>
+            </div>
+            {link && (
+              <button className="btn btn-gold btn-block" onClick={() => void share()}>
+                <Share2 size={18} /> Invite managers · {league.inviteCode}
+              </button>
+            )}
+          </>
+        ) : (
+          <form
+            className="stack-sm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (teamId === '') return;
+              void action.run(async () => {
+                await api(`/leagues/${league.id}/login`, { body: { teamId, pin } });
+                setPin('');
+                await reload();
+                onClose();
+                toast('Welcome back', '👋');
+              });
+            }}
+          >
+            <Field label="Your team">
+              <select value={teamId} onChange={(e) => setTeamId(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">Choose…</option>
+                {league.teams
+                  .filter((t) => t.claimed)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            <Field label="PIN">
+              <input type="password" inputMode="numeric" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} />
+            </Field>
+            <ErrorNote error={action.error} />
+            <button className="btn btn-gold btn-block" disabled={action.busy || teamId === '' || pin.length < 4}>
+              Sign in
+            </button>
+            <p className="small muted">
+              New here? Ask your commissioner for the invite link, or <Link to="/join">enter an invite code</Link>.
+            </p>
+          </form>
+        )}
+
+        <div className="list">
+          <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
+            <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
+          </Link>
+          {league.isCommissioner && (
+            <Link className="list-row" to={`/l/${league.id}/settings`} style={{ color: 'var(--text)' }}>
+              <Settings size={18} /> <span className="grow">Commissioner settings</span>
+            </Link>
+          )}
+          {me && (
+            <button
+              className="list-row btn-link danger"
+              style={{ background: 'none', border: 0, borderTop: '1px solid var(--line)', font: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+              onClick={() =>
+                void action.run(async () => {
+                  await api(`/leagues/${league.id}/logout`, { body: {} });
+                  await reload();
+                  onClose();
+                  navigate(`/l/${league.id}`);
+                })
+              }
+            >
+              <LogOut size={18} /> <span className="grow">Sign out</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </Sheet>
   );
 }

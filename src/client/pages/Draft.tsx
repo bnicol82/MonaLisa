@@ -1,27 +1,51 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Dices, Play, Share2, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, ErrorNote, Loading, PlayerLabel, TeamAvatar } from '../components/ui';
-import { PlayerSearch } from '../components/PlayerSearch';
-import type { DraftState } from '../../shared/types';
+import { Card, Empty, ErrorNote, Loading, Segmented, TeamAvatar } from '../components/ui';
+import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
+import { PlayerSheet } from '../components/PlayerSheet';
+import { Headshot, PlayerRow } from '../components/PlayerRow';
+import { useToast } from '../components/Toast';
+import type { DraftState, PlayerInfo } from '../../shared/types';
 import { snakeOrder } from '../../shared/draft';
+import { buzz, celebrate } from '../fun';
+
+type View = 'players' | 'board' | 'rosters';
 
 export function DraftPage() {
   const { league, reload: reloadLeague } = useLeague();
-  const draft = useApi<DraftState>(`/leagues/${league.id}/draft`, league.draftStatus === 'complete' ? undefined : 4000);
+  const draft = useApi<DraftState>(`/leagues/${league.id}/draft`, league.draftStatus === 'complete' ? undefined : 3000);
   const action = useAction();
+  const toast = useToast();
   const [order, setOrder] = useState<number[] | null>(null);
-  const draftStatus = draft.data?.status;
+  const [view, setView] = useState<View>('players');
+  const [rosterTeam, setRosterTeam] = useState<number | null>(league.myTeamId);
+  const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const d = draft.data;
+  const prev = useRef<{ status?: string; onClockTeam?: number | null }>({});
 
-  // Keep the league header and tabs in step when the draft starts or finishes.
+  // Keep the league header in step, and celebrate the big moments.
   useEffect(() => {
-    if (draftStatus && draftStatus !== league.draftStatus) void reloadLeague();
-  }, [draftStatus, league.draftStatus, reloadLeague]);
+    if (!d) return;
+    if (d.status !== league.draftStatus) void reloadLeague();
+    const was = prev.current;
+    const onClockTeam = d.onClock?.teamId ?? null;
+    if (was.status !== undefined) {
+      if (was.status !== 'complete' && d.status === 'complete') {
+        celebrate('big');
+        toast('The draft is complete! Set your lineup.', '🏁');
+      } else if (onClockTeam != null && onClockTeam === league.myTeamId && was.onClockTeam !== onClockTeam) {
+        buzz([60, 40, 60]);
+        toast('You’re on the clock!', '⏱️');
+      }
+    }
+    prev.current = { status: d.status, onClockTeam };
+  }, [d, league.draftStatus, league.myTeamId, reloadLeague, toast]);
 
   if (draft.error) return <ErrorNote error={draft.error} />;
-  if (!draft.data) return <Loading />;
-  const d = draft.data;
+  if (!d) return <Loading />;
   const teamById = new Map(league.teams.map((t) => [t.id, t]));
   const teamName = (id: number) => teamById.get(id)?.name ?? `Team ${id}`;
   const myTurn = d.onClock != null && (d.onClock.teamId === league.myTeamId || league.isCommissioner);
@@ -35,6 +59,7 @@ export function DraftPage() {
   // ------------------------------------------------------------ pre-draft
   if (d.status === 'pre') {
     const current = order ?? d.order;
+    const open = league.maxTeams - league.teams.length;
     const move = (i: number, delta: number) => {
       const next = [...current];
       const j = i + delta;
@@ -44,27 +69,51 @@ export function DraftPage() {
     };
     return (
       <div className="stack">
-        <Card title="Draft order" actions={<span className="muted small">Snake · {d.rounds} rounds</span>}>
-          <ol className="order-list">
+        <Card className="glow">
+          <div className="row">
+            <span style={{ fontSize: 40 }} aria-hidden="true">
+              🎨
+            </span>
+            <div className="grow">
+              <h2>Draft day</h2>
+              <p className="small muted">
+                Snake draft · {d.rounds} rounds · {league.teams.length} of {league.maxTeams} managers
+              </p>
+            </div>
+          </div>
+          {open > 0 && league.inviteCode && (
+            <button
+              className="btn btn-block"
+              onClick={() => {
+                const url = `${window.location.origin}/join/${league.inviteCode}`;
+                if (navigator.share) void navigator.share({ title: league.name, url }).catch(() => {});
+                else void navigator.clipboard?.writeText(url).then(() => toast('Invite link copied', '📋'));
+              }}
+            >
+              <Share2 size={16} /> Invite {open} more · {league.inviteCode}
+            </button>
+          )}
+        </Card>
+
+        <Card className="flush" title="Draft order">
+          <ol className="order-list" style={{ padding: '0 16px' }}>
             {current.map((id, i) => {
               const team = teamById.get(id);
               return (
                 <li key={id} className="list-row">
                   <span className="rank">{i + 1}</span>
-                  {team && <TeamAvatar team={team} size={28} />}
-                  <span className="grow">{teamName(id)}</span>
+                  {team && <TeamAvatar team={team} size={36} />}
+                  <span className="grow">
+                    <strong className="block ellipsis">{teamName(id)}</strong>
+                    <span className="small muted">{team?.managerName}</span>
+                  </span>
                   {league.isCommissioner && (
                     <span className="row">
-                      <button className="btn btn-small btn-ghost" aria-label="Move up" onClick={() => move(i, -1)} disabled={i === 0}>
-                        ↑
+                      <button className="icon-btn sm" aria-label="Move up" onClick={() => move(i, -1)} disabled={i === 0}>
+                        <ArrowUp size={16} />
                       </button>
-                      <button
-                        className="btn btn-small btn-ghost"
-                        aria-label="Move down"
-                        onClick={() => move(i, 1)}
-                        disabled={i === current.length - 1}
-                      >
-                        ↓
+                      <button className="icon-btn sm" aria-label="Move down" onClick={() => move(i, 1)} disabled={i === current.length - 1}>
+                        <ArrowDown size={16} />
                       </button>
                     </span>
                   )}
@@ -72,46 +121,63 @@ export function DraftPage() {
               );
             })}
           </ol>
-          {league.isCommissioner ? (
-            <div className="row wrap end">
-              <button className="btn btn-ghost" disabled={action.busy} onClick={() => void run(async () => {
-                await api(`/leagues/${league.id}/draft/order`, { body: { randomize: true } });
-                setOrder(null);
-              })}>
-                Randomize
-              </button>
-              {order && (
-                <button className="btn btn-ghost" disabled={action.busy} onClick={() => void run(async () => {
-                  await api(`/leagues/${league.id}/draft/order`, { body: { order } });
-                  setOrder(null);
-                })}>
-                  Save order
+          <div className="stack-sm" style={{ padding: 16 }}>
+            {league.isCommissioner ? (
+              <>
+                <div className="row wrap">
+                  <button
+                    className="btn btn-ghost"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await api(`/leagues/${league.id}/draft/order`, { body: { randomize: true } });
+                        setOrder(null);
+                        toast('Order shuffled', '🎲');
+                      })
+                    }
+                  >
+                    <Dices size={16} /> Randomize
+                  </button>
+                  {order && (
+                    <button
+                      className="btn btn-ghost"
+                      disabled={action.busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await api(`/leagues/${league.id}/draft/order`, { body: { order } });
+                          setOrder(null);
+                          toast('Draft order saved', '✅');
+                        })
+                      }
+                    >
+                      Save order
+                    </button>
+                  )}
+                </div>
+                <button
+                  className="btn btn-gold btn-lg btn-block"
+                  disabled={action.busy || league.teams.length < 2}
+                  onClick={() => {
+                    if (!window.confirm(`Start the draft with ${league.teams.length} teams? Teams can’t be added afterwards.`)) return;
+                    void run(async () => {
+                      if (order) await api(`/leagues/${league.id}/draft/order`, { body: { order } });
+                      setOrder(null);
+                      await api(`/leagues/${league.id}/draft/start`, { body: {} });
+                      celebrate('small');
+                    });
+                  }}
+                >
+                  <Play size={18} /> Start draft
                 </button>
-              )}
-              <button
-                className="btn btn-gold"
-                disabled={action.busy || league.teams.length < 2}
-                onClick={() => {
-                  if (!window.confirm(`Start the draft with ${league.teams.length} teams? Teams can’t be added afterwards.`)) return;
-                  void run(async () => {
-                    if (order) await api(`/leagues/${league.id}/draft/order`, { body: { order } });
-                    setOrder(null);
-                    await api(`/leagues/${league.id}/draft/start`, { body: {} });
-                  });
-                }}
-              >
-                Start draft
-              </button>
-            </div>
-          ) : (
-            <p className="muted">The commissioner will start the draft once everyone has joined.</p>
-          )}
-          <ErrorNote error={action.error} />
-          {league.benchAuto && league.teams.length !== league.maxTeams && (
-            <p className="muted small">
-              Bench size follows the number of teams when the draft starts ({league.teams.length} teams right now).
-            </p>
-          )}
+              </>
+            ) : (
+              <p className="muted small">The commissioner starts the draft once everyone has joined. This page updates by itself.</p>
+            )}
+            <ErrorNote error={action.error} />
+            {league.benchAuto && league.teams.length !== league.maxTeams && (
+              <p className="muted small">Bench size follows the number of teams when the draft starts ({league.teams.length} teams right now).</p>
+            )}
+          </div>
         </Card>
       </div>
     );
@@ -120,71 +186,119 @@ export function DraftPage() {
   // ------------------------------------------------------ live / complete
   const slots = snakeOrder(d.order, d.rounds);
   const pickByNo = new Map(d.picks.map((p) => [p.pickNo, p]));
+  const teams = d.order.length;
+  const pickLabel = (pickNo: number) => {
+    const round = Math.ceil(pickNo / teams);
+    const inRound = pickNo - (round - 1) * teams;
+    return `${round}.${String(inRound).padStart(2, '0')}`;
+  };
+  const upNext = d.onClock ? slots.filter((s) => s.pickNo > d.onClock!.pickNo).slice(0, 4) : [];
+  const recent = [...d.picks].sort((a, b) => b.pickNo - a.pickNo).slice(0, 8);
+  const mine = d.onClock?.teamId === league.myTeamId;
+  const rosterOf = (teamId: number) => d.picks.filter((p) => p.teamId === teamId);
+  const shownTeam = rosterTeam ?? d.order[0];
 
   return (
     <div className="stack">
       {d.status === 'drafting' && d.onClock && (
-        <div className={`callout ${d.onClock.teamId === league.myTeamId ? 'callout-gold' : ''}`}>
-          Round {d.onClock.round}, pick {d.onClock.pickNo}: <strong>{teamName(d.onClock.teamId)}</strong> is on the clock
-          {d.onClock.teamId === league.myTeamId ? ' — that’s you!' : '.'}
+        <section className={`clock ${mine ? 'mine' : ''}`}>
+          <span className="clock-avatar">
+            {teamById.get(d.onClock.teamId) && <TeamAvatar team={teamById.get(d.onClock.teamId)!} size={62} />}
+          </span>
+          <div className="grow stack-sm" style={{ gap: 4 }}>
+            <span className="clock-label">{mine ? 'You’re on the clock 🎯' : 'On the clock'}</span>
+            <span className="clock-team ellipsis">{teamName(d.onClock.teamId)}</span>
+            <span className="small muted">
+              Round {d.onClock.round} · pick {pickLabel(d.onClock.pickNo)} · {d.picks.length}/{slots.length} made
+            </span>
+            {upNext.length > 0 && (
+              <div className="up-next">
+                <span className="tiny faint">NEXT</span>
+                {upNext.map((s) => (
+                  <span key={s.pickNo} className="pill">
+                    {teamName(s.teamId)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
           {league.isCommissioner && (
-            <button className="btn btn-small btn-link" disabled={action.busy || d.picks.length === 0} onClick={() => void run(() => api(`/leagues/${league.id}/draft/undo`, { body: {} }))}>
-              Undo last pick
+            <button
+              className="icon-btn"
+              aria-label="Undo last pick"
+              title="Undo last pick"
+              disabled={action.busy || d.picks.length === 0}
+              onClick={() => {
+                if (window.confirm('Undo the last pick?')) void run(() => api(`/leagues/${league.id}/draft/undo`, { body: {} }));
+              }}
+            >
+              <Undo2 size={18} />
             </button>
           )}
-        </div>
+        </section>
       )}
-      {d.status === 'complete' && <div className="callout">The draft is complete. Set your lineup on the My team tab.</div>}
+      {d.status === 'complete' && (
+        <Card className="glow">
+          <div className="row">
+            <span style={{ fontSize: 36 }} aria-hidden="true">
+              🏁
+            </span>
+            <div>
+              <h2>Draft complete</h2>
+              <p className="small muted">Rosters are set. Head to My team to set your lineup.</p>
+            </div>
+          </div>
+        </Card>
+      )}
       <ErrorNote error={action.error} />
 
-      <Card title="Draft board">
-        <div className="table-scroll">
-          <table className="table board">
-            <thead>
-              <tr>
-                <th>Rd</th>
-                {d.order.map((id) => (
-                  <th key={id}>{teamName(id)}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {Array.from({ length: d.rounds }, (_, r) => (
-                <tr key={r}>
-                  <td className="muted">{r + 1}</td>
-                  {d.order.map((teamId) => {
-                    const slot = slots.find((s) => s.round === r + 1 && s.teamId === teamId)!;
-                    const pick = pickByNo.get(slot.pickNo);
-                    const onClock = d.onClock?.pickNo === slot.pickNo;
-                    return (
-                      <td key={teamId} className={`board-cell ${onClock ? 'on-clock' : ''} ${pick ? `pos-bg-${d.players[pick.playerId]?.position ?? ''}` : ''}`}>
-                        {pick ? (
-                          <PlayerLabel player={d.players[pick.playerId]} fallbackId={pick.playerId} />
-                        ) : (
-                          <span className="muted small">{onClock ? 'On the clock' : `#${slot.pickNo}`}</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {recent.length > 0 && (
+        <div className="ticker" aria-label="Recent picks">
+          {recent.map((p) => {
+            const player = d.players[p.playerId];
+            return (
+              <span key={p.pickNo} className="ticker-pick">
+                {player && <Headshot player={player} size={28} />}
+                <span className="no">{pickLabel(p.pickNo)}</span>
+                <strong>{player?.name ?? p.playerId}</strong>
+                <span className="muted small">{teamName(p.teamId)}</span>
+              </span>
+            );
+          })}
         </div>
-      </Card>
+      )}
 
-      {d.status === 'drafting' && (
-        <Card title="Available players">
+      <Segmented<View>
+        label="Draft view"
+        value={d.status === 'complete' && view === 'players' ? 'board' : view}
+        onChange={setView}
+        options={[
+          ...(d.status === 'drafting' ? [{ value: 'players' as View, label: 'Players' }] : []),
+          { value: 'board', label: 'Board' },
+          { value: 'rosters', label: 'Rosters' },
+        ]}
+      />
+
+      {d.status === 'drafting' && view === 'players' && (
+        <Card>
           <PlayerSearch
             leagueId={league.id}
             availableOnly
             refreshKey={d.picks.length}
-            action={(p) =>
+            onPlayer={(p) => setSheetPlayer(p)}
+            action={(p: SearchPlayer) =>
               myTurn ? (
                 <button
                   className="btn btn-small btn-gold"
                   disabled={action.busy}
-                  onClick={() => void run(() => api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id } }))}
+                  onClick={() =>
+                    void run(async () => {
+                      await api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id } });
+                      celebrate('small');
+                      buzz(30);
+                      toast(`${p.name} is yours`, '🖌️');
+                    })
+                  }
                 >
                   Draft
                 </button>
@@ -193,6 +307,117 @@ export function DraftPage() {
           />
         </Card>
       )}
+
+      {(view === 'board' || (d.status === 'complete' && view === 'players')) && (
+        <Card>
+          <div className="board-wrap">
+            <div className="board" style={{ gridTemplateColumns: `28px repeat(${teams}, 104px)` }}>
+              <span />
+              {d.order.map((id) => (
+                <span key={id} className="board-head" title={teamName(id)}>
+                  {teamName(id)}
+                </span>
+              ))}
+              {Array.from({ length: d.rounds }, (_, r) => (
+                <BoardRow key={r} round={r + 1} order={d.order} slots={slots} pickByNo={pickByNo} d={d} pickLabel={pickLabel} onPlayer={setSheetPlayer} />
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {view === 'rosters' && (
+        <Card
+          className="flush"
+          title="Rosters"
+          actions={
+            <select aria-label="Team" value={shownTeam} onChange={(e) => setRosterTeam(Number(e.target.value))} style={{ width: 'auto' }}>
+              {d.order.map((id) => (
+                <option key={id} value={id}>
+                  {teamName(id)}
+                </option>
+              ))}
+            </select>
+          }
+        >
+          {rosterOf(shownTeam).length === 0 ? (
+            <Empty emoji="🫥" title="No picks yet" />
+          ) : (
+            <div style={{ padding: '0 4px 6px' }}>
+              {rosterOf(shownTeam).map((p) => {
+                const player = d.players[p.playerId];
+                return player ? (
+                  <PlayerRow
+                    key={p.pickNo}
+                    player={player}
+                    onClick={() => setSheetPlayer(player)}
+                    leading={<span className="slot-tag">{pickLabel(p.pickNo)}</span>}
+                  />
+                ) : null;
+              })}
+            </div>
+          )}
+        </Card>
+      )}
+
+      <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />
     </div>
+  );
+}
+
+function BoardRow({
+  round,
+  order,
+  slots,
+  pickByNo,
+  d,
+  pickLabel,
+  onPlayer,
+}: {
+  round: number;
+  order: number[];
+  slots: ReturnType<typeof snakeOrder>;
+  pickByNo: Map<number, DraftState['picks'][number]>;
+  d: DraftState;
+  pickLabel: (n: number) => string;
+  onPlayer: (p: PlayerInfo) => void;
+}) {
+  return (
+    <>
+      <span className="board-round">{round}</span>
+      {order.map((teamId) => {
+        const slot = slots.find((s) => s.round === round && s.teamId === teamId)!;
+        const pick = pickByNo.get(slot.pickNo);
+        const player = pick ? d.players[pick.playerId] : null;
+        const onClock = d.onClock?.pickNo === slot.pickNo;
+        if (pick && player) {
+          const [first, ...rest] = player.name.split(' ');
+          return (
+            <button
+              key={teamId}
+              type="button"
+              className={`board-cell picked pos-bg-${player.position}`}
+              onClick={() => onPlayer(player)}
+              style={{ cursor: 'pointer', textAlign: 'left', font: 'inherit' }}
+            >
+              <span className="first">{player.position === 'DEF' ? player.id : first}</span>
+              <span className="last">{player.position === 'DEF' ? 'Defense' : rest.join(' ') || first}</span>
+              <span className="meta">
+                <span>
+                  {player.position}
+                  {player.team && player.position !== 'DEF' ? ` · ${player.team}` : ''}
+                </span>
+                <span>{pickLabel(slot.pickNo)}</span>
+              </span>
+            </button>
+          );
+        }
+        return (
+          <span key={teamId} className={`board-cell ${onClock ? 'on-clock' : ''}`}>
+            {onClock ? 'On the clock' : <span className="faint tiny">{pickLabel(slot.pickNo)}</span>}
+          </span>
+        );
+      })}
+    </>
   );
 }

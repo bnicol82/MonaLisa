@@ -68,3 +68,7 @@ export function isEligibleForSlot(slotIndex: number, positions: readonly string[
   if (!slot) return false;
   return positions.some((p) => (slot.eligible as readonly string[]).includes(p));
 }
+
+/** Emoji reactions allowed in league chat. */
+export const CHAT_REACTIONS = ['🔥', '😂', '💀', '👑', '🎨', '😭'] as const;
+export const CHAT_MAX_LENGTH = 500;

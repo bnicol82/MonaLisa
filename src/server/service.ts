@@ -6,7 +6,7 @@ import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js
 import { SleeperClient } from './sleeper.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
-import { POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
+import { CHAT_MAX_LENGTH, CHAT_REACTIONS, POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
 import {
   computePoints,
   roundPoints,
@@ -14,16 +14,20 @@ import {
   SCORING_PRESETS,
   type ScoringPreset,
   type ScoringSettings,
+  type StatLine,
 } from '../shared/scoring.js';
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { shuffle, snakeOrder } from '../shared/draft.js';
 import type {
+  ChatResponse,
   DraftState,
   DraftStatus,
   LeagueDetail,
+  PlayerDetail,
   PlayerInfo,
   RosterPlayer,
+  SearchPlayer,
   ScoresResponse,
   TeamDetail,
   TeamSummary,
@@ -882,19 +886,27 @@ export class LeagueService {
     };
   }
 
-  async searchPlayers(leagueId: string, opts: { q?: string; position?: string; available?: boolean; limit?: number }) {
-    await this.league(leagueId);
-    const [players, ownerRows] = await Promise.all([
+  async searchPlayers(
+    leagueId: string,
+    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' },
+  ): Promise<SearchPlayer[]> {
+    const league = await this.league(leagueId);
+    const [players, ownerRows, weeks] = await Promise.all([
       this.players(),
       this.db.query<{ player_id: string; team_id: number }>('SELECT player_id, team_id FROM roster_players WHERE league_id = $1', [
         leagueId,
       ]),
+      this.weeks(league),
     ]);
+    const proj = await this.projectedPoints(league, nextWeek(weeks), players);
     const owners = new Map(ownerRows.map((r) => [r.player_id, r.team_id]));
     const q = opts.q?.trim().toLowerCase();
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-    const out: (PlayerInfo & { teamId: number | null })[] = [];
-    const sorted = [...players.values()].sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name));
+    const out: SearchPlayer[] = [];
+    const byRank = (a: PlayerInfo, b: PlayerInfo) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name);
+    const sorted = [...players.values()].sort(
+      opts.sort === 'proj' && proj.size ? (a, b) => (proj.get(b.id) ?? 0) - (proj.get(a.id) ?? 0) || byRank(a, b) : byRank,
+    );
     for (const p of sorted) {
       if (opts.position && !p.positions.includes(opts.position)) continue;
       if (q && !p.name.toLowerCase().includes(q) && p.team?.toLowerCase() !== q) continue;
@@ -902,10 +914,144 @@ export class LeagueService {
       if (opts.available && teamId != null) continue;
       // Without a search, hide players who aren't on an NFL team.
       if (!q && !p.team) continue;
-      out.push({ ...p, teamId });
+      out.push({ ...p, teamId, proj: proj.size ? (proj.get(p.id) ?? 0) : null });
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  /** One player's points in each league week so far, and their projection for the next week. */
+  async playerDetail(leagueId: string, playerId: string): Promise<PlayerDetail> {
+    const league = await this.league(leagueId);
+    const player = (await this.players()).get(playerId);
+    if (!player) throw notFound('Player not found.');
+    const weeks = await this.weeks(league);
+    const next = nextWeek(weeks);
+    const [{ stats }, proj, owner] = await Promise.all([
+      this.lockedWeekStats(league, weeks),
+      this.projectedPoints(league, next, new Map([[playerId, player]])),
+      one<{ team_id: number }>(this.db, 'SELECT team_id FROM roster_players WHERE league_id = $1 AND player_id = $2', [
+        leagueId,
+        playerId,
+      ]),
+    ]);
+    const scoring = this.scoring(league);
+    return {
+      player,
+      teamId: owner?.team_id ?? null,
+      weeks: weeks.map((w) => ({
+        week: w.week,
+        label: w.label,
+        locked: w.locked,
+        points: w.locked ? computePoints(stats.get(w.week)?.[playerId], scoring, player.positions) : null,
+        projected: w.week === next ? (proj.get(playerId) ?? null) : null,
+      })),
+    };
+  }
+
+  // ------------------------------------------------------------ projections
+
+  /**
+   * Projected points in league scoring for everyone in `players` that Sleeper projects
+   * for `week`. Empty when the week is null or Sleeper has no projections for it.
+   */
+  private async projectedPoints(league: LeagueRow, week: number | null, players: Map<string, PlayerInfo>): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (week == null || players.size === 0) return out;
+    let lines: Record<string, StatLine>;
+    try {
+      lines = await this.sleeper.getWeekProjections(league.season, week);
+    } catch {
+      return out; // projections are a nice-to-have
+    }
+    const scoring = this.scoring(league);
+    for (const [id, line] of Object.entries(lines)) {
+      const p = players.get(id);
+      if (!p) continue;
+      const points = computePoints(line, scoring, p.positions);
+      if (points !== 0) out.set(id, points);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- chat
+
+  async chat(leagueId: string, limit = 150): Promise<ChatResponse> {
+    await this.league(leagueId);
+    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string }>(
+      'SELECT id, team_id, body, created_at FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+      [leagueId, Math.min(Math.max(limit, 1), 300)],
+    );
+    rows.reverse();
+    const reactions = rows.length
+      ? await this.db.query<{ message_id: number; team_id: number; emoji: string }>(
+          `SELECT r.message_id, r.team_id, r.emoji FROM chat_reactions r
+             JOIN chat_messages m ON m.id = r.message_id
+            WHERE m.league_id = $1 AND m.id >= $2
+            ORDER BY r.team_id`,
+          [leagueId, rows[0].id],
+        )
+      : [];
+    const byMessage = new Map<number, Record<string, number[]>>();
+    for (const r of reactions) {
+      const entry = byMessage.get(r.message_id) ?? {};
+      (entry[r.emoji] ??= []).push(r.team_id);
+      byMessage.set(r.message_id, entry);
+    }
+    return {
+      messages: rows.map((r) => ({
+        id: r.id,
+        teamId: r.team_id,
+        body: r.body,
+        createdAt: r.created_at,
+        reactions: byMessage.get(r.id) ?? {},
+      })),
+      reactions: CHAT_REACTIONS,
+    };
+  }
+
+  async postChat(leagueId: string, actor: Actor, body: string): Promise<void> {
+    if (actor.teamId == null) throw forbidden('Sign in to your team to chat.');
+    const text = body.trim();
+    if (!text) throw badRequest('Write something first.');
+    if (text.length > CHAT_MAX_LENGTH) throw badRequest(`Keep messages under ${CHAT_MAX_LENGTH} characters.`);
+    await this.league(leagueId);
+    await this.db.query('INSERT INTO chat_messages (league_id, team_id, body, created_at) VALUES ($1, $2, $3, $4)', [
+      leagueId,
+      actor.teamId,
+      text,
+      this.now().toISOString(),
+    ]);
+  }
+
+  /** Add a reaction, or take it back if this team already left that emoji. */
+  async reactToChat(leagueId: string, actor: Actor, messageId: number, emoji: string): Promise<void> {
+    if (actor.teamId == null) throw forbidden('Sign in to your team to react.');
+    if (!(CHAT_REACTIONS as readonly string[]).includes(emoji)) throw badRequest('Pick one of the reaction emoji.');
+    const message = await one(this.db, 'SELECT id FROM chat_messages WHERE id = $1 AND league_id = $2', [messageId, leagueId]);
+    if (!message) throw notFound('Message not found.');
+    const removed = await this.db.query(
+      'DELETE FROM chat_reactions WHERE message_id = $1 AND team_id = $2 AND emoji = $3 RETURNING message_id',
+      [messageId, actor.teamId, emoji],
+    );
+    if (removed.length === 0) {
+      await this.db.query('INSERT INTO chat_reactions (message_id, team_id, emoji) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [
+        messageId,
+        actor.teamId,
+        emoji,
+      ]);
+    }
+  }
+
+  async deleteChat(leagueId: string, actor: Actor, messageId: number): Promise<void> {
+    const message = await one<{ team_id: number | null }>(
+      this.db,
+      'SELECT team_id FROM chat_messages WHERE id = $1 AND league_id = $2',
+      [messageId, leagueId],
+    );
+    if (!message) throw notFound('Message not found.');
+    if (message.team_id !== actor.teamId && !actor.isCommissioner) throw forbidden('You can only delete your own messages.');
+    await this.db.query('DELETE FROM chat_messages WHERE id = $1', [messageId]);
   }
 
   // ---------------------------------------------------------------- scoring
@@ -946,7 +1092,11 @@ export class LeagueService {
       warnings.push(`Player data unavailable: ${(err as Error).message}`);
     }
     const { lineups, rosters, teams, weeks } = await this.snapshotLockedWeeks(league, players);
-    const { stats, warnings: statWarnings } = await this.lockedWeekStats(league, weeks);
+    const next = nextWeek(weeks);
+    const [{ stats, warnings: statWarnings }, proj] = await Promise.all([
+      this.lockedWeekStats(league, weeks),
+      this.projectedPoints(league, next, players),
+    ]);
     warnings.push(...statWarnings);
 
     const teamWeeks: TeamWeekScore[] = [];
@@ -987,9 +1137,20 @@ export class LeagueService {
       row.rank = i > 0 && standings[i - 1].total === row.total ? standings[i - 1].rank : i + 1;
     });
 
+    let projected: ScoresResponse['projected'] = null;
+    if (next != null && proj.size) {
+      const totals: Record<number, number> = {};
+      for (const tw of teamWeeks) {
+        if (tw.week !== next) continue;
+        totals[tw.teamId] = roundPoints(tw.starters.reduce((sum, x) => sum + (x.playerId ? (proj.get(x.playerId) ?? 0) : 0), 0));
+      }
+      projected = { week: next, totals };
+    }
+
     const now = this.now().getTime();
     return {
       standings,
+      projected,
       weeks: weeks.map((w) => {
         const final = this.finalSince(w);
         return { week: w.week, label: w.label, locked: w.locked, live: w.locked && (final == null || now < final) };
@@ -1007,7 +1168,8 @@ export class LeagueService {
     const scoring = this.scoring(league);
     const players = await this.playersOrEmpty();
     const { lineups, rosters, weeks } = await this.snapshotLockedWeeks(league, players);
-    const { stats } = await this.lockedWeekStats(league, weeks);
+    const next = nextWeek(weeks);
+    const [{ stats }, proj] = await Promise.all([this.lockedWeekStats(league, weeks), this.projectedPoints(league, next, players)]);
     const rosterRows = rosters.get(teamId) ?? [];
     const effective = this.effectiveLineups(weeks, this.toEntries(rosterRows, players), lineups.get(teamId) ?? new Map());
 
@@ -1033,7 +1195,16 @@ export class LeagueService {
         for (const id of ids) points[id] = computePoints(stats.get(w.week)?.[id], scoring, players.get(id)?.positions ?? []);
       }
       const total = roundPoints(slots.reduce((s, id) => s + (id ? (points[id] ?? 0) : 0), 0));
-      return { week: w.week, label: w.label, locked: w.locked, slots, explicit, points, total };
+      let projected: Record<string, number> | null = null;
+      let projectedTotal: number | null = null;
+      if (w.week === next && proj.size) {
+        projected = {};
+        for (const id of new Set([...rosterRows.map((r) => r.player_id), ...slots.filter((x): x is string => x != null)])) {
+          projected[id] = proj.get(id) ?? 0;
+        }
+        projectedTotal = roundPoints(slots.reduce((s, id) => s + (id ? (projected![id] ?? 0) : 0), 0));
+      }
+      return { week: w.week, label: w.label, locked: w.locked, slots, explicit, points, total, projected, projectedTotal };
     });
 
     return {
@@ -1044,4 +1215,9 @@ export class LeagueService {
       players: known,
     };
   }
+}
+
+/** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+function nextWeek(weeks: WeekInfo[]): number | null {
+  return weeks.find((w) => !w.locked)?.week ?? null;
 }

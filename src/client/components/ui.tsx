@@ -1,11 +1,13 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import type { PlayerInfo, TeamSummary } from '../../shared/types';
-import { sleeperAvatar } from '../format';
+import { initials, nameHues, sleeperAvatar } from '../format';
+import { loadingLine } from '../fun';
 
 export function PosBadge({ position }: { position: string }) {
   return <span className={`pos pos-${position}`}>{position}</span>;
 }
 
+/** Compact inline player label (activity feed, confirmations). */
 export function PlayerLabel({ player, fallbackId }: { player?: PlayerInfo | null; fallbackId?: string | null }) {
   if (!player) return <span className="muted">{fallbackId ? `Player ${fallbackId}` : 'Empty'}</span>;
   return (
@@ -20,26 +22,52 @@ export function PlayerLabel({ player, fallbackId }: { player?: PlayerInfo | null
   );
 }
 
-export function TeamAvatar({ team, size = 32 }: { team: Pick<TeamSummary, 'name' | 'avatar'>; size?: number }) {
-  const src = sleeperAvatar(team.avatar);
-  const initials = team.name
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-  return src ? (
-    <img className="avatar" src={src} alt="" width={size} height={size} />
+/** A team's Sleeper avatar, or its initials on a gradient picked from the name. */
+export function TeamAvatar({
+  team,
+  size = 32,
+  ring = false,
+}: {
+  team: Pick<TeamSummary, 'name' | 'avatar'>;
+  size?: number;
+  ring?: boolean;
+}) {
+  const [broken, setBroken] = useState(false);
+  const src = broken ? null : sleeperAvatar(team.avatar);
+  const [a, b] = nameHues(team.name);
+  const inner = src ? (
+    <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setBroken(true)} />
   ) : (
-    <span className="avatar avatar-initials" style={{ width: size, height: size, fontSize: size * 0.4 }}>
-      {initials}
+    <span
+      className="avatar-initials"
+      style={{
+        width: size,
+        height: size,
+        fontSize: size * 0.38,
+        background: `linear-gradient(135deg, hsl(${a} 80% 62%), hsl(${b} 75% 48%))`,
+      }}
+    >
+      {initials(team.name)}
     </span>
   );
+  return ring ? <span className="avatar-ring">{inner}</span> : inner;
 }
 
-export function Card({ title, actions, children, className }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({
+  title,
+  actions,
+  children,
+  className,
+  style,
+}: {
+  title?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  style?: CSSProperties;
+}) {
   return (
-    <section className={`card ${className ?? ''}`}>
+    <section className={`card ${className ?? ''}`} style={style}>
       {(title || actions) && (
         <header className="card-head">
           {title ? <h2>{title}</h2> : <span />}
@@ -59,8 +87,32 @@ export function ErrorNote({ error }: { error: string | null | undefined }) {
   ) : null;
 }
 
-export function Loading({ label = 'Loading…' }: { label?: string }) {
-  return <p className="muted loading">{label}</p>;
+/** Spinner with a rotating art-studio line, so waiting is a little fun. */
+export function Loading({ label }: { label?: string }) {
+  const [line, setLine] = useState(() => label ?? loadingLine());
+  useEffect(() => {
+    if (label) return;
+    const id = window.setInterval(() => setLine(loadingLine()), 1800);
+    return () => window.clearInterval(id);
+  }, [label]);
+  return (
+    <div className="loading" role="status">
+      <span className="spinner" />
+      <span>{line}</span>
+    </div>
+  );
+}
+
+export function Empty({ emoji, title, children }: { emoji: string; title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <span className="emoji" aria-hidden="true">
+        {emoji}
+      </span>
+      <strong>{title}</strong>
+      {children ? <div className="small">{children}</div> : null}
+    </div>
+  );
 }
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
@@ -70,5 +122,27 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
       {children}
       {hint ? <span className="field-hint">{hint}</span> : null}
     </label>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: { value: T; label: ReactNode }[];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" className={o.value === value ? 'on' : ''} aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }

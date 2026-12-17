@@ -36,6 +36,23 @@ When the bench is on "automatic", it follows the number of teams that are actual
 6. **Scores** come from Sleeper's weekly stats with the league's scoring settings. Live weeks refresh every few
    minutes; a week is treated as final (stat corrections included) seven days after it locks.
 
+## In the app
+
+- **Phone-first, dark UI** with a bottom tab bar (League · My team · Draft · Players · Chat); on a wide screen the
+  tabs move to the top. Player photos and NFL logos come from Sleeper's image CDN, with initials as a fallback.
+- **League**: a top-3 podium, a leaderboard with rank movement since the last locked week, per-week score bars and
+  next week's projections, and weekly awards (Masterpiece of the week, Renaissance man, Starving artist, Forgery)
+  that can be shared.
+- **My team**: tap a starter, then a bench player (or another starter) to swap; **Optimize** fills the best lineup
+  by projections. Changes stay local until **Save**.
+- **Projections**: Sleeper's weekly projected stat lines, run through the league's own scoring, for the next week
+  that hasn't locked. Player lists can be sorted by projection or by Sleeper rank.
+- **Draft room**: an "on the clock" card, the next picks, a ticker of recent picks, a color-coded board and
+  confetti when the draft wraps up.
+- **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
+  can be deleted by their author or the commissioner.
+- Tap any player for a sheet with their weekly points and projections and who rosters them.
+
 ## Scoring
 
 New leagues default to the **Mona Lisa league** scoring, copied from the Sleeper "Mona Lisa" league (December 2026):
@@ -118,7 +135,8 @@ requests use `HTTPS_PROXY`.
 src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
               db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function)
-src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, settings
+src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, chat,
+              settings; components/ (player rows, bottom sheets, toasts); styles.css (design tokens and layout)
 tests/        Vitest: rules, weeks, scoring, lineups, and end-to-end API tests against a fake Sleeper
 scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-vercel.mjs — Vercel build output
 ```
@@ -131,6 +149,8 @@ scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-
 | League settings, managers, rosters | `/v1/league/<id>`, `/users`, `/rosters` |
 | Players (cached daily) | `/v1/players/nfl` |
 | Weekly stats | `/v1/stats/nfl/regular/<season>/<week>` and `/v1/stats/nfl/post/<season>/<1-4>` |
+| Weekly projections (cached 3 h) | `/v1/projections/nfl/regular/<season>/<week>` and `/v1/projections/nfl/post/<season>/<1-4>` |
+| Player photos, team logos, avatars | `sleepercdn.com` (loaded by the browser) |
 
 Mona Lisa numbers postseason weeks 19 (Wild Card) to 22 (Super Bowl); `src/shared/weeks.ts` maps them to Sleeper's
 postseason weeks 1–4.

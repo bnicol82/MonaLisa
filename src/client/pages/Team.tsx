@@ -1,38 +1,53 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { ArrowLeftRight, Info, Lock, Pencil, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, ErrorNote, Loading, PlayerLabel, TeamAvatar } from '../components/ui';
-import type { TeamDetail } from '../../shared/types';
+import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
+import { PlayerRow, type StatCell } from '../components/PlayerRow';
+import { PlayerSheet } from '../components/PlayerSheet';
+import { CountUp } from '../components/CountUp';
+import { useToast } from '../components/Toast';
+import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../../shared/types';
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
-import { fillLineup } from '../../shared/lineup';
-import { fmtDateTime, fmtPoints } from '../format';
+import { fillLineup, optimalLineup } from '../../shared/lineup';
+import { fmtCountdown, fmtDateTime, fmtPts1, nameHues } from '../format';
+import { buzz } from '../fun';
+
+type Selection = { kind: 'slot'; index: number } | { kind: 'bench'; playerId: string } | null;
 
 export function TeamPage() {
   const { league, reload: reloadLeague } = useLeague();
   const teamId = Number(useParams().teamId);
   const detail = useApi<TeamDetail>(`/leagues/${league.id}/teams/${teamId}`);
+  const scores = useApi<ScoresResponse>(`/leagues/${league.id}/scores`);
   const [week, setWeek] = useState<number | null>(null);
   const [slots, setSlots] = useState<(string | null)[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [selected, setSelected] = useState<Selection>(null);
+  const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const [name, setName] = useState('');
   const save = useAction();
   const drop = useAction();
   const rename = useAction();
-  const [editingName, setEditingName] = useState(false);
-  const [name, setName] = useState('');
+  const toast = useToast();
 
   const data = detail.data;
   const view = data?.weeks.find((w) => w.week === week) ?? null;
 
   useEffect(() => {
-    if (data && week == null) setWeek(league.currentWeek ?? data.weeks[data.weeks.length - 1]?.week ?? null);
+    if (data && (week == null || !data.weeks.some((w) => w.week === week))) {
+      setWeek(league.currentWeek ?? data.weeks[data.weeks.length - 1]?.week ?? null);
+    }
   }, [data, week, league.currentWeek]);
 
   useEffect(() => {
     if (view) {
       setSlots(view.slots);
       setDirty(false);
+      setSelected(null);
     }
     // Reset the editor when the week or saved lineup changes.
   }, [view?.week, JSON.stringify(view?.slots)]);
@@ -48,22 +63,92 @@ export function TeamPage() {
   const editable = data.canEdit && !view.locked;
   const starters = new Set(slots.filter((s): s is string => s != null));
   const bench = data.roster.filter((p) => !starters.has(p.id));
-  const lookup = (id: string | null) => (id ? (data.players[id] ?? data.roster.find((p) => p.id === id) ?? null) : null);
-  const lockInfo = league.weeks.find((w) => w.week === view.week);
+  const lookup = (id: string | null) => (id ? (data.roster.find((p) => p.id === id) ?? data.players[id] ?? null) : null);
+  const lockAt = league.weeks.find((w) => w.week === view.week)?.lockAt ?? null;
   const canDrop = data.canEdit && league.draftStatus === 'complete' && (league.allowFreeAgency || league.isCommissioner);
+  const row = scores.data?.standings.find((s) => s.teamId === teamId);
+  const projectedTotal = view.projected ? slots.reduce((s, id) => s + (id ? (view.projected![id] ?? 0) : 0), 0) : null;
+  const [hueA] = nameHues(data.team.name);
 
-  const setSlot = (i: number, playerId: string | null) => {
-    const next = [...slots];
-    const from = playerId ? next.indexOf(playerId) : -1;
-    const previous = next[i];
-    next[i] = playerId;
-    if (from !== -1 && from !== i) {
-      // Swap: the player who was here moves to the vacated slot if allowed.
-      const prev = previous ? data.roster.find((p) => p.id === previous) : null;
-      next[from] = prev && isEligibleForSlot(from, prev.positions) ? previous : null;
-    }
+  const statsFor = (id: string): StatCell[] =>
+    view.locked
+      ? [{ label: 'pts', value: view.points[id] ?? 0, kind: (view.points[id] ?? 0) >= 20 ? 'hot' : undefined }]
+      : view.projected
+        ? [{ label: 'proj', value: view.projected[id] ?? 0, kind: 'proj' }]
+        : [];
+
+  const change = (next: (string | null)[]) => {
     setSlots(next);
     setDirty(true);
+    setSelected(null);
+    buzz(15);
+  };
+
+  const eligible = (slot: number, id: string | null) => {
+    if (!id) return true;
+    const p = data.roster.find((x) => x.id === id);
+    return p ? isEligibleForSlot(slot, p.positions) : false;
+  };
+
+  const tapSlot = (i: number) => {
+    if (!editable) {
+      const p = lookup(slots[i]);
+      if (p) setSheetPlayer(p);
+      return;
+    }
+    if (!selected) return setSelected({ kind: 'slot', index: i });
+    if (selected.kind === 'slot') {
+      const j = selected.index;
+      if (j === i) return setSelected(null);
+      if (eligible(i, slots[j]) && eligible(j, slots[i])) {
+        const next = [...slots];
+        [next[i], next[j]] = [next[j], next[i]];
+        return change(next);
+      }
+      return setSelected({ kind: 'slot', index: i });
+    }
+    if (eligible(i, selected.playerId)) {
+      const next = [...slots];
+      next[i] = selected.playerId;
+      return change(next);
+    }
+    setSelected({ kind: 'slot', index: i });
+  };
+
+  const tapBench = (p: PlayerInfo) => {
+    if (!editable) return setSheetPlayer(p);
+    if (selected?.kind === 'slot' && eligible(selected.index, p.id)) {
+      const next = [...slots];
+      next[selected.index] = p.id;
+      return change(next);
+    }
+    setSelected(selected?.kind === 'bench' && selected.playerId === p.id ? null : { kind: 'bench', playerId: p.id });
+  };
+
+  const slotState = (i: number): 'selected' | 'target' | 'dim' | undefined => {
+    if (!selected) return undefined;
+    if (selected.kind === 'slot') {
+      if (selected.index === i) return 'selected';
+      return eligible(i, slots[selected.index]) && eligible(selected.index, slots[i]) ? 'target' : 'dim';
+    }
+    return eligible(i, selected.playerId) ? 'target' : 'dim';
+  };
+  const benchState = (id: string): 'selected' | 'target' | 'dim' | undefined => {
+    if (!selected) return undefined;
+    if (selected.kind === 'bench') return selected.playerId === id ? 'selected' : undefined;
+    return eligible(selected.index, id) ? 'target' : 'dim';
+  };
+
+  const optimize = () => {
+    const next = view.projected
+      ? optimalLineup(rosterEntries, (id) => view.projected![id] ?? 0, slots)
+      : fillLineup(slots, rosterEntries);
+    if (JSON.stringify(next) === JSON.stringify(slots)) {
+      toast(view.projected ? 'Already your best projected lineup' : 'Every slot is already filled', '👌');
+      return;
+    }
+    change(next);
+    toast(view.projected ? 'Lineup optimized by projections' : 'Empty slots filled', '🪄');
   };
 
   const saveLineup = () =>
@@ -74,172 +159,247 @@ export function TeamPage() {
       });
       detail.setData(res);
       setDirty(false);
+      buzz([20, 40, 20]);
+      toast(`${view.label} lineup saved`, '🔒');
     });
+
+  const info = (p: PlayerInfo) => (
+    <button className="icon-btn sm" aria-label={`About ${p.name}`} onClick={() => setSheetPlayer(p)}>
+      <Info size={16} />
+    </button>
+  );
 
   return (
     <div className="stack">
-      <div className="team-head">
-        <TeamAvatar team={data.team} size={48} />
-        <div className="grow">
-          {editingName ? (
-            <form
-              className="row"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void rename.run(async () => {
-                  await api(`/leagues/${league.id}/teams/${teamId}`, { method: 'PATCH', body: { name } });
-                  setEditingName(false);
-                  await Promise.all([detail.reload(), reloadLeague()]);
-                });
-              }}
-            >
-              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoFocus />
-              <button className="btn btn-small">Save</button>
-              <button type="button" className="btn btn-small btn-link" onClick={() => setEditingName(false)}>
-                Cancel
-              </button>
-            </form>
-          ) : (
-            <h2 className="team-name">
-              {data.team.name}
-              {data.canEdit && (
-                <button
-                  className="btn btn-link btn-small"
-                  onClick={() => {
-                    setName(data.team.name);
-                    setEditingName(true);
-                  }}
-                >
-                  Rename
+      <section className="team-hero" style={{ ['--team-glow' as string]: `hsl(${hueA} 80% 60% / 0.35)` }}>
+        <div className="team-hero-top">
+          <TeamAvatar team={data.team} size={64} ring />
+          <div className="grow">
+            {editingName ? (
+              <form
+                className="row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void rename.run(async () => {
+                    await api(`/leagues/${league.id}/teams/${teamId}`, { method: 'PATCH', body: { name } });
+                    setEditingName(false);
+                    await Promise.all([detail.reload(), reloadLeague()]);
+                    toast('New name, same greatness', '✍️');
+                  });
+                }}
+              >
+                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoFocus aria-label="Team name" />
+                <button className="btn btn-small btn-gold">Save</button>
+                <button type="button" className="btn btn-small btn-ghost" onClick={() => setEditingName(false)}>
+                  Cancel
                 </button>
-              )}
-            </h2>
-          )}
-          <p className="muted small">
-            {data.team.managerName}
-            {data.team.isCommissioner ? ' · commissioner' : ''} · {data.roster.length}/{league.rosterSize} players
-          </p>
-          <ErrorNote error={rename.error} />
+              </form>
+            ) : (
+              <h2 className="team-name">
+                <span className="ellipsis">{data.team.name}</span>
+                {data.canEdit && (
+                  <button
+                    className="icon-btn sm"
+                    aria-label="Rename team"
+                    onClick={() => {
+                      setName(data.team.name);
+                      setEditingName(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                )}
+              </h2>
+            )}
+            <p className="muted small">
+              {data.team.managerName}
+              {data.team.isCommissioner ? ' · commissioner 🎩' : ''} · {data.roster.length}/{league.rosterSize} players
+            </p>
+            <ErrorNote error={rename.error} />
+          </div>
         </div>
-      </div>
+        <div className="hero-stats">
+          <div className="hero-stat">
+            <small>Total</small>
+            <b>{row ? <CountUp value={row.total} decimals={1} /> : '–'}</b>
+          </div>
+          <div className="hero-stat">
+            <small>Rank</small>
+            <b>
+              {row ? `#${row.rank}` : '–'}
+              <span className="muted small" style={{ fontWeight: 600 }}>
+                {row ? ` of ${league.teams.length}` : ''}
+              </span>
+            </b>
+          </div>
+          <div className="hero-stat">
+            <small>{view.locked ? `${view.label}` : 'Projected'}</small>
+            <b>{view.locked ? fmtPts1(view.total) : fmtPts1(projectedTotal)}</b>
+          </div>
+        </div>
+      </section>
 
       <div className="week-strip" role="tablist" aria-label="Week">
-        {data.weeks.map((w) => (
+        {data.weeks.map((w: TeamWeekView) => (
           <button
             key={w.week}
             role="tab"
             aria-selected={w.week === view.week}
-            className={`week-chip ${w.week === view.week ? 'on' : ''} ${w.locked ? 'locked' : ''}`}
+            className={`week-chip ${w.week === view.week ? 'on' : ''}`}
             onClick={() => setWeek(w.week)}
           >
             <span>{w.label}</span>
-            <strong>{w.locked ? fmtPoints(w.total) : w.week === league.currentWeek ? 'Next' : ''}</strong>
+            <strong>
+              {w.locked ? fmtPts1(w.total) : w.week === league.currentWeek ? <span className="next">{w.projectedTotal != null ? `~${fmtPts1(w.projectedTotal)}` : 'Next'}</span> : ''}
+            </strong>
           </button>
         ))}
       </div>
 
       <Card
-        title={`${view.label} lineup`}
+        className="flush"
+        title={
+          <>
+            {view.locked && <Lock size={16} className="muted" />}
+            {view.label}
+          </>
+        }
         actions={
           view.locked ? (
-            <span className="badge">Locked · {fmtPoints(view.total)} pts</span>
+            <span className="pill">Final · {fmtPts1(view.total)} pts</span>
           ) : (
-            <span className="muted small">Locks {fmtDateTime(lockInfo?.lockAt ?? null)}</span>
+            <span className="muted small" title={fmtDateTime(lockAt)}>
+              Locks {fmtCountdown(lockAt) ? `in ${fmtCountdown(lockAt)}` : 'when scheduled'}
+            </span>
           )
         }
       >
-        {!view.explicit && !view.locked && data.roster.length > 0 && (
-          <p className="muted small">Carried over from an earlier week (or set automatically). Save to make it this week’s lineup.</p>
-        )}
-        <ul className="slot-list">
-          {STARTER_SLOTS.map((slot, i) => {
-            const pid = slots[i] ?? null;
-            const player = lookup(pid);
-            const eligible = data.roster.filter((p) => isEligibleForSlot(i, p.positions));
-            return (
-              <li key={i} className="slot-row starter-row">
-                <span className="slot-label" title={slot.label}>
-                  {slot.label}
-                </span>
-                {editable ? (
-                  <select
-                    aria-label={`Starter ${i + 1}`}
-                    value={pid ?? ''}
-                    onChange={(e) => setSlot(i, e.target.value || null)}
-                    className="grow"
-                  >
-                    <option value="">— Empty —</option>
-                    {eligible.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.position} · {p.name}
-                        {p.team && p.position !== 'DEF' ? ` (${p.team})` : ''}
-                        {p.injury ? ` — ${p.injury}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="grow">
-                    <PlayerLabel player={player} fallbackId={pid} />
-                  </span>
-                )}
-                <span className="num pts">{view.locked ? fmtPoints(pid ? (view.points[pid] ?? 0) : 0) : ''}</span>
-              </li>
-            );
-          })}
-        </ul>
-        {editable && (
-          <div className="row end">
-            <ErrorNote error={save.error} />
-            <button
-              className="btn btn-ghost"
-              onClick={() => {
-                setSlots(fillLineup(slots, rosterEntries));
-                setDirty(true);
-              }}
-            >
-              Fill empty slots
-            </button>
-            <button className="btn btn-gold" disabled={save.busy || (!dirty && view.explicit)} onClick={() => void saveLineup()}>
-              {save.busy ? 'Saving…' : 'Save lineup'}
+        {editable && data.roster.length > 0 && (
+          <div className="row between" style={{ padding: '0 16px 10px' }}>
+            <span className="swap-hint">
+              <ArrowLeftRight size={15} />
+              {selected ? 'Now tap where they should go' : 'Tap a player, then tap a spot to swap'}
+            </span>
+            <button className="btn btn-small" onClick={optimize}>
+              <Wand2 size={15} /> {view.projected ? 'Optimize' : 'Auto-fill'}
             </button>
           </div>
         )}
+        {!view.explicit && editable && data.roster.length > 0 && (
+          <p className="muted small" style={{ padding: '0 16px 8px' }}>
+            Carried over from your last lineup. It counts as-is, or make changes and save.
+          </p>
+        )}
+
+        <div style={{ padding: '0 4px 6px' }}>
+          {STARTER_SLOTS.map((slot, i) => {
+            const p = lookup(slots[i] ?? null);
+            const tag = (
+              <span className={`slot-tag ${i === 0 ? 'sf' : ''}`} title={slot.label}>
+                {i === 0 ? 'SUPER FLEX' : 'FLEX'}
+              </span>
+            );
+            return p ? (
+              <PlayerRow
+                key={i}
+                player={p}
+                leading={tag}
+                stats={statsFor(p.id)}
+                state={slotState(i)}
+                onClick={() => tapSlot(i)}
+                label={editable ? `${slot.label} starter: ${p.name}` : p.name}
+                trailing={editable ? info(p) : undefined}
+              />
+            ) : (
+              <div key={i} className={`player-row has-hit ${slotState(i) ?? ''}`}>
+                <button type="button" className="player-hit" onClick={() => tapSlot(i)} aria-label={`Empty ${slot.label} slot`}>
+                  {tag}
+                  <span className="empty-slot">{editable ? `Tap to fill · ${slot.label}` : 'Empty'}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </Card>
 
-      <Card title="Bench">
+      <Card className="flush" title={`Bench · ${bench.length}`}>
         {bench.length === 0 ? (
-          <p className="muted">{data.roster.length === 0 ? 'No players yet — they arrive with the draft.' : 'Everyone is starting.'}</p>
+          data.roster.length === 0 ? (
+            <Empty emoji="🎯" title="No players yet">
+              They arrive with the draft.
+            </Empty>
+          ) : (
+            <p className="muted" style={{ padding: '0 16px 16px' }}>
+              Everyone is starting.
+            </p>
+          )
         ) : (
-          <ul className="slot-list">
+          <div style={{ padding: '0 4px 6px' }}>
             {bench.map((p) => (
-              <li key={p.id} className="slot-row">
-                <span className="slot-label">Bench</span>
-                <span className="grow">
-                  <PlayerLabel player={p} />
-                </span>
-                <span className="num pts muted">{view.locked ? fmtPoints(view.points[p.id] ?? 0) : ''}</span>
-                {canDrop && (
-                  <button
-                    className="btn btn-small btn-link danger"
-                    disabled={drop.busy}
-                    onClick={() => {
-                      if (!window.confirm(`Drop ${p.name}?`)) return;
-                      void drop.run(async () => {
-                        await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: p.id } });
-                        await detail.reload();
-                      });
-                    }}
-                  >
-                    Drop
-                  </button>
-                )}
-              </li>
+              <PlayerRow
+                key={p.id}
+                player={p}
+                leading={<span className="slot-tag">BN</span>}
+                stats={statsFor(p.id)}
+                state={benchState(p.id)}
+                onClick={() => tapBench(p)}
+                label={editable ? `Bench: ${p.name}` : p.name}
+                trailing={editable ? info(p) : undefined}
+              />
             ))}
-          </ul>
+          </div>
         )}
         <ErrorNote error={drop.error} />
-        {canDrop && <p className="muted small">To drop a starter, move them to the bench first. Pick up players on the Players tab.</p>}
       </Card>
+
+      {editable && dirty && (
+        <div className="save-bar" role="status">
+          <span className="grow small">
+            <strong>Unsaved lineup</strong>
+            {projectedTotal != null && <span className="muted"> · proj {fmtPts1(projectedTotal)}</span>}
+          </span>
+          <button
+            className="btn btn-small btn-ghost"
+            onClick={() => {
+              setSlots(view.slots);
+              setDirty(false);
+              setSelected(null);
+            }}
+          >
+            Undo
+          </button>
+          <button className="btn btn-gold" disabled={save.busy} onClick={() => void saveLineup()}>
+            {save.busy ? 'Saving…' : 'Save lineup'}
+          </button>
+        </div>
+      )}
+      <ErrorNote error={save.error} />
+
+      <PlayerSheet
+        league={league}
+        player={sheetPlayer}
+        onClose={() => setSheetPlayer(null)}
+        actions={(d) =>
+          canDrop && d.teamId === teamId ? (
+            <button
+              className="btn danger"
+              disabled={drop.busy}
+              onClick={() => {
+                const starting = slots.includes(d.player.id);
+                if (!window.confirm(`Drop ${d.player.name}?${starting ? ' They’ll leave your lineup too.' : ''}`)) return;
+                void drop.run(async () => {
+                  await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: d.player.id } });
+                  setSheetPlayer(null);
+                  await detail.reload();
+                  toast(`${d.player.name} dropped`, '👋');
+                });
+              }}
+            >
+              Drop {d.player.name}
+            </button>
+          ) : null
+        }
+      />
     </div>
   );
 }

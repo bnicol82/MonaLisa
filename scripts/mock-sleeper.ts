@@ -108,6 +108,8 @@ function route(path: string): unknown {
   if (path === `/v1/league/${league.league_id}/rosters`) return users.map((u, i) => ({ roster_id: i + 1, owner_id: u.user_id, players: [] }));
   const stats = /^\/v1\/stats\/nfl\/(regular|post)\/\d+\/(\d+)$/.exec(path);
   if (stats) return weekStats(stats[1], stats[2]);
+  const projections = /^\/v1\/projections\/nfl\/(regular|post)\/\d+\/(\d+)$/.exec(path);
+  if (projections) return weekStats(`${projections[1]}-projected`, projections[2]);
   return undefined;
 }
 

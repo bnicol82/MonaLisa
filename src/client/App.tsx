@@ -1,4 +1,4 @@
-import { Link, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useMatch } from 'react-router-dom';
 import { HomePage } from './pages/Home';
 import { CreateLeaguePage } from './pages/CreateLeague';
 import { JoinPage } from './pages/Join';
@@ -7,21 +7,22 @@ import { StandingsPage } from './pages/Standings';
 import { TeamPage } from './pages/Team';
 import { DraftPage } from './pages/Draft';
 import { PlayersPage } from './pages/Players';
-import { ActivityPage } from './pages/Activity';
+import { ChatPage } from './pages/Chat';
 import { SettingsPage } from './pages/Settings';
 import { RulesPage } from './pages/Rules';
+import { Logo } from './components/Logo';
+import { Empty } from './components/ui';
 
 export function App() {
+  const inLeague = useMatch('/l/:leagueId/*') != null;
   return (
-    <div className="app">
+    <div className={`app ${inLeague ? 'has-nav' : ''}`}>
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Mona Lisa home">
-          <span className="brand-mark">ML</span>
-          <span className="brand-text">
-            Mona Lisa
-            <small>Playoff fantasy football</small>
-          </span>
+          <Logo size={34} />
+          <span className="brand-text">Mona Lisa</span>
         </Link>
+        <div className="topbar-slot" id="topbar-slot" />
       </header>
       <main className="content">
         <Routes>
@@ -34,15 +35,27 @@ export function App() {
             <Route path="team/:teamId" element={<TeamPage />} />
             <Route path="draft" element={<DraftPage />} />
             <Route path="players" element={<PlayersPage />} />
-            <Route path="activity" element={<ActivityPage />} />
+            <Route path="chat" element={<ChatPage />} />
+            <Route path="activity" element={<Navigate to="../chat" replace />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="rules" element={<RulesPage />} />
           </Route>
-          <Route path="*" element={<p className="muted">Page not found. <Link to="/">Go home</Link></p>} />
+          <Route
+            path="*"
+            element={
+              <Empty emoji="🖼️" title="This frame is empty">
+                That page doesn’t exist. <Link to="/">Back to the gallery</Link>
+              </Empty>
+            }
+          />
         </Routes>
       </main>
       <footer className="footer">
-        Player stats from the <a href="https://docs.sleeper.com" target="_blank" rel="noreferrer">Sleeper API</a>.
+        Stats and projections from the{' '}
+        <a href="https://docs.sleeper.com" target="_blank" rel="noreferrer">
+          Sleeper API
+        </a>
+        . Made for the stretch run.
       </footer>
     </div>
   );

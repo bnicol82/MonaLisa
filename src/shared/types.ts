@@ -77,6 +77,8 @@ export interface StandingsRow {
 
 export interface ScoresResponse {
   standings: StandingsRow[];
+  /** Each team's projected points for the next week to lock (Sleeper projections, league scoring). */
+  projected: { week: number; totals: Record<number, number> } | null;
   weeks: { week: number; label: string; locked: boolean; live: boolean }[];
   teamWeeks: TeamWeekScore[];
   players: Record<string, PlayerInfo>;
@@ -96,6 +98,9 @@ export interface TeamWeekView {
   explicit: boolean; // false = carried over from an earlier week
   points: Record<string, number>; // every roster/lineup player's points that week
   total: number;
+  /** Projected points for roster/lineup players, for the next week to lock; null otherwise. */
+  projected: Record<string, number> | null;
+  projectedTotal: number | null;
 }
 
 export interface TeamDetail {
@@ -129,4 +134,29 @@ export interface SleeperLeaguePreview extends SleeperLeagueSummary {
   rosterPositions: string[];
   settings: Record<string, unknown>;
   members: { userId: string; displayName: string; teamName: string | null; avatar: string | null; rosterPlayerIds: string[] }[];
+}
+
+/** A player in search results: who owns them, and their projection for the next week to lock. */
+export interface SearchPlayer extends PlayerInfo {
+  teamId: number | null;
+  proj: number | null;
+}
+
+export interface PlayerDetail {
+  player: PlayerInfo;
+  teamId: number | null; // the league team that rosters them
+  weeks: { week: number; label: string; locked: boolean; points: number | null; projected: number | null }[];
+}
+
+export interface ChatMessage {
+  id: number;
+  teamId: number | null; // null once the author's team has been removed
+  body: string;
+  createdAt: string;
+  reactions: Record<string, number[]>; // emoji → team ids
+}
+
+export interface ChatResponse {
+  messages: ChatMessage[]; // oldest first
+  reactions: readonly string[];
 }

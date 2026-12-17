@@ -1,0 +1,127 @@
+import { useState, type ReactNode } from 'react';
+import type { PlayerInfo } from '../../shared/types';
+import { fmtPts1, playerHeadshot, teamLogo } from '../format';
+import { PosBadge } from './ui';
+
+const POS_COLOR: Record<string, string> = {
+  QB: 'var(--pos-QB)',
+  RB: 'var(--pos-RB)',
+  WR: 'var(--pos-WR)',
+  TE: 'var(--pos-TE)',
+  K: 'var(--pos-K)',
+  DEF: 'var(--pos-DEF)',
+};
+
+/** Player photo (or team logo for defenses) in a ring of the position's color. */
+export function Headshot({ player, size = 44 }: { player: Pick<PlayerInfo, 'id' | 'name' | 'position'>; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const isDef = player.position === 'DEF';
+  return (
+    <span
+      className={`headshot ${isDef ? 'def' : ''}`}
+      style={{ width: size, height: size, fontSize: size, ['--ring' as string]: POS_COLOR[player.position] ?? 'var(--faint)' }}
+    >
+      {!broken ? (
+        <img src={playerHeadshot(player.id, player.position)} alt="" loading="lazy" onError={() => setBroken(true)} />
+      ) : (
+        <span className="headshot-fallback">{isDef ? player.id : player.name.split(' ').map((w) => w[0]).join('').slice(0, 2)}</span>
+      )}
+    </span>
+  );
+}
+
+function TeamMark({ team }: { team: string }) {
+  const [broken, setBroken] = useState(false);
+  return broken ? null : <img className="team-logo" src={teamLogo(team)} alt="" loading="lazy" onError={() => setBroken(true)} />;
+}
+
+export function InjuryTag({ injury }: { injury: string | null }) {
+  if (!injury) return null;
+  const short = injury === 'Questionable' ? 'Q' : injury === 'Doubtful' ? 'D' : injury === 'Out' ? 'O' : injury === 'Suspended' ? 'Sus' : injury;
+  return (
+    <span className={`tag tag-${short}`} title={injury}>
+      {short}
+    </span>
+  );
+}
+
+export interface StatCell {
+  label: string;
+  value: number | null | undefined;
+  kind?: 'proj' | 'hot';
+}
+
+/**
+ * One player, Sleeper-app style: photo, name, position and team, then stat columns.
+ * Pass `onClick` to make the whole row tappable.
+ */
+export function PlayerRow({
+  player,
+  stats = [],
+  leading,
+  trailing,
+  extraMeta,
+  onClick,
+  state,
+  label,
+}: {
+  player: PlayerInfo;
+  stats?: StatCell[];
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  extraMeta?: ReactNode;
+  onClick?: () => void;
+  state?: 'selected' | 'target' | 'dim';
+  label?: string;
+}) {
+  const body = (
+    <>
+      {leading}
+      <Headshot player={player} />
+      <span className="player-main">
+        <span className="name">{player.name}</span>
+        <span className="meta">
+          <PosBadge position={player.position} />
+          {player.team && player.position !== 'DEF' ? (
+            <>
+              <TeamMark team={player.team} />
+              <span>{player.team}</span>
+            </>
+          ) : player.position !== 'DEF' ? (
+            <span>FA</span>
+          ) : null}
+          <InjuryTag injury={player.injury} />
+          {extraMeta}
+        </span>
+      </span>
+      {stats.length > 0 && (
+        <span className="player-stats">
+          {stats.map((s) => (
+            <span key={s.label} className={`stat ${s.kind ?? ''}`}>
+              <b>{fmtPts1(s.value)}</b>
+              <small>{s.label}</small>
+            </span>
+          ))}
+        </span>
+      )}
+    </>
+  );
+  const cls = `player-row ${state ?? ''}`;
+  if (!onClick) {
+    return (
+      <div className={cls}>
+        {body}
+        {trailing}
+      </div>
+    );
+  }
+  // Keep the trailing action (a button) outside the tappable area so taps don't collide.
+  return (
+    <div className={`${cls} has-hit`}>
+      <button type="button" className="player-hit" onClick={onClick} aria-label={label}>
+        {body}
+      </button>
+      {trailing}
+    </div>
+  );
+}

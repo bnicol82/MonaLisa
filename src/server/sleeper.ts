@@ -24,6 +24,7 @@ const DAY = 86_400_000;
 const PLAYERS_TTL = DAY;
 const LIVE_STATS_TTL = 5 * 60_000;
 const LEAGUE_TTL = 10 * 60_000;
+const PROJECTIONS_TTL = 3 * 3_600_000;
 
 export const defaultFetchJson: FetchJson = async (url) => {
   const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
@@ -90,6 +91,7 @@ export class SleeperClient {
   private readonly fetchJson: FetchJson;
   private readonly now: () => number;
   private players: { at: number; map: Map<string, PlayerInfo> } | null = null;
+  private projections = new Map<string, { at: number; stats: Record<string, StatLine> }>();
   private inflight = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -229,6 +231,22 @@ export class SleeperClient {
       normalizeWeekStats(await this.get(`/stats/nfl/${sw.seasonType}/${season}/${sw.week}`)),
     );
     return { stats: value, stale };
+  }
+
+  /**
+   * Sleeper's projected stat lines for one Mona Lisa week, refreshed every few hours.
+   * Kept in memory too, since every lineup and player list asks for them.
+   */
+  async getWeekProjections(season: number, week: number): Promise<Record<string, StatLine>> {
+    const sw = toSleeperWeek(week);
+    const key = `proj:${season}:${sw.seasonType}:${sw.week}`;
+    const memo = this.projections.get(key);
+    if (memo && this.now() - memo.at < PROJECTIONS_TTL) return memo.stats;
+    const { value } = await this.cached(key, PROJECTIONS_TTL, async () =>
+      normalizeWeekStats(await this.get(`/projections/nfl/${sw.seasonType}/${season}/${sw.week}`)),
+    );
+    this.projections.set(key, { at: this.now(), stats: value });
+    return value;
   }
 }
 
