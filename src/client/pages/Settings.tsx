@@ -17,7 +17,7 @@ export function SettingsPage() {
     <div className="stack">
       <LeagueSettings />
       <LockTimes />
-      <ScoringSettings presets={meta.data?.scoringPresets ?? []} />
+      <ScoringSettings presets={meta.data?.scoringPresets ?? []} defaultPreset={meta.data?.defaultScoringPreset ?? 'mona_lisa'} />
       <TeamsAdmin />
       <p className="muted small">
         Changes apply immediately for everyone. <button className="btn btn-link btn-small" onClick={() => void reload()}>Refresh</button>
@@ -172,10 +172,10 @@ function LockTimes() {
   );
 }
 
-function ScoringSettings({ presets }: { presets: { key: string; label: string }[] }) {
+function ScoringSettings({ presets, defaultPreset }: { presets: { key: string; label: string }[]; defaultPreset: string }) {
   const { league, reload } = useLeague();
   const [sleeperId, setSleeperId] = useState(league.sleeperLeagueId ?? '');
-  const [preset, setPreset] = useState('ppr');
+  const [preset, setPreset] = useState(defaultPreset);
   const action = useAction();
   const run = (body: object) =>
     action.run(async () => {
@@ -186,7 +186,13 @@ function ScoringSettings({ presets }: { presets: { key: string; label: string }[
   return (
     <Card title="Scoring & Sleeper">
       <p>
-        Current scoring: <strong>{league.scoringSource.startsWith('sleeper:') ? `Sleeper league ${league.scoringSource.slice(8)}` : league.scoringSource.replace('preset:', '').replace('_', ' ').toUpperCase()}</strong> ·{' '}
+        Current scoring:{' '}
+        <strong>
+          {league.scoringSource.startsWith('sleeper:')
+            ? `Sleeper league ${league.scoringSource.slice(8)}`
+            : (presets.find((p) => `preset:${p.key}` === league.scoringSource)?.label ?? league.scoringSource)}
+        </strong>{' '}
+        ·{' '}
         {Object.keys(league.scoring).length} rules (see the Rules tab).
       </p>
       <div className="row wrap">

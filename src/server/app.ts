@@ -10,7 +10,7 @@ import { HttpError, badRequest, notFound, unauthorized } from './errors';
 import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeague } from './auth';
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots } from '../shared/rules';
 import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks';
-import { SCORING_PRESETS } from '../shared/scoring';
+import { DEFAULT_SCORING_PRESET, SCORING_PRESETS } from '../shared/scoring';
 
 export interface AppOptions {
   db: DB;
@@ -94,6 +94,7 @@ export function createApp(opts: AppOptions) {
       maxBenchSlots: MAX_BENCH_SLOTS,
       defaultBenchByTeams: bench,
       scoringPresets: Object.entries(SCORING_PRESETS).map(([key, p]) => ({ key, label: p.label })),
+      defaultScoringPreset: DEFAULT_SCORING_PRESET,
       currentSeason: currentSeason(now()),
     });
   });

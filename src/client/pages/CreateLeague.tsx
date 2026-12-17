@@ -15,6 +15,7 @@ export interface Meta {
   maxBenchSlots: number;
   defaultBenchByTeams: Record<number, number>;
   scoringPresets: { key: string; label: string }[];
+  defaultScoringPreset: string;
   currentSeason: number;
 }
 
@@ -45,7 +46,7 @@ export function CreateLeaguePage() {
   const [maxTeams, setMaxTeams] = useState(8);
   const [benchMode, setBenchMode] = useState<'auto' | 'custom'>('auto');
   const [benchCustom, setBenchCustom] = useState(2);
-  const [preset, setPreset] = useState('ppr');
+  const [preset, setPreset] = useState<string | null>(null);
   const [allowFreeAgency, setAllowFreeAgency] = useState(true);
   const [teamName, setTeamName] = useState('');
   const [managerName, setManagerName] = useState('');
@@ -59,6 +60,7 @@ export function CreateLeaguePage() {
     if (meta.data) {
       setSeason((s) => s ?? meta.data!.currentSeason);
       setStartWeek((w) => w ?? meta.data!.defaultStartWeek);
+      setPreset((p) => p ?? meta.data!.defaultScoringPreset);
     }
   }, [meta.data]);
 
@@ -87,9 +89,8 @@ export function CreateLeaguePage() {
       const p = await api<SleeperLeaguePreview>(`/sleeper/league/${leagueId}`);
       setPreview(p);
       setName(p.name);
+      // Sleeper leagues start in week 1, so the Mona Lisa start week (default 16) is kept.
       setMaxTeams(Math.min(meta.data?.maxTeams ?? 8, Math.max(meta.data?.minTeams ?? 2, p.members.length || p.totalRosters)));
-      const sleeperStart = Number(p.settings.start_week);
-      if (Number.isInteger(sleeperStart) && sleeperStart >= 1 && sleeperStart <= 22) setStartWeek(sleeperStart);
       const mine = p.members.find((m) => m.userId === myUserId);
       setMySleeperUserId(mine?.userId ?? p.members[0]?.userId ?? '');
       if (mine) {
@@ -115,7 +116,7 @@ export function CreateLeaguePage() {
           maxTeams,
           benchSlots: benchMode === 'auto' ? null : benchCustom,
           allowFreeAgency,
-          scoringPreset: preview ? undefined : preset,
+          scoringPreset: preview ? undefined : (preset ?? undefined),
           sleeperLeagueId: preview?.leagueId ?? null,
           importMembers: importingMembers,
           importRosters: importingMembers && importRosters,
@@ -293,7 +294,7 @@ export function CreateLeaguePage() {
             {preview ? (
               <input value={`From Sleeper: ${preview.name}`} disabled />
             ) : (
-              <select value={preset} onChange={(e) => setPreset(e.target.value)}>
+              <select value={preset ?? ''} onChange={(e) => setPreset(e.target.value)}>
                 {meta.data.scoringPresets.map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.label}

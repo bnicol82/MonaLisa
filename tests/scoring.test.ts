@@ -1,4 +1,5 @@
-import { SCORING_PRESETS, computePoints, inAllowedBucket, normalizeScoring } from '../src/shared/scoring';
+import { readFileSync } from 'node:fs';
+import { MONA_LISA_SCORING, SCORING_PRESETS, computePoints, inAllowedBucket, normalizeScoring } from '../src/shared/scoring';
 
 const ppr = SCORING_PRESETS.ppr.settings;
 
@@ -47,6 +48,20 @@ describe('computePoints', () => {
   });
 });
 
+describe('Mona Lisa league scoring', () => {
+  it('uses 6-point passing TDs, -2 INTs and -1 per sack taken', () => {
+    // Real 2026 Week 14 line: 256 pass yds, 4 pass TD, 1 INT, 49 rush yds, 1 rush TD → 43.14
+    const allen = { pass_yd: 256, pass_td: 4, pass_int: 1, rush_yd: 49, rush_td: 1 };
+    expect(computePoints(allen, MONA_LISA_SCORING, ['QB'])).toBe(43.14);
+    expect(computePoints({ pass_sack: 3 }, MONA_LISA_SCORING, ['QB'])).toBe(-3);
+  });
+
+  it('caps the 35+ points-allowed penalty at -2 and scores 21–27 as 0', () => {
+    expect(computePoints({ pts_allow: 41, pts_allow_35p: 1 }, MONA_LISA_SCORING, ['DEF'])).toBe(-2);
+    expect(computePoints({ pts_allow: 24, pts_allow_21_27: 1 }, MONA_LISA_SCORING, ['DEF'])).toBe(0);
+  });
+});
+
 describe('buckets and settings', () => {
   it('reads Sleeper bucket keys', () => {
     expect(inAllowedBucket('pts_allow_0', 0)).toBe(true);
@@ -59,5 +74,31 @@ describe('buckets and settings', () => {
 
   it('drops zero and non-numeric weights', () => {
     expect(normalizeScoring({ rec: 1, pass_td: 4, bonus_rec_te: 0, foo: 'x' })).toEqual({ rec: 1, pass_td: 4 });
+  });
+});
+
+describe('real Sleeper stat lines', () => {
+  // A sample of the 2026 Week 14 response from /v1/stats/nfl/regular/2026/14 (QBs, RBs,
+  // receivers, kickers, defenses). Each line carries Sleeper's own `pts_ppr`, computed with
+  // Sleeper's default PPR scoring; the engine must reproduce it exactly.
+  const sample = JSON.parse(
+    readFileSync(new URL('./fixtures/sleeper-stats-2026-regular-w14-sample.json', import.meta.url), 'utf8'),
+  ) as Record<string, Record<string, number>>;
+  const sleeperDefaultPpr = {
+    ...MONA_LISA_SCORING,
+    pass_td: 4,
+    pass_int: -1,
+    pass_sack: 0,
+    pts_allow_21_27: 0,
+    pts_allow_35p: -4,
+  };
+
+  it('matches Sleeper’s pts_ppr for every player in the sample', () => {
+    const entries = Object.entries(sample);
+    expect(entries.length).toBeGreaterThan(20);
+    for (const [id, line] of entries) {
+      const positions = /^[A-Z]{2,3}$/.test(id) ? ['DEF'] : [];
+      expect(computePoints(line, sleeperDefaultPpr, positions), id).toBeCloseTo(line.pts_ppr, 2);
+    }
   });
 });

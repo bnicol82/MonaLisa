@@ -84,6 +84,7 @@ describe('Mona Lisa API', () => {
       'RB/WR/TE/K/DEF',
     ]);
     expect(res.body.currentSeason).toBe(2026);
+    expect(res.body.defaultScoringPreset).toBe('mona_lisa');
   });
 
   it('creates a league with the defaults and signs the creator in', async () => {
@@ -107,6 +108,8 @@ describe('Mona Lisa API', () => {
       'Week 16', 'Week 17', 'Week 18', 'Wild Card', 'Divisional', 'Conference Championships', 'Super Bowl',
     ]);
     expect(league.body.inviteCode).toMatch(/^[A-Z0-9]{6}$/);
+    expect(league.body.scoringSource).toBe('preset:mona_lisa');
+    expect(league.body.scoring).toMatchObject({ rec: 1, pass_td: 6, pass_int: -2, pass_sack: -1 });
     // Strangers don't see the invite code.
     const anon = await request(app).get(`/api/leagues/${created.body.leagueId}`).expect(200);
     expect(anon.body.inviteCode).toBeNull();
@@ -171,8 +174,8 @@ describe('Mona Lisa API', () => {
     scores = (await c.get(`/api/leagues/${leagueId}/scores`).expect(200)).body;
     const cRow = scores.standings.find((s: { teamId: number }) => s.teamId === cTeam);
     const mRow = scores.standings.find((s: { teamId: number }) => s.teamId === mTeam);
-    // Imported preset is PPR: QB1 250 yds (10) + 2 TD (8) = 18; RB1 100 rush yds = 10.
-    expect(cRow.weeks[16]).toBe(28);
+    // Default Mona Lisa scoring: QB1 250 yds (10) + 2 TD × 6 (12) = 22; RB1 100 rush yds = 10.
+    expect(cRow.weeks[16]).toBe(32);
     // WR2: 5 rec + 50 yds = 10 in PPR.
     expect(mRow.weeks[16]).toBe(10);
     expect(cRow.rank).toBe(1);
@@ -188,7 +191,7 @@ describe('Mona Lisa API', () => {
     await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, addPlayerId: 'QB2', dropPlayerId: 'RB1' }).expect(409); // owned
     await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, addPlayerId: 'WR1', dropPlayerId: 'RB1' }).expect(200);
     scores = (await c.get(`/api/leagues/${leagueId}/scores`)).body;
-    expect(scores.standings.find((s: { teamId: number }) => s.teamId === cTeam).weeks[16]).toBe(28);
+    expect(scores.standings.find((s: { teamId: number }) => s.teamId === cTeam).weeks[16]).toBe(32);
     const after = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`)).body;
     expect(after.weeks.find((w: { week: number }) => w.week === 17).slots).toEqual(['QB1', null, 'K1', 'KC']);
 

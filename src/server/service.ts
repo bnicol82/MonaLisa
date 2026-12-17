@@ -8,7 +8,7 @@ import { SleeperClient } from './sleeper';
 import { hashPin, randomCode, randomId, verifyPin } from './auth';
 import { badRequest, conflict, forbidden, notFound } from './errors';
 import { POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules';
-import { computePoints, roundPoints, SCORING_PRESETS, type ScoringPreset, type ScoringSettings } from '../shared/scoring';
+import { computePoints, roundPoints, DEFAULT_SCORING_PRESET, SCORING_PRESETS, type ScoringPreset, type ScoringSettings } from '../shared/scoring';
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup';
 import { shuffle, snakeOrder } from '../shared/draft';
@@ -198,8 +198,9 @@ export class LeagueService {
   // ------------------------------------------------------------ league setup
 
   async createLeague(input: CreateLeagueInput): Promise<{ leagueId: string; teamId: number }> {
-    let scoring: ScoringSettings = SCORING_PRESETS[input.scoringPreset ?? 'ppr'].settings;
-    let scoringSource = `preset:${input.scoringPreset ?? 'ppr'}`;
+    const preset = input.scoringPreset ?? DEFAULT_SCORING_PRESET;
+    let scoring: ScoringSettings = SCORING_PRESETS[preset].settings;
+    let scoringSource = `preset:${preset}`;
     let members: Awaited<ReturnType<SleeperClient['getLeaguePreview']>>['members'] = [];
 
     if (input.sleeperLeagueId) {

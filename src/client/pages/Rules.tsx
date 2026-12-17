@@ -45,7 +45,7 @@ export function RulesPage() {
         </table>
       </Card>
 
-      <Card title={`Scoring · ${league.scoringSource.startsWith('sleeper:') ? 'from Sleeper' : 'preset'}`}>
+      <Card title={`Scoring · ${league.scoringSource.startsWith('sleeper:') ? 'from the linked Sleeper league' : 'preset'}`}>
         <ScoringTable scoring={league.scoring} />
       </Card>
     </div>

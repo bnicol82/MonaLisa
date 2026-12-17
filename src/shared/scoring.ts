@@ -159,13 +159,64 @@ const COMMON: ScoringSettings = {
   pts_allow_35p: -4,
 };
 
+/**
+ * Scoring of the Sleeper "Mona Lisa" league (snapshot taken December 2026): full PPR,
+ * 6-point passing TDs, -2 per interception thrown, -1 per sack taken. Leagues that
+ * import from Sleeper copy the live settings instead.
+ */
+export const MONA_LISA_SCORING: ScoringSettings = {
+  blk_kick: 2,
+  def_st_ff: 1,
+  def_st_fum_rec: 1,
+  def_st_td: 6,
+  def_td: 6,
+  ff: 1,
+  fgm_0_19: 3,
+  fgm_20_29: 3,
+  fgm_30_39: 3,
+  fgm_40_49: 4,
+  fgm_50p: 5,
+  fgmiss: -1,
+  fum_lost: -2,
+  fum_rec: 2,
+  fum_rec_td: 6,
+  int: 2,
+  pass_2pt: 2,
+  pass_int: -2,
+  pass_sack: -1,
+  pass_td: 6,
+  pass_yd: 0.04,
+  pts_allow_0: 10,
+  pts_allow_14_20: 1,
+  pts_allow_1_6: 7,
+  pts_allow_28_34: -1,
+  pts_allow_35p: -2,
+  pts_allow_7_13: 4,
+  rec: 1,
+  rec_2pt: 2,
+  rec_td: 6,
+  rec_yd: 0.1,
+  rush_2pt: 2,
+  rush_td: 6,
+  rush_yd: 0.1,
+  sack: 1,
+  safe: 2,
+  st_ff: 1,
+  st_fum_rec: 1,
+  st_td: 6,
+  xpm: 1,
+  xpmiss: -1,
+};
+
 export const SCORING_PRESETS = {
+  mona_lisa: { label: 'Mona Lisa league (PPR, 6-pt pass TD)', settings: MONA_LISA_SCORING },
   ppr: { label: 'PPR', settings: { ...COMMON, rec: 1 } },
   half_ppr: { label: 'Half PPR', settings: { ...COMMON, rec: 0.5 } },
   standard: { label: 'Standard', settings: { ...COMMON } },
 } as const satisfies Record<string, { label: string; settings: ScoringSettings }>;
 
 export type ScoringPreset = keyof typeof SCORING_PRESETS;
+export const DEFAULT_SCORING_PRESET: ScoringPreset = 'mona_lisa';
 
 /** Keep only numeric, non-zero scoring weights (Sleeper sends some zeros). */
 export function normalizeScoring(raw: Record<string, unknown> | null | undefined): ScoringSettings {

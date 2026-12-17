@@ -38,9 +38,26 @@ When the bench is on "automatic", it follows the number of teams that are actual
 
 ## Scoring
 
-Leagues imported from Sleeper use that league's `scoring_settings` exactly (Sleeper's scoring keys match its stat
-keys, so points = Σ stat × weight). Position reception bonuses (`bonus_rec_te` …), yardage milestone bonuses and
-defense points/yards-allowed tiers are handled too. Other leagues pick a preset: PPR, Half PPR or Standard.
+New leagues default to the **Mona Lisa league** scoring, copied from the Sleeper "Mona Lisa" league (December 2026):
+
+- Full PPR: 1 per reception, 0.1 per rushing/receiving yard, 6 per rushing/receiving TD
+- Passing: 0.04 per yard (1 per 25), **6 per TD**, **−2 per interception**, **−1 per sack taken**
+- Kickers: 3 (0–39 yds), 4 (40–49), 5 (50+), −1 missed FG or PAT, 1 per PAT
+- Defense: 1 per sack, 2 per INT / fumble recovery / safety / blocked kick, 6 per TD; points allowed
+  0 → 10, 1–6 → 7, 7–13 → 4, 14–20 → 1, 21–27 → 0, 28–34 → −1, 35+ → −2
+
+Leagues imported from Sleeper use that league's live `scoring_settings` instead (Sleeper's scoring keys match its
+stat keys, so points = Σ stat × weight); the commissioner can re-sync them at any time. Position reception bonuses
+(`bonus_rec_te` …), yardage milestone bonuses and defense points/yards-allowed tiers are handled too. PPR, Half PPR
+and Standard presets are also available. The engine is checked against Sleeper's own computed points on real stat
+lines (`tests/fixtures`).
+
+### About the Sleeper "Mona Lisa" league
+
+The Sleeper league (8 teams, pre-draft for 2026) is set up as `FLEX FLEX FLEX SUPER_FLEX K DEF BN BN` — six
+starters including a dedicated K and DEF, because Sleeper has no flex slot that accepts kickers or defenses. Mona Lisa
+uses the four-starter format above instead (one QB/RB/WR/TE + three RB/WR/TE/K/DEF + bench). Sleeper's start week
+(week 1) is not copied; Mona Lisa leagues default to week 16.
 
 ## Running it
 
@@ -67,6 +84,9 @@ npm start            # serves the API and the built web app on $PORT (default 30
 | `DATABASE_PATH` | `./data/monalisa.db` | SQLite file — put it on a persistent disk |
 | `SLEEPER_BASE_URL` | `https://api.sleeper.app/v1` | |
 | `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS |
+
+Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
+requests use `HTTPS_PROXY`.
 
 Any host with a persistent disk works (Fly.io volume, Render disk, Railway volume, a small VPS). Serverless hosts
 without a disk won't keep the SQLite file.
