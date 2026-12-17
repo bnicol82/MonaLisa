@@ -193,6 +193,7 @@ export function createApp(opts: AppOptions) {
         benchSlots: z.number().int().min(0).max(MAX_BENCH_SLOTS).nullable().optional(),
         allowFreeAgency: z.boolean().optional(),
         waivers: waiverPatch.optional(),
+        lockMode: z.enum(['game', 'week']).optional(),
       }),
       req.body,
     );

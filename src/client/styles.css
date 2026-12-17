@@ -1044,6 +1044,37 @@ input[type='checkbox'] {
   font-size: 12px;
   min-width: 0;
 }
+.player-main .detail {
+  display: flex;
+  min-width: 0;
+  color: var(--muted);
+}
+.game-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+.game-meta > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.game-meta.live {
+  color: var(--mint);
+  font-weight: 700;
+}
+.game-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mint);
+  animation: pulse 1.6s infinite;
+}
 .team-logo {
   width: 16px;
   height: 16px;

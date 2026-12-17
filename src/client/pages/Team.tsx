@@ -12,6 +12,7 @@ import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
 import { Sheet } from '../components/Sheet';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
+import { GameMeta } from '../components/GameMeta';
 import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../../shared/types';
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
 import { teamColor } from '../../shared/profile';
@@ -58,28 +59,45 @@ export function TeamPage() {
     // Reset the editor when the week or saved lineup changes.
   }, [view?.week, JSON.stringify(view?.slots)]);
 
-  const rosterEntries = useMemo(
-    () => (data?.roster ?? []).map((p) => ({ playerId: p.id, positions: p.positions, rank: p.rank })),
-    [data],
-  );
+  const rosterEntries = useMemo(() => {
+    const entries = (data?.roster ?? []).map((p) => ({ playerId: p.id, positions: p.positions, rank: p.rank }));
+    // Starters who already played this week stay in the lineup even after being dropped.
+    const onRoster = new Set(entries.map((e) => e.playerId));
+    for (const id of view?.slots ?? []) {
+      const p = id && !onRoster.has(id) && view?.lockedIds.includes(id) ? data?.players[id] : null;
+      if (p) entries.push({ playerId: p.id, positions: p.positions, rank: p.rank });
+    }
+    return entries;
+  }, [data, view]);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
   if (!data || !view) return <Loading />;
 
-  const editable = data.canEdit && !view.locked;
+  // Game-time locks: once a player's game starts he can't move, but the rest of the lineup can.
+  const editable = data.canEdit && !view.closed;
+  const lockedSet = new Set(view.lockedIds);
+  const isLocked = (id: string | null) => id != null && (view.closed || lockedSet.has(id));
+  const underway = view.locked && !view.closed;
+  const weekInfo = league.weeks.find((w) => w.week === view.week);
   const starters = new Set(slots.filter((s): s is string => s != null));
   const bench = data.roster.filter((p) => !starters.has(p.id));
   const lookup = (id: string | null) => (id ? (data.roster.find((p) => p.id === id) ?? data.players[id] ?? null) : null);
-  const lockAt = league.weeks.find((w) => w.week === view.week)?.lockAt ?? null;
+  const lockAt = weekInfo?.lockAt ?? null;
+  const nextLockAt = weekInfo?.nextLockAt ?? null;
+  const allFinal = view.games ? Object.values(view.games).every((g) => g.state === 'post') : true;
   const canDrop = data.canEdit && canMovePlayers(league, teamId);
   const row = scores.data?.standings.find((s) => s.teamId === teamId);
-  const projectedTotal = view.projected ? slots.reduce((s, id) => s + (id ? (view.projected![id] ?? 0) : 0), 0) : null;
+  // Played (or playing) starters count their points so far; the rest their projections.
+  const projectedTotal = view.projected
+    ? slots.reduce((s, id) => s + (id ? (isLocked(id) ? (view.points[id] ?? 0) : (view.projected![id] ?? 0)) : 0), 0)
+    : null;
+  const liveTotal = slots.reduce((s, id) => s + (id ? (view.points[id] ?? 0) : 0), 0);
   const [hueA] = nameHues(data.team.name);
   const picked = teamColor(data.team.color);
   const teamGlow = picked ? `${picked.a}59` : `hsl(${hueA} 80% 60% / 0.35)`;
 
   const statsFor = (id: string): StatCell[] =>
-    view.locked
+    view.locked && (isLocked(id) || !view.projected)
       ? [{ label: 'pts', value: view.points[id] ?? 0, kind: (view.points[id] ?? 0) >= 20 ? 'hot' : undefined }]
       : view.projected
         ? [{ label: 'proj', value: view.projected[id] ?? 0, kind: 'proj' }]
@@ -94,8 +112,14 @@ export function TeamPage() {
 
   const eligible = (slot: number, id: string | null) => {
     if (!id) return true;
+    if (isLocked(id)) return false;
     const p = data.roster.find((x) => x.id === id);
     return p ? isEligibleForSlot(slot, p.positions) : false;
+  };
+  const lockedNote = (id: string) => {
+    const p = lookup(id);
+    toast(`${p?.name ?? 'That player'}’s game has started, so he’s locked`, '🔒');
+    setSelected(null);
   };
 
   const tapSlot = (i: number) => {
@@ -104,6 +128,7 @@ export function TeamPage() {
       if (p) setSheetPlayer(p);
       return;
     }
+    if (isLocked(slots[i])) return lockedNote(slots[i]!);
     if (!selected) return setSelected({ kind: 'slot', index: i });
     if (selected.kind === 'slot') {
       const j = selected.index;
@@ -125,6 +150,7 @@ export function TeamPage() {
 
   const tapBench = (p: PlayerInfo) => {
     if (!editable) return setSheetPlayer(p);
+    if (isLocked(p.id)) return lockedNote(p.id);
     if (selected?.kind === 'slot' && eligible(selected.index, p.id)) {
       const next = [...slots];
       next[selected.index] = p.id;
@@ -135,6 +161,7 @@ export function TeamPage() {
 
   const slotState = (i: number): 'selected' | 'target' | 'dim' | undefined => {
     if (!selected) return undefined;
+    if (isLocked(slots[i])) return 'dim';
     if (selected.kind === 'slot') {
       if (selected.index === i) return 'selected';
       return eligible(i, slots[selected.index]) && eligible(selected.index, slots[i]) ? 'target' : 'dim';
@@ -143,14 +170,15 @@ export function TeamPage() {
   };
   const benchState = (id: string): 'selected' | 'target' | 'dim' | undefined => {
     if (!selected) return undefined;
+    if (isLocked(id)) return 'dim';
     if (selected.kind === 'bench') return selected.playerId === id ? 'selected' : undefined;
     return eligible(selected.index, id) ? 'target' : 'dim';
   };
 
   const optimize = () => {
     const next = view.projected
-      ? optimalLineup(rosterEntries, (id) => view.projected![id] ?? 0, slots)
-      : fillLineup(slots, rosterEntries);
+      ? optimalLineup(rosterEntries, (id) => view.projected![id] ?? 0, slots, isLocked)
+      : fillLineup(slots, rosterEntries, isLocked);
     if (JSON.stringify(next) === JSON.stringify(slots)) {
       toast(view.projected ? 'Already your best projected lineup' : 'Every slot is already filled', '👌');
       return;
@@ -248,8 +276,9 @@ export function TeamPage() {
             </b>
           </div>
           <div className="hero-stat">
-            <small>{view.locked ? `${view.label}` : 'Projected'}</small>
-            <b>{view.locked ? fmtPts1(view.total) : fmtPts1(projectedTotal)}</b>
+            <small>{view.closed ? view.label : underway ? 'Live' : 'Projected'}</small>
+            <b>{view.closed ? fmtPts1(view.total) : underway ? fmtPts1(liveTotal) : fmtPts1(projectedTotal)}</b>
+            {underway && projectedTotal != null && <span className="muted small">proj {fmtPts1(projectedTotal)}</span>}
           </div>
         </div>
       </section>
@@ -275,16 +304,23 @@ export function TeamPage() {
         className="flush"
         title={
           <>
-            {view.locked && <Lock size={16} className="muted" />}
+            {view.closed && <Lock size={16} className="muted" />}
             {view.label}
           </>
         }
         actions={
-          view.locked ? (
-            <span className="pill">Final · {fmtPts1(view.total)} pts</span>
+          view.closed ? (
+            <span className="pill">
+              {allFinal ? 'Final' : 'Locked'} · {fmtPts1(view.total)} pts
+            </span>
+          ) : underway ? (
+            <span className="muted small" title={fmtDateTime(nextLockAt)}>
+              {nextLockAt ? `Next kickoff in ${fmtCountdown(nextLockAt)}` : 'Games under way'}
+            </span>
           ) : (
             <span className="muted small" title={fmtDateTime(lockAt)}>
-              Locks {fmtCountdown(lockAt) ? `in ${fmtCountdown(lockAt)}` : 'when scheduled'}
+              {league.lockMode === 'game' && view.games ? 'Kickoff' : 'Locks'}{' '}
+              {fmtCountdown(lockAt) ? `in ${fmtCountdown(lockAt)}` : 'when scheduled'}
             </span>
           )
         }
@@ -293,7 +329,7 @@ export function TeamPage() {
           <div className="row between" style={{ padding: '0 16px 10px' }}>
             <span className="swap-hint">
               <ArrowLeftRight size={15} />
-              {selected ? 'Now tap where they should go' : 'Tap a player, then tap a spot to swap'}
+              {selected ? 'Now tap where they should go' : underway ? 'Swap anyone whose game hasn’t started' : 'Tap a player, then tap a spot to swap'}
             </span>
             <button className="btn btn-small" onClick={optimize}>
               <Wand2 size={15} /> {view.projected ? 'Optimize' : 'Auto-fill'}
@@ -320,6 +356,7 @@ export function TeamPage() {
                 player={p}
                 leading={tag}
                 stats={statsFor(p.id)}
+                detail={<GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />}
                 state={slotState(i)}
                 onClick={() => tapSlot(i)}
                 label={editable ? `${slot.label} starter: ${p.name}` : p.name}
@@ -360,6 +397,7 @@ export function TeamPage() {
                 player={p}
                 leading={<span className="slot-tag">BN</span>}
                 stats={statsFor(p.id)}
+                detail={<GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />}
                 state={benchState(p.id)}
                 onClick={() => tapBench(p)}
                 label={editable ? `Bench: ${p.name}` : p.name}

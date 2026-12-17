@@ -57,4 +57,16 @@ describe('lineups', () => {
     // Not enough eligible players: leftover slots stay empty.
     expect(optimalLineup([{ playerId: 'qb', positions: ['QB'] }], () => 5)).toEqual(['qb', null, null, null]);
   });
+
+  it('leaves players whose games have started where they are', () => {
+    const proj: Record<string, number> = { qb: 25, rb: 20, wr: 15, te: 6, k: 9, def: 3 };
+    // The weak defense already played (locked starter) and the running back already played on the bench.
+    const locked = (id: string) => id === 'def' || id === 'rb';
+    const best = optimalLineup(roster, (id) => proj[id] ?? 0, ['te', 'k', 'def', null], locked);
+    expect(best[2]).toBe('def');
+    expect(best).not.toContain('rb');
+    expect(best).toEqual(['qb', 'k', 'def', 'wr']); // the kicker keeps his current slot
+    // Auto-fill skips locked bench players too.
+    expect(fillLineup(['qb', null, null, null], roster, (id) => id === 'rb')).toEqual(['qb', 'wr', 'te', 'def']);
+  });
 });

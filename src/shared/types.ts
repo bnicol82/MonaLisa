@@ -42,9 +42,37 @@ export interface WeekInfo {
   week: number;
   label: string;
   short: string;
+  /** When the week starts: the first players lock (the first kickoff, or the league's week lock time). */
   lockAt: string | null;
+  /** The week has started: its lineups score. */
   locked: boolean;
+  /** When the last players lock (the last kickoff); lineups can change until then. */
+  closeAt: string | null;
+  closed: boolean;
+  /** The next kickoff from now while the week is under way (game-time locks), else null. */
+  nextLockAt: string | null;
+  /** The league's own lock time for the week (used when lineups lock all at once). */
+  weekLockAt: string | null;
 }
+
+/** One NFL game's kickoff and live status, from ESPN's scoreboard (team codes as Sleeper writes them). */
+export interface GameStatus {
+  id: string;
+  week: number;
+  kickoff: string;
+  state: 'pre' | 'in' | 'post';
+  /** ESPN's short status: "Final", "Halftime", "5:32 - 3rd"… */
+  detail: string;
+  /** Share of the game still to play: 1 before kickoff, 0 when it's over. */
+  remaining: number;
+  home: string;
+  away: string;
+  homeScore: number | null;
+  awayScore: number | null;
+}
+
+/** How lineups lock: each player at his game's kickoff, or everyone at the week's lock time. */
+export type LockMode = 'game' | 'week';
 
 export type DraftStatus = 'pre' | 'drafting' | 'complete';
 
@@ -65,7 +93,8 @@ export interface LeagueDetail {
   draftStatus: DraftStatus;
   teams: TeamSummary[];
   weeks: WeekInfo[];
-  currentWeek: number | null; // first unlocked week, or null after the Super Bowl locks
+  currentWeek: number | null; // first week whose lineups can still change, or null after the Super Bowl
+  lockMode: LockMode;
   myTeamId: number | null;
   isCommissioner: boolean;
   waivers: WaiverSummary;
@@ -157,14 +186,64 @@ export interface RosterPlayer extends PlayerInfo {
 export interface TeamWeekView {
   week: number;
   label: string;
+  /** The week has started (it scores). */
   locked: boolean;
+  /** Lineup changes are over for the week. */
+  closed: boolean;
+  /** Roster and lineup players whose games have started (they can't move). */
+  lockedIds: string[];
+  /** This week's NFL game for each team that plays, by team code (weeks near today only). */
+  games: Record<string, GameStatus> | null;
   slots: (string | null)[];
   explicit: boolean; // false = carried over from an earlier week
   points: Record<string, number>; // every roster/lineup player's points that week
   total: number;
-  /** Projected points for roster/lineup players, for the next week to lock; null otherwise. */
+  /** Projected points for roster/lineup players, for the week lineups are being set for; null otherwise. */
   projected: Record<string, number> | null;
   projectedTotal: number | null;
+}
+
+/** Where a starter's game stands this week. `bye` = his team has no game (bye week or eliminated). */
+export type LiveState = 'pre' | 'in' | 'post' | 'bye' | 'unknown';
+
+export interface LiveStarter {
+  slot: number;
+  playerId: string | null;
+  points: number;
+  /** His full-game projection, or null when there isn't one. */
+  projection: number | null;
+  /** Points so far plus his projection for the part of his game still to play. */
+  projected: number;
+  state: LiveState;
+}
+
+export interface LiveTeam {
+  teamId: number;
+  points: number;
+  projected: number;
+  /** Season total before this week. */
+  before: number;
+  toPlay: number;
+  playing: number;
+  done: number;
+  starters: LiveStarter[];
+}
+
+/** One week's live scoreboard: every team's starters, points so far and projected finals. */
+export interface LiveResponse {
+  week: number;
+  label: string;
+  locked: boolean;
+  closed: boolean;
+  teams: LiveTeam[];
+  /** The week's NFL games (empty when the schedule isn't available). */
+  games: GameStatus[];
+  players: Record<string, PlayerInfo>;
+  hasProjections: boolean;
+  warnings: string[];
+  updatedAt: string;
+  /** Suggested seconds until the next refresh: short while games are on. */
+  refreshIn: number;
 }
 
 export interface TeamDetail {

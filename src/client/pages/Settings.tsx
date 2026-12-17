@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, ErrorNote, Field, TeamAvatar } from '../components/ui';
+import { Card, ErrorNote, Field, Segmented, TeamAvatar } from '../components/ui';
 import type { Meta } from './CreateLeague';
 import { FINAL_WEEK, defaultLockTime, weekLabel } from '../../shared/weeks';
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_COUNT, defaultBenchSlots } from '../../shared/rules';
 import { toLocalInput } from '../format';
 import { DEFAULT_WAIVERS, WAIVER_TIME_ZONES, WEEKDAYS, fmtHour, type WaiverSettings } from '../../shared/waivers';
-import type { WaiverState } from '../../shared/types';
+import type { LockMode, WaiverState } from '../../shared/types';
 
 export function SettingsPage() {
   const { league, reload } = useLeague();
@@ -242,7 +242,7 @@ function LockTimes() {
   const action = useAction();
 
   useEffect(() => {
-    setValues(Object.fromEntries(league.weeks.map((w) => [w.week, toLocalInput(w.lockAt)])));
+    setValues(Object.fromEntries(league.weeks.map((w) => [w.week, toLocalInput(w.weekLockAt)])));
   }, [league.weeks]);
 
   const save = (locks: { week: number; lockAt: string | null }[]) =>
@@ -250,12 +250,30 @@ function LockTimes() {
       await api(`/leagues/${league.id}/locks`, { method: 'PUT', body: { locks } });
       await reload();
     });
+  const setMode = (lockMode: LockMode) =>
+    action.run(async () => {
+      await api(`/leagues/${league.id}`, { method: 'PATCH', body: { lockMode } });
+      await reload();
+    });
+  const perGame = league.lockMode === 'game';
 
   return (
     <Card title="Lineup locks" actions={<span className="muted small">Times are in your time zone</span>}>
+      <Segmented
+        label="When players lock"
+        fill
+        value={league.lockMode}
+        onChange={(v) => void setMode(v)}
+        options={[
+          { value: 'game', label: 'At each kickoff' },
+          { value: 'week', label: 'All at once' },
+        ]}
+      />
       <p className="muted small">
-        Each week locks at its first kickoff. Defaults are estimates of the NFL schedule — adjust them when the schedule is final.
-        Locked weeks are scored; lineups for them can’t change.
+        {perGame
+          ? 'Each player locks when his own game kicks off (times come from the NFL schedule), so a Sunday starter can still be swapped for a Monday night player. The times below are only used if the schedule can’t be loaded.'
+          : 'Every lineup locks at the week’s lock time below. Defaults are each week’s first kickoff — adjust them if the schedule changes.'}{' '}
+        Weeks are scored once they start.
       </p>
       <ul className="slot-list">
         {league.weeks.map((w) => (
@@ -281,7 +299,7 @@ function LockTimes() {
               >
                 Default
               </button>
-              {!w.locked && (
+              {!w.locked && !perGame && (
                 <button className="btn btn-small btn-link" disabled={action.busy} onClick={() => void save([{ week: w.week, lockAt: new Date().toISOString() }])}>
                   Lock now
                 </button>

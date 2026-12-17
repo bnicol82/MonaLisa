@@ -380,11 +380,12 @@ export class SleeperClient {
     season: number,
     week: number,
     finalSince: number | null,
+    maxAgeMs: number = LIVE_STATS_TTL,
   ): Promise<{ stats: Record<string, StatLine>; stale: boolean }> {
     const sw = toSleeperWeek(week);
     const key = `stats:${season}:${sw.seasonType}:${sw.week}`;
     const isFinal = finalSince != null && finalSince <= this.now();
-    const fresh = (at: number) => (isFinal ? at >= finalSince! : this.now() - at < LIVE_STATS_TTL);
+    const fresh = (at: number) => (isFinal ? at >= finalSince! : this.now() - at < maxAgeMs);
     const { value, stale } = await this.cached(key, fresh, async () =>
       normalizeWeekStats(await this.get(`/stats/nfl/${sw.seasonType}/${season}/${sw.week}`)),
     );

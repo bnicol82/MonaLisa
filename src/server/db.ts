@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS waiver_periods (
 
 -- Team identity: logo choice (NULL = automatic, 'initials', 'sleeper', 'photo' or 'emoji:🦁'),
 -- color (a palette id), motto, and when the uploaded photo last changed (for its URL).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS lock_mode TEXT;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS logo TEXT;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS color TEXT;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS motto TEXT;

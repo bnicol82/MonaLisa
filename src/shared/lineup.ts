@@ -56,15 +56,19 @@ export function sanitizeLineup(slots: LineupSlots | null | undefined, roster: re
   return out;
 }
 
+/** Players whose games have started can't move (game-time locks). */
+export type IsLocked = (playerId: string) => boolean;
+const nothingLocked: IsLocked = () => false;
+
 /**
  * Fill empty starter slots from the bench, best rank first. Keeps any starters
- * already set. The QB/RB/WR/TE slot prefers a quarterback.
+ * already set. The QB/RB/WR/TE slot prefers a quarterback. Locked bench players stay put.
  */
-export function fillLineup(slots: LineupSlots, roster: readonly RosterEntry[]): LineupSlots {
+export function fillLineup(slots: LineupSlots, roster: readonly RosterEntry[], isLocked: IsLocked = nothingLocked): LineupSlots {
   const out = sanitizeLineup(slots, roster);
   const used = new Set(out.filter((x): x is string => x != null));
   const bench = [...roster]
-    .filter((r) => !used.has(r.playerId))
+    .filter((r) => !used.has(r.playerId) && !isLocked(r.playerId))
     .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
 
   const take = (i: number, prefer?: (r: RosterEntry) => boolean) => {
@@ -84,20 +88,29 @@ export function fillLineup(slots: LineupSlots, roster: readonly RosterEntry[]): 
 /**
  * The legal lineup with the highest total `value` (e.g. projected points). Among equal
  * totals it keeps the most current starters in place. Slots stay empty only when no
- * eligible player is left.
+ * eligible player is left. Locked starters keep their slots and locked bench players stay benched.
  */
 export function optimalLineup(
   roster: readonly RosterEntry[],
   value: (playerId: string) => number,
   current: LineupSlots = emptyLineup(),
+  isLocked: IsLocked = nothingLocked,
 ): LineupSlots {
   let best = emptyLineup();
   let bestScore = -Infinity;
   let bestKept = -1;
   const slots = emptyLineup();
-  const used = new Set<string>();
+  const fixed = current.map((id) => (id != null && isLocked(id) ? id : null));
+  const used = new Set<string>(roster.filter((r) => isLocked(r.playerId)).map((r) => r.playerId));
+  fixed.forEach((id) => id && used.add(id));
 
   const visit = (i: number, score: number) => {
+    if (i < STARTER_COUNT && fixed[i] != null) {
+      slots[i] = fixed[i];
+      visit(i + 1, score + value(fixed[i]!));
+      slots[i] = null;
+      return;
+    }
     if (i === STARTER_COUNT) {
       const kept = slots.filter((id, k) => id != null && current[k] === id).length;
       if (score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && kept > bestKept)) {

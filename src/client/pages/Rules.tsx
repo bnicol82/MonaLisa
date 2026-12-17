@@ -31,14 +31,17 @@ export function RulesPage() {
                 : 'There are no free-agent pickups.'}
           </li>
           <li>
-            Lineups lock for everyone at each week’s first kickoff. If you don’t set a lineup, last week’s carries over. Players whose
-            teams are eliminated simply stop scoring — plan for the playoff bracket.
+            {league.lockMode === 'game'
+              ? 'Each player locks when his own game kicks off, so you can swap a player whose game hasn’t started (say, Sunday for Monday night) until then.'
+              : 'Lineups lock for everyone at each week’s first kickoff.'}{' '}
+            If you don’t set a lineup, last week’s carries over. Players whose teams are eliminated simply stop scoring — plan for
+            the playoff bracket.
           </li>
           <li>Points come from Sleeper’s live NFL stats, using the scoring below.</li>
         </ul>
       </Card>
 
-      <Card title="Lock times">
+      <Card title={league.lockMode === 'game' ? 'Week starts (first kickoff)' : 'Lock times'}>
         <table className="table compact">
           <tbody>
             {league.weeks.map((w) => (

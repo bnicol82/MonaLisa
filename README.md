@@ -36,8 +36,15 @@ When the bench is on "automatic", it follows the number of teams that are actual
    - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
      **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
-4. **Set lineups** each week. Lineups lock for everyone at the week's first kickoff; if you don't set one, last
-   week's carries over. Lock times default to estimates of the NFL schedule and the commissioner can change them.
+4. **Set lineups** each week. By default each player **locks at his own game's kickoff** (times from ESPN's NFL
+   scoreboard), so a Sunday starter can still be swapped for a Monday night player until Sunday's kickoff. Players
+   whose games have started can't move in, out or between spots; Optimize and Auto-fill leave them alone. Players
+   with no game that week (bye or eliminated) lock at the week's last kickoff. My team shows each player's opponent
+   and kickoff, then the live score and final. If you don't set a lineup, last week's carries over.
+   - Settings → Lineup locks switches the league to **All at once** (every lineup locks at the week's lock time,
+     which defaults to the first kickoff). Those times are also the fallback if the schedule can't be loaded.
+   - A week scores as soon as it starts. Dropping a player who hasn't played takes him out of that week's lineup;
+     one who already played keeps his points there.
 5. **Weekly waivers** (the default): after the draft, rosters are locked until each week's waivers open, on the
    Tuesday after that week's games (8 AM Eastern). Teams then take turns, **lowest season points first** (ties: the
    later draft slot goes first). The team on the clock picks up one player (dropping one if full) or passes; each

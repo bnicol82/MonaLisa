@@ -24,6 +24,8 @@ export function PlayerSheet({
   const detail = useApi<PlayerDetail>(player ? `/leagues/${league.id}/players/${encodeURIComponent(player.id)}` : null);
   const owner = detail.data?.teamId != null ? league.teams.find((t) => t.id === detail.data!.teamId) : null;
   const scored = detail.data?.weeks.filter((w) => w.locked && w.points != null) ?? [];
+  // In a week that's under way, a player who hasn't scored yet still shows his projection.
+  const showPts = (w: PlayerDetail['weeks'][number]) => w.locked && (w.projected == null || (w.points ?? 0) !== 0);
   const total = scored.reduce((s, w) => s + (w.points ?? 0), 0);
 
   return (
@@ -69,8 +71,8 @@ export function PlayerSheet({
                 {detail.data.weeks.map((w) => (
                   <div key={w.week} className={`ps-week ${w.projected != null ? 'proj' : ''}`} title={w.label}>
                     <small>{weekShortLabel(w.week)}</small>
-                    <b>{w.locked ? fmtPts1(w.points) : w.projected != null ? fmtPts1(w.projected) : '–'}</b>
-                    <small>{w.locked ? 'pts' : w.projected != null ? 'proj' : ''}</small>
+                    <b>{showPts(w) ? fmtPts1(w.points) : w.projected != null ? fmtPts1(w.projected) : '–'}</b>
+                    <small>{showPts(w) ? 'pts' : w.projected != null ? 'proj' : ''}</small>
                   </div>
                 ))}
               </div>

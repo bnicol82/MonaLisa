@@ -21,6 +21,7 @@ import {
   type StatLine,
 } from '../shared/scoring.js';
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
+import { lockChecker, lockedMoveProblem, readLockMode, weekWindow } from '../shared/locks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { MAX_PICK_SECONDS, MIN_PICK_SECONDS, chooseAutopick, shuffle, snakeOrder } from '../shared/draft.js';
 import {
@@ -37,7 +38,9 @@ import type {
   ChatResponse,
   DraftState,
   DraftStatus,
+  GameStatus,
   LeagueDetail,
+  LockMode,
   PlayerDetail,
   PlayerInfo,
   RosterPlayer,
@@ -61,6 +64,11 @@ import type {
   WeekInfo,
 } from '../shared/types.js';
 
+/** Weeks this close to now (by their usual lock time) take kickoff times from the NFL schedule. */
+const SCHEDULE_WINDOW_MS = 9 * 86_400_000;
+/** How long one server instance reuses a week's games before asking the cache again. */
+const GAMES_MEMO_MS = 15_000;
+
 /** A week's stats are treated as final (stat corrections included) this long after it locks. */
 export const WEEK_FINAL_AFTER_MS = 7 * 86_400_000;
 
@@ -83,6 +91,7 @@ export interface LeagueRow {
   pick_started_at: string | null;
   draft_paused_at: string | null;
   waiver_json: string | null;
+  lock_mode: string | null;
 }
 
 interface WaiverRow {
@@ -208,22 +217,63 @@ export class LeagueService {
   }
 
   async weeks(league: LeagueRow, q: Queryable = this.db): Promise<WeekInfo[]> {
+    return (await this.weeksWithGames(league, q)).weeks;
+  }
+
+  /**
+   * The league's weeks with when each starts and closes. With game-time locks, weeks near today
+   * take their times from the NFL schedule (and the games come back too); otherwise, and when
+   * the schedule can't be loaded, the league's week lock times apply.
+   */
+  async weeksWithGames(league: LeagueRow, q: Queryable = this.db): Promise<{ weeks: WeekInfo[]; games: Map<number, GameStatus[]> }> {
     const rows = await q.query<{ week: number; lock_at: string | null }>(
       'SELECT week, lock_at FROM week_locks WHERE league_id = $1',
       [league.id],
     );
     const byWeek = new Map(rows.map((r) => [r.week, r.lock_at]));
     const now = this.now().getTime();
-    return leagueWeeks(league.start_week).map((week) => {
-      const lockAt = byWeek.has(week) ? byWeek.get(week)! : defaultLockTime(league.season, week).toISOString();
-      return {
-        week,
-        label: weekLabel(week),
-        short: weekShortLabel(week),
-        lockAt,
-        locked: lockAt != null && Date.parse(lockAt) <= now,
-      };
-    });
+    const mode = readLockMode(league.lock_mode);
+    const base = leagueWeeks(league.start_week).map((week) => ({
+      week,
+      weekLockAt: byWeek.has(week) ? byWeek.get(week)! : defaultLockTime(league.season, week).toISOString(),
+    }));
+    // Only weeks within ~9 days of now need the schedule: earlier ones are over, later ones haven't started.
+    const near = (week: number) => Math.abs(defaultLockTime(league.season, week).getTime() - now) < SCHEDULE_WINDOW_MS;
+    const games = new Map<number, GameStatus[]>();
+    await Promise.all(
+      base
+        .filter((b) => mode === 'game' && near(b.week))
+        .map(async (b) => {
+          const list = await this.weekGames(league.season, b.week);
+          if (list?.length) games.set(b.week, list);
+        }),
+    );
+    const weeks = base.map(({ week, weekLockAt }) => ({
+      week,
+      label: weekLabel(week),
+      short: weekShortLabel(week),
+      weekLockAt,
+      ...weekWindow(mode, weekLockAt, games.get(week) ?? null, now),
+    }));
+    return { weeks, games };
+  }
+
+  private gamesMemo = new Map<string, { at: number; value: Promise<GameStatus[] | null> }>();
+
+  /** A week's NFL games from ESPN (memoized briefly per instance), or null if ESPN can't be reached. */
+  weekGames(season: number, week: number): Promise<GameStatus[] | null> {
+    const key = `${season}:${week}`;
+    const now = this.now().getTime();
+    const memo = this.gamesMemo.get(key);
+    if (memo && now - memo.at < GAMES_MEMO_MS) return memo.value;
+    const value = this.espn.scoreboard(season, week).catch(() => null);
+    this.gamesMemo.set(key, { at: now, value });
+    return value;
+  }
+
+  /** Is a player locked in this week right now? */
+  private lockFor(league: LeagueRow, week: WeekInfo, games: GameStatus[] | null, players: Map<string, PlayerInfo>) {
+    return lockChecker(readLockMode(league.lock_mode), week, games, (id) => players.get(id)?.team ?? null, this.now().getTime());
   }
 
   toTeamSummary(t: TeamRow): TeamSummary {
@@ -275,7 +325,8 @@ export class LeagueService {
       draftStatus: league.draft_status,
       teams: teams.map((t) => this.toTeamSummary(t)),
       weeks,
-      currentWeek: weeks.find((w) => !w.locked)?.week ?? null,
+      currentWeek: weeks.find((w) => !w.closed)?.week ?? null,
+      lockMode: readLockMode(league.lock_mode),
       myTeamId: actor.teamId,
       isCommissioner: actor.isCommissioner,
       waivers: await this.waiverSummary(league, weeks),
@@ -384,6 +435,7 @@ export class LeagueService {
       benchSlots?: number | null;
       allowFreeAgency?: boolean;
       waivers?: Partial<WaiverSettings>;
+      lockMode?: LockMode;
     },
   ): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
@@ -395,6 +447,7 @@ export class LeagueService {
     const next = { ...league };
     if (patch.name !== undefined) next.name = patch.name.trim();
     if (patch.allowFreeAgency !== undefined) next.allow_free_agency = patch.allowFreeAgency ? 1 : 0;
+    if (patch.lockMode !== undefined) next.lock_mode = patch.lockMode;
     if (patch.waivers) {
       const merged = { ...this.waiverSettings(league), ...patch.waivers };
       if (merged.dayStartHour >= merged.dayEndHour) throw badRequest('The waiver clock has to start before it stops each day.');
@@ -423,9 +476,12 @@ export class LeagueService {
     await this.db.tx(async (q) => {
       await q.query(
         `UPDATE leagues SET name = $1, start_week = $2, max_teams = $3, bench_slots = $4, bench_auto = $5, allow_free_agency = $6,
-           waiver_json = $7
-         WHERE id = $8`,
-        [next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, next.waiver_json, leagueId],
+           waiver_json = $7, lock_mode = $8
+         WHERE id = $9`,
+        [
+          next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, next.waiver_json,
+          next.lock_mode, leagueId,
+        ],
       );
       if (next.start_week !== league.start_week) await this.seedWeekLocks(q, leagueId, league.season, next.start_week);
     });
@@ -822,15 +878,25 @@ export class LeagueService {
     this.requireOwnerOrCommish(actor, teamId);
     const league = await this.league(leagueId);
     await this.team(leagueId, teamId);
-    const weeks = await this.weeks(league);
+    const { weeks, games } = await this.weeksWithGames(league);
     const info = weeks.find((w) => w.week === week);
     if (!info) throw badRequest(`${weekLabel(week)} is not part of this league.`);
-    if (info.locked) throw conflict(`${info.label} lineups are locked.`);
+    if (info.closed) throw conflict(`${info.label} lineups are locked.`);
     const players = await this.players();
     const roster = this.toEntries(await this.teamRoster(teamId), players);
-    const errors = validateLineup(slots, roster);
+    // Game-time locks: players whose games have started stay where they are.
+    const isLocked = this.lockFor(league, info, games.get(week) ?? null, players);
+    const { lineups } = await this.snapshotLockedWeeks(league, players, weeks);
+    const current = this.effectiveLineups(weeks, roster, lineups.get(teamId) ?? new Map()).get(week)!.slots;
+    // A starter who already played this week keeps his spot even if he has since been dropped.
+    const onRoster = new Set(roster.map((r) => r.playerId));
+    const played = current
+      .filter((id): id is string => id != null && !onRoster.has(id) && isLocked(id))
+      .map((id) => ({ playerId: id, positions: players.get(id)?.positions ?? POSITIONS, rank: null }));
+    const errors = validateLineup(slots, [...roster, ...played]);
     if (errors.length) throw badRequest(errors.join(' '));
-    await this.snapshotLockedWeeks(league, players, weeks);
+    const problem = lockedMoveProblem(current, slots, isLocked, (id) => players.get(id)?.name ?? 'That player');
+    if (problem) throw conflict(problem);
     await this.db.query(
       `INSERT INTO lineups (team_id, week, slots_json, updated_at) VALUES ($1, $2, $3, $4)
        ON CONFLICT (team_id, week) DO UPDATE SET slots_json = excluded.slots_json, updated_at = excluded.updated_at`,
@@ -1199,6 +1265,30 @@ export class LeagueService {
     } catch (err) {
       if (isUniqueViolation(err)) throw conflict('That player was just picked up by someone else.');
       throw err;
+    }
+    if (dropPlayerId) await this.releaseFromOpenLineups(league, teamId, dropPlayerId, players);
+  }
+
+  /**
+   * A dropped player whose game hasn't started leaves this team's lineup for a week that's under
+   * way (game-time locks). Players who already played stay: those points are history.
+   */
+  private async releaseFromOpenLineups(league: LeagueRow, teamId: number, playerId: string, players: Map<string, PlayerInfo>) {
+    const { weeks, games } = await this.weeksWithGames(league);
+    for (const w of weeks.filter((x) => x.locked && !x.closed)) {
+      if (this.lockFor(league, w, games.get(w.week) ?? null, players)(playerId)) continue;
+      const row = await one<{ slots_json: string }>(this.db, 'SELECT slots_json FROM lineups WHERE team_id = $1 AND week = $2', [
+        teamId,
+        w.week,
+      ]);
+      const slots = row ? (JSON.parse(row.slots_json) as LineupSlots) : null;
+      if (!slots?.includes(playerId)) continue;
+      await this.db.query('UPDATE lineups SET slots_json = $1, updated_at = $2 WHERE team_id = $3 AND week = $4', [
+        JSON.stringify(slots.map((x) => (x === playerId ? null : x))),
+        nowIso(),
+        teamId,
+        w.week,
+      ]);
     }
   }
 
@@ -1849,7 +1939,9 @@ export class LeagueService {
     const team = await this.team(leagueId, teamId);
     const scoring = this.scoring(league);
     const players = await this.playersOrEmpty();
-    const { lineups, rosters, weeks } = await this.snapshotLockedWeeks(league, players);
+    const { weeks: allWeeks, games } = await this.weeksWithGames(league);
+    const { lineups, rosters, weeks } = await this.snapshotLockedWeeks(league, players, allWeeks);
+    // Projections for the week lineups are being set for (still open, even if some games have started).
     const next = nextWeek(weeks);
     const [{ stats }, proj] = await Promise.all([this.lockedWeekStats(league, weeks), this.projectedPoints(league, next, players)]);
     const rosterRows = rosters.get(teamId) ?? [];
@@ -1871,6 +1963,11 @@ export class LeagueService {
     const views: TeamWeekView[] = weeks.map((w) => {
       const { slots, explicit } = effective.get(w.week)!;
       slots.forEach(remember);
+      const weekGames = games.get(w.week) ?? null;
+      const everyone = new Set([...rosterRows.map((r) => r.player_id), ...slots.filter((x): x is string => x != null)]);
+      const isLocked = w.closed ? () => true : this.lockFor(league, w, weekGames, players);
+      const lockedIds = w.locked || weekGames ? [...everyone].filter(isLocked) : [];
+      const gamesByTeam = weekGames ? Object.fromEntries(weekGames.flatMap((g) => [[g.home, g], [g.away, g]])) : null;
       const points: Record<string, number> = {};
       if (w.locked) {
         const ids = new Set([...rosterRows.map((r) => r.player_id), ...slots.filter((s): s is string => s != null)]);
@@ -1886,7 +1983,20 @@ export class LeagueService {
         }
         projectedTotal = roundPoints(slots.reduce((s, id) => s + (id ? (projected![id] ?? 0) : 0), 0));
       }
-      return { week: w.week, label: w.label, locked: w.locked, slots, explicit, points, total, projected, projectedTotal };
+      return {
+        week: w.week,
+        label: w.label,
+        locked: w.locked,
+        closed: w.closed,
+        lockedIds,
+        games: gamesByTeam,
+        slots,
+        explicit,
+        points,
+        total,
+        projected,
+        projectedTotal,
+      };
     });
 
     return {
@@ -2166,6 +2276,7 @@ function waiverTurnTeam(row: WaiverRow): number | null {
 const UNAVAILABLE = new Set(['IR', 'Out', 'PUP', 'Sus', 'NA', 'DNR']);
 
 /** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+/** The week lineups are being set for: the first one still open (some games may have started). */
 function nextWeek(weeks: WeekInfo[]): number | null {
-  return weeks.find((w) => !w.locked)?.week ?? null;
+  return weeks.find((w) => !w.closed)?.week ?? null;
 }

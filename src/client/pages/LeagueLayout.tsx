@@ -178,7 +178,20 @@ function LeagueHeader({ league, onSignIn, onSwitch }: { league: LeagueDetail; on
   const lastLocked = [...league.weeks].reverse().find((w) => w.locked);
   // A week stays live (stats still moving) for a week after it locks.
   const live = lastLocked?.lockAt && Date.now() < Date.parse(lastLocked.lockAt) + 7 * 86_400_000 ? lastLocked : null;
-  const countdown = fmtCountdown(current?.lockAt ?? null);
+  // Game-time locks: before the week, count down to its first kickoff; once it's under way, to the next one.
+  const underway = current?.locked ?? false;
+  const target = underway ? (current?.nextLockAt ?? null) : (current?.lockAt ?? null);
+  const countdown = fmtCountdown(target);
+  const perGame = league.lockMode === 'game' && current != null && current.closeAt !== current.lockAt;
+  const heading = !current
+    ? ''
+    : underway
+      ? target
+        ? `${current.label} · next kickoff`
+        : `${current.label} · last games on`
+      : perGame
+        ? `${current.label} kicks off`
+        : `${current.label} lineups lock`;
 
   return (
     <div className="league-head">
@@ -203,11 +216,11 @@ function LeagueHeader({ league, onSignIn, onSwitch }: { league: LeagueDetail; on
         <div className="grow">
           {current ? (
             <>
-              <div className="small muted">{current.label} lineups lock</div>
+              <div className="small muted">{heading}</div>
               <div className="countdown">
-                {countdown === 'now' ? 'Any minute' : countdown ? `in ${countdown}` : 'Not scheduled'}
+                {underway && !target ? 'Lineups lock at kickoff' : countdown === 'now' ? 'Any minute' : countdown ? `in ${countdown}` : 'Not scheduled'}
                 <span className="muted small" style={{ fontWeight: 500, marginLeft: 8 }}>
-                  {current.lockAt ? fmtDateTime(current.lockAt) : ''}
+                  {target ? fmtDateTime(target) : ''}
                 </span>
               </div>
             </>

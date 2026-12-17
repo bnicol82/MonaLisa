@@ -62,6 +62,7 @@ export function PlayerRow({
   leading,
   trailing,
   extraMeta,
+  detail,
   onClick,
   state,
   label,
@@ -71,6 +72,8 @@ export function PlayerRow({
   leading?: ReactNode;
   trailing?: ReactNode;
   extraMeta?: ReactNode;
+  /** A line of its own under the position and team (e.g. this week's game). */
+  detail?: ReactNode;
   onClick?: () => void;
   state?: 'selected' | 'target' | 'dim';
   label?: string;
@@ -95,6 +98,7 @@ export function PlayerRow({
           <InjuryTag injury={player.injury} />
           {extraMeta}
         </span>
+        {detail && <span className="detail">{detail}</span>}
       </span>
       {stats.length > 0 && (
         <span className="player-stats">

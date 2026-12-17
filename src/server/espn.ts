@@ -7,12 +7,61 @@ import { one, type DB } from './db.js';
 import { HttpError, notFound } from './errors.js';
 import type { FetchJson } from './sleeper.js';
 import { espnTeam } from '../shared/nfl.js';
-import type { NewsFeed, NewsItem } from '../shared/types.js';
+import { espnWeek, gameRemaining } from '../shared/locks.js';
+import type { GameStatus, NewsFeed, NewsItem } from '../shared/types.js';
 
 const NEWS_TTL = 30 * 60_000;
 const ROSTER_TTL = 24 * 3_600_000;
 const MAX_ITEMS = 8;
 const SUMMARY_CHARS = 600;
+
+/** How long a scoreboard stays fresh: seconds while games are on, longer when nothing is close. */
+function scoreboardTtl(games: GameStatus[], now: number): number {
+  if (games.some((g) => g.state === 'in')) return 30_000;
+  const soon = games.some((g) => g.state === 'pre' && Date.parse(g.kickoff) - now < 3 * 3_600_000);
+  if (soon) return 60_000;
+  // Final scores stay put once every game of the week is over (stat fixes don't change them).
+  if (games.length && games.every((g) => g.state === 'post')) return 6 * 3_600_000;
+  return 30 * 60_000;
+}
+
+/** ESPN writes Washington as WSH; Sleeper (and Mona Lisa) as WAS. */
+const fromEspnTeam = (abbr: string) => (abbr === 'WSH' ? 'WAS' : abbr);
+
+interface RawEvent {
+  id?: string;
+  date?: string;
+  competitions?: {
+    status?: { period?: number; displayClock?: string; type?: { state?: string; shortDetail?: string } };
+    competitors?: { homeAway?: string; score?: string; team?: { abbreviation?: string } }[];
+  }[];
+}
+
+export function toGameStatus(e: RawEvent, week: number): GameStatus | null {
+  const c = e.competitions?.[0];
+  const kickoff = e.date ? Date.parse(e.date) : NaN;
+  const home = c?.competitors?.find((t) => t.homeAway === 'home');
+  const away = c?.competitors?.find((t) => t.homeAway === 'away');
+  const h = home?.team?.abbreviation;
+  const a = away?.team?.abbreviation;
+  if (!c || !Number.isFinite(kickoff) || !h || !a || [h, a].some((t) => t === 'TBD' || t === 'AFC' || t === 'NFC')) return null;
+  const raw = c.status?.type?.state;
+  const state: GameStatus['state'] = raw === 'in' || raw === 'post' ? raw : 'pre';
+  const detail = c.status?.type?.shortDetail ?? '';
+  const score = (v: string | undefined) => (state === 'pre' || v == null || v === '' ? null : Number(v));
+  return {
+    id: String(e.id ?? `${a}@${h}`),
+    week,
+    kickoff: new Date(kickoff).toISOString(),
+    state,
+    detail,
+    remaining: gameRemaining(state, c.status?.period ?? 0, c.status?.displayClock ?? '0:00', detail),
+    home: fromEspnTeam(h),
+    away: fromEspnTeam(a),
+    homeScore: score(home?.score),
+    awayScore: score(away?.score),
+  };
+}
 
 export const espnFetchJson: FetchJson = async (url) => {
   const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
@@ -154,6 +203,22 @@ export class EspnClient {
     return { items, moreUrl: team.url };
   }
 
+  /** Every game of a Mona Lisa week with kickoff times and live status. */
+  async scoreboard(season: number, week: number): Promise<GameStatus[]> {
+    const w = espnWeek(week);
+    return this.cached(
+      `espn:scoreboard:${season}:${w.seasonType}:${w.week}`,
+      (games: GameStatus[]) => scoreboardTtl(games, this.now()),
+      async () => {
+        const raw = (await this.fetchJson(
+          `${this.base}/site/v2/sports/football/nfl/scoreboard?dates=${season}&seasontype=${w.seasonType}&week=${w.week}`,
+        )) as { events?: RawEvent[] } | null;
+        return (raw?.events ?? []).map((e) => toGameStatus(e, week)).filter((g): g is GameStatus => g != null);
+      },
+      'Couldn’t reach ESPN for the NFL schedule right now.',
+    );
+  }
+
   /**
    * ESPN's id for a player who Sleeper has no ESPN id for (most of them), found by name on
    * their NFL team's ESPN roster (kept for a day).
@@ -181,9 +246,18 @@ export class EspnClient {
     return this.baseUrl.replace(/\/$/, '');
   }
 
-  private async cached<T>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
+  private async cached<T>(
+    key: string,
+    ttl: number | ((value: T) => number),
+    load: () => Promise<T>,
+    failure = 'Couldn’t reach ESPN for news right now.',
+  ): Promise<T> {
     const row = await one<{ value: string; fetched_at: number }>(this.db, 'SELECT value, fetched_at FROM cache WHERE key = $1', [key]);
-    if (row && this.now() - row.fetched_at < ttl) return JSON.parse(row.value) as T;
+    if (row) {
+      const value = JSON.parse(row.value) as T;
+      const fresh = typeof ttl === 'function' ? ttl(value) : ttl;
+      if (this.now() - row.fetched_at < fresh) return value;
+    }
     let pending = this.inflight.get(key) as Promise<T> | undefined;
     if (!pending) {
       pending = load();
@@ -199,7 +273,7 @@ export class EspnClient {
       return value;
     } catch {
       if (row) return JSON.parse(row.value) as T;
-      throw new HttpError(502, 'Couldn’t reach ESPN for news right now.');
+      throw new HttpError(502, failure);
     } finally {
       this.inflight.delete(key);
     }

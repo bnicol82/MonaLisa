@@ -119,14 +119,36 @@ async function freshDatabase(): Promise<DB> {
   return createPgDatabase(url.toString());
 }
 
-/** A stand-in for ESPN's news feeds. */
+/** One game on ESPN's scoreboard, as the API writes it. */
+function espnGame(id: string, date: string, away: string, home: string, state: 'pre' | 'in' | 'post' = 'pre', score: [number, number] = [0, 0]) {
+  return {
+    id,
+    date,
+    competitions: [
+      {
+        status: { period: state === 'in' ? 2 : state === 'post' ? 4 : 0, displayClock: state === 'in' ? '7:30' : '0:00', type: { state, shortDetail: state === 'post' ? 'Final' : state === 'in' ? '7:30 - 2nd' : 'Scheduled' } },
+        competitors: [
+          { homeAway: 'home', score: String(score[1]), team: { abbreviation: home } },
+          { homeAway: 'away', score: String(score[0]), team: { abbreviation: away } },
+        ],
+      },
+    ],
+  };
+}
+
+/** A stand-in for ESPN's news feeds and scoreboard. */
 function fakeEspn() {
   const calls: string[] = [];
   let down = false;
+  /** Scoreboard events by "seasontype:week"; weeks not listed come back empty. */
+  const scoreboards: Record<string, unknown[]> = {};
   const fetchJson = async (url: string) => {
     calls.push(url);
     if (down) throw new Error('ESPN is down');
     const u = new URL(url);
+    if (u.pathname.endsWith('/site/v2/sports/football/nfl/scoreboard')) {
+      return { events: scoreboards[`${u.searchParams.get('seasontype')}:${u.searchParams.get('week')}`] ?? [] };
+    }
     if (u.pathname.endsWith('/fantasy/v2/games/ffl/news/players') && u.searchParams.get('playerId') === '4040715') {
       return {
         feed: [
@@ -153,7 +175,7 @@ function fakeEspn() {
     }
     return null;
   };
-  return { fetchJson, calls, setDown: (v: boolean) => (down = v) };
+  return { fetchJson, calls, scoreboards, setDown: (v: boolean) => (down = v) };
 }
 
 async function setup(nowIso = '2026-12-17T12:00:00Z') {
@@ -315,6 +337,94 @@ describe('Mona Lisa API', () => {
     // Available-player search hides rostered players and retired ones.
     const avail = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
     expect(avail).toEqual(['QB3', 'QB4']);
+  });
+
+  it('locks each player at his own kickoff', async () => {
+    const { app, espnFake, setNow } = await setup();
+    // Week 16: Chiefs Thursday night, Bills Sunday afternoon, Eagles Monday night; the Lions are on bye.
+    espnFake.scoreboards['2:16'] = [
+      espnGame('1', '2026-12-25T01:15Z', 'DEN', 'KC'),
+      espnGame('2', '2026-12-27T18:00Z', 'NE', 'BUF'),
+      espnGame('3', '2026-12-29T01:15Z', 'DAL', 'PHI'),
+    ];
+    const c = request.agent(app);
+    const m = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    await c.patch(base).send({ benchSlots: 1, waivers: { mode: 'open' } }).expect(200);
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => !t.isCommissioner)!.id;
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    const picks: [request.Agent, string][] = [
+      [c, 'QB1'], [m, 'QB2'], [m, 'RB2'], [c, 'K1'], [c, 'PHI'], [m, 'WR2'], [m, 'TE2'], [c, 'DET'], [c, 'K2'], [m, 'K3'],
+    ];
+    for (const [agent, playerId] of picks) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'PHI', 'DET'] }).expect(200);
+    await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'RB2', 'WR2', 'TE2'] }).expect(200);
+
+    // The week starts at the first kickoff and stays open until the last one.
+    let league = (await c.get(base)).body;
+    expect(league.lockMode).toBe('game');
+    expect(league.weeks[0]).toMatchObject({
+      week: 16, lockAt: '2026-12-25T01:15:00.000Z', closeAt: '2026-12-29T01:15:00.000Z', locked: false, closed: false,
+    });
+
+    // Saturday: the Chiefs have played; the Bills, Eagles and the Lions' bye haven't locked.
+    setNow('2026-12-26T12:00:00Z');
+    league = (await c.get(base)).body;
+    expect(league.currentWeek).toBe(16);
+    expect(league.weeks[0]).toMatchObject({ locked: true, closed: false, nextLockAt: '2026-12-27T18:00:00.000Z' });
+    let team = (await c.get(`${base}/teams/${C}`)).body;
+    let w16 = team.weeks.find((w: { week: number }) => w.week === 16);
+    expect(w16).toMatchObject({ locked: true, closed: false, lockedIds: ['QB1'] });
+    expect(w16.games.KC).toMatchObject({ home: 'KC', away: 'DEN', kickoff: '2026-12-25T01:15:00.000Z' });
+    expect(w16.games.DET).toBeUndefined();
+    expect(w16.projected).not.toBeNull();
+    // QB1 already played: he can't be benched. The Sunday kicker can be swapped for the bench kicker.
+    const benched = await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: [null, 'K1', 'PHI', 'DET'] }).expect(409);
+    expect(benched.body.error).toMatch(/QB Player1.*game has started/);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K2', 'PHI', 'DET'] }).expect(200);
+    // Nor can a Chiefs starter be benched for a kicker who hasn't played.
+    await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'RB2', 'WR2', 'K3'] }).expect(409);
+
+    // Dropping the Lions (on bye, so not locked) clears his spot; the Bills defense can take it before Sunday.
+    await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'BUF', dropPlayerId: 'DET' }).expect(200);
+    w16 = (await c.get(`${base}/teams/${C}`)).body.weeks.find((w: { week: number }) => w.week === 16);
+    expect(w16.slots).toEqual(['QB1', 'K2', 'PHI', null]);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K2', 'PHI', 'BUF'] }).expect(200);
+    // Dropping a player who already played keeps him (and his points) in this week's lineup.
+    await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'QB3', dropPlayerId: 'QB1' }).expect(200);
+    team = (await c.get(`${base}/teams/${C}`)).body;
+    w16 = team.weeks.find((w: { week: number }) => w.week === 16);
+    expect(w16.slots).toEqual(['QB1', 'K2', 'PHI', 'BUF']);
+    expect(w16.points.QB1).toBe(22);
+    // ...and the rest of the lineup can still change around him.
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'PHI', 'BUF'] }).expect(200);
+    expect(team.weeks.find((w: { week: number }) => w.week === 17).slots).toEqual([null, 'K2', 'PHI', 'BUF']);
+
+    // All at once: the whole week is locked now that it has started.
+    await c.patch(base).send({ lockMode: 'week' }).expect(200);
+    expect((await c.get(base)).body.weeks[0]).toMatchObject({ locked: true, closed: true });
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K2', 'PHI', 'BUF'] }).expect(409);
+    await c.patch(base).send({ lockMode: 'game' }).expect(200);
+
+    // Monday: the Bills have played too; the Eagles haven't.
+    setNow('2026-12-28T20:00:00Z');
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'K2', 'BUF'] }).expect(409);
+    // Locked players can't change spots either.
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'BUF', 'PHI'] }).expect(409);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', null, 'BUF'] }).expect(200);
+
+    // After the last kickoff the week is closed and the next week is current.
+    setNow('2026-12-29T02:00:00Z');
+    league = (await c.get(base)).body;
+    expect(league.weeks[0]).toMatchObject({ locked: true, closed: true });
+    expect(league.currentWeek).toBe(17);
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'PHI', 'BUF'] }).expect(409);
   });
 
   it('lets managers customize their team: logo, photo, color and motto', async () => {
