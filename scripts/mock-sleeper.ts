@@ -28,7 +28,19 @@ for (const [pos, n] of Object.entries(counts)) {
       active: true,
       status: 'Active',
       injury_status: i % 11 === 3 ? 'Questionable' : null,
-      search_rank: rank++,
+      injury_body_part: i % 11 === 3 ? 'Ankle' : null,
+      practice_participation: i % 11 === 3 ? 'Limited' : null,
+      search_rank: rank,
+      number: 1 + ((rank * 7) % 98),
+      age: 22 + (rank % 11),
+      years_exp: rank % 10,
+      height: String(68 + (rank % 9)),
+      weight: String(185 + (rank % 60)),
+      college: ['Florence State', 'Venice Tech', 'Milan A&M', 'Siena'][rank % 4],
+      depth_chart_position: pos,
+      depth_chart_order: 1 + (i % 3),
+      news_updated: Date.now() - (rank % 20) * 3_600_000,
+      espn_id: String(4_000_000 + rank++),
     };
   }
 }
@@ -106,6 +118,12 @@ function route(path: string): unknown {
   if (path === `/v1/league/${league.league_id}`) return league;
   if (path === `/v1/league/${league.league_id}/users`) return users;
   if (path === `/v1/league/${league.league_id}/rosters`) return users.map((u, i) => ({ roster_id: i + 1, owner_id: u.user_id, players: [] }));
+  const trending = /^\/v1\/players\/nfl\/trending\/(add|drop)$/.exec(path);
+  if (trending) {
+    const ids = Object.keys(players).filter((id) => id.startsWith('1'));
+    const start = trending[1] === 'add' ? 0 : 40;
+    return ids.slice(start, start + 12).map((player_id, i) => ({ player_id, count: Math.round(900_000 / (i + 1)) }));
+  }
   const stats = /^\/v1\/stats\/nfl\/(regular|post)\/\d+\/(\d+)$/.exec(path);
   if (stats) return weekStats(stats[1], stats[2]);
   const projections = /^\/v1\/projections\/nfl\/(regular|post)\/\d+\/(\d+)$/.exec(path);

@@ -18,7 +18,7 @@ import {
 } from '../shared/scoring.js';
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
-import { shuffle, snakeOrder } from '../shared/draft.js';
+import { MAX_PICK_SECONDS, MIN_PICK_SECONDS, chooseAutopick, shuffle, snakeOrder } from '../shared/draft.js';
 import type {
   ChatResponse,
   DraftState,
@@ -33,6 +33,7 @@ import type {
   TeamSummary,
   TeamWeekScore,
   TeamWeekView,
+  TrendingResponse,
   WeekInfo,
 } from '../shared/types.js';
 
@@ -54,6 +55,9 @@ export interface LeagueRow {
   allow_free_agency: number;
   draft_status: DraftStatus;
   created_at: string;
+  pick_seconds: number | null;
+  pick_started_at: string | null;
+  draft_paused_at: string | null;
 }
 
 export interface TeamRow {
@@ -678,12 +682,16 @@ export class LeagueService {
   // ------------------------------------------------------------------ draft
 
   async draftState(leagueId: string): Promise<DraftState> {
-    const league = await this.league(leagueId);
+    let league = await this.league(leagueId);
+    if (this.clockExpired(league)) {
+      await this.autopick(league);
+      league = await this.league(leagueId);
+    }
     const rounds = rosterSize(league.bench_slots);
     const [teams, picks, all] = await Promise.all([
       this.teams(leagueId),
-      this.db.query<{ pick_no: number; team_id: number; player_id: string; made_at: string }>(
-        'SELECT pick_no, team_id, player_id, made_at FROM draft_picks WHERE league_id = $1 ORDER BY pick_no',
+      this.db.query<{ pick_no: number; team_id: number; player_id: string; made_at: string; auto: number }>(
+        'SELECT pick_no, team_id, player_id, made_at, auto FROM draft_picks WHERE league_id = $1 ORDER BY pick_no',
         [leagueId],
       ),
       this.playersOrEmpty(),
@@ -706,10 +714,94 @@ export class LeagueService {
         teamId: p.team_id,
         playerId: p.player_id,
         madeAt: p.made_at,
+        auto: p.auto === 1,
       })),
       onClock: next ? { pickNo: next.pickNo, round: next.round, teamId: next.teamId } : null,
       players,
+      pickSeconds: league.pick_seconds,
+      paused: league.draft_status === 'drafting' && league.draft_paused_at != null,
+      clockLeftMs: next ? this.clockLeftMs(league) : null,
     };
+  }
+
+  /** Time left on the current pick (frozen while paused), or null when there's no clock. */
+  private clockLeftMs(league: LeagueRow): number | null {
+    if (league.pick_seconds == null || league.pick_started_at == null) return null;
+    const deadline = Date.parse(league.pick_started_at) + league.pick_seconds * 1000;
+    const at = league.draft_paused_at != null ? Date.parse(league.draft_paused_at) : this.now().getTime();
+    return Math.max(0, deadline - at);
+  }
+
+  private clockExpired(league: LeagueRow): boolean {
+    return league.draft_status === 'drafting' && league.draft_paused_at == null && this.clockLeftMs(league) === 0;
+  }
+
+  /**
+   * Make the pick for a team whose clock ran out. There is no background worker on Vercel,
+   * so this runs when anyone loads the draft (the draft room polls every few seconds). The
+   * league row is locked so two requests can't both pick, and the next team gets a full
+   * clock from now.
+   */
+  private async autopick(seen: LeagueRow): Promise<void> {
+    try {
+      const [players, weeks] = await Promise.all([this.players(), this.weeks(seen)]);
+      const proj = await this.projectedPoints(seen, nextWeek(weeks), players);
+      await this.db.tx(async (q) => {
+        const league = await one<LeagueRow>(q, 'SELECT * FROM leagues WHERE id = $1 FOR UPDATE', [seen.id]);
+        if (!league || !this.clockExpired(league)) return; // someone else just picked
+        const teams = await this.teams(league.id, q);
+        const picks = await q.query<{ team_id: number; player_id: string }>(
+          'SELECT team_id, player_id FROM draft_picks WHERE league_id = $1 ORDER BY pick_no',
+          [league.id],
+        );
+        const slots = snakeOrder(
+          teams.map((t) => t.id),
+          rosterSize(league.bench_slots),
+        );
+        const slot = slots[picks.length];
+        if (!slot) return;
+        const owned = new Set(
+          (await q.query<{ player_id: string }>('SELECT player_id FROM roster_players WHERE league_id = $1', [league.id])).map(
+            (r) => r.player_id,
+          ),
+        );
+        const entry = (p: PlayerInfo): RosterEntry => ({ playerId: p.id, positions: p.positions, rank: p.rank });
+        const roster = picks
+          .filter((p) => p.team_id === slot.teamId)
+          .map((p) => players.get(p.player_id))
+          .filter((p): p is PlayerInfo => p != null)
+          .map(entry);
+        const byValue = (a: PlayerInfo, b: PlayerInfo) =>
+          (proj.get(b.id) ?? 0) - (proj.get(a.id) ?? 0) || (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name);
+        const pool = [...players.values()].filter(
+          (p) => p.team && !owned.has(p.id) && p.positions.some((pos) => (POSITIONS as readonly string[]).includes(pos)),
+        );
+        const healthy = pool.filter((p) => !UNAVAILABLE.has(p.injury ?? ''));
+        const candidates = (healthy.length ? healthy : pool).sort(byValue).map(entry);
+        const choice = chooseAutopick(roster, candidates);
+        if (!choice) return;
+        const at = this.now().toISOString();
+        await q.query('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at, auto) VALUES ($1, $2, $3, $4, $5, 1)', [
+          league.id,
+          slot.pickNo,
+          slot.teamId,
+          choice.playerId,
+          at,
+        ]);
+        await q.query(
+          `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, 'draft', $4)`,
+          [league.id, slot.teamId, choice.playerId, at],
+        );
+        if (slot.pickNo >= slots.length) {
+          await q.query(`UPDATE leagues SET draft_status = 'complete', pick_started_at = NULL WHERE id = $1`, [league.id]);
+        } else {
+          await q.query('UPDATE leagues SET pick_started_at = $1 WHERE id = $2', [at, league.id]);
+        }
+      });
+    } catch (err) {
+      // Never fail a draft read over this; the next poll tries again.
+      if (!isUniqueViolation(err)) console.warn('Autopick failed:', (err as Error).message);
+    }
   }
 
   async setDraftOrder(leagueId: string, actor: Actor, order: number[] | 'random'): Promise<void> {
@@ -739,27 +831,37 @@ export class LeagueService {
       // Bench size follows the real league size unless the commissioner fixed it.
       const bench = league.bench_auto === 1 ? defaultBenchSlots(teams.length) : league.bench_slots;
       const started = await q.query(
-        `UPDATE leagues SET draft_status = 'drafting', bench_slots = $1 WHERE id = $2 AND draft_status = 'pre' RETURNING id`,
-        [bench, leagueId],
+        `UPDATE leagues SET draft_status = 'drafting', bench_slots = $1, pick_started_at = $2, draft_paused_at = NULL
+         WHERE id = $3 AND draft_status = 'pre' RETURNING id`,
+        [bench, this.now().toISOString(), leagueId],
       );
       if (started.length === 0) throw conflict('The draft has already started.');
     });
   }
 
-  async makePick(leagueId: string, actor: Actor, playerId: string): Promise<void> {
+  /**
+   * Draft `playerId` for the team on the clock. `expectedPickNo` is the pick the manager was
+   * looking at; if the clock ran out (or the commissioner picked) first, it's refused rather
+   * than landing on the next team's pick.
+   */
+  async makePick(leagueId: string, actor: Actor, playerId: string, expectedPickNo?: number): Promise<void> {
     if (actor.teamId == null) throw forbidden('Sign in to your team first.');
     const league = await this.league(leagueId);
     if (league.draft_status !== 'drafting') throw conflict('The draft isn’t running.');
     const state = await this.draftState(leagueId);
     const clock = state.onClock;
     if (!clock) throw conflict('The draft is over.');
+    if (expectedPickNo != null && clock.pickNo !== expectedPickNo) {
+      throw conflict('That pick was already made (the clock may have run out). The board is up to date now.');
+    }
+    if (state.paused) throw conflict('The draft is paused.');
     if (clock.teamId !== actor.teamId && !actor.isCommissioner) throw forbidden('It’s not your pick.');
     const players = await this.players();
     if (!players.has(playerId)) throw badRequest('Unknown player.');
     const total = state.rounds * state.order.length;
     try {
       await this.db.tx(async (q) => {
-        const at = nowIso();
+        const at = this.now().toISOString();
         // The primary keys stop a pick slot or a player from being used twice, even if two picks race.
         await q.query('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at) VALUES ($1, $2, $3, $4, $5)', [
           leagueId,
@@ -772,7 +874,11 @@ export class LeagueService {
           `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, 'draft', $4)`,
           [leagueId, clock.teamId, playerId, at],
         );
-        if (clock.pickNo >= total) await q.query(`UPDATE leagues SET draft_status = 'complete' WHERE id = $1`, [leagueId]);
+        if (clock.pickNo >= total) {
+          await q.query(`UPDATE leagues SET draft_status = 'complete', pick_started_at = NULL WHERE id = $1`, [leagueId]);
+        } else {
+          await q.query('UPDATE leagues SET pick_started_at = $1 WHERE id = $2', [at, leagueId]);
+        }
       });
     } catch (err) {
       if (isUniqueViolation(err)) throw conflict('That pick was just made, or that player is already taken — refresh and try again.');
@@ -793,13 +899,76 @@ export class LeagueService {
     if (league.draft_status === 'complete' && (await one(this.db, 'SELECT 1 FROM transactions WHERE league_id = $1', [leagueId]))) {
       throw conflict('Players have moved since the draft ended, so picks can’t be undone.');
     }
+    const now = this.now().toISOString();
     await this.db.tx(async (q) => {
       await q.query('DELETE FROM draft_picks WHERE league_id = $1 AND pick_no = $2', [leagueId, last.pick_no]);
       await q.query(
         `DELETE FROM roster_players WHERE league_id = $1 AND team_id = $2 AND player_id = $3 AND acquired_via = 'draft'`,
         [leagueId, last.team_id, last.player_id],
       );
-      await q.query(`UPDATE leagues SET draft_status = 'drafting' WHERE id = $1`, [leagueId]);
+      // The team gets a full clock back (still frozen if the draft is paused).
+      await q.query(
+        `UPDATE leagues SET draft_status = 'drafting', pick_started_at = $1,
+           draft_paused_at = CASE WHEN draft_paused_at IS NULL THEN NULL ELSE $1 END
+         WHERE id = $2`,
+        [now, leagueId],
+      );
+    });
+  }
+
+  /** Seconds per pick, or null for no clock. Changing it mid-draft restarts the current pick's clock. */
+  async setPickClock(leagueId: string, actor: Actor, seconds: number | null): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    if (seconds != null && (!Number.isInteger(seconds) || seconds < MIN_PICK_SECONDS || seconds > MAX_PICK_SECONDS)) {
+      throw badRequest(`The pick clock must be between ${MIN_PICK_SECONDS} seconds and 24 hours.`);
+    }
+    const league = await this.league(leagueId);
+    if (league.draft_status === 'complete') throw conflict('The draft is over.');
+    const now = this.now().toISOString();
+    await this.db.query(
+      `UPDATE leagues SET pick_seconds = $1,
+         pick_started_at = CASE WHEN draft_status = 'drafting' THEN $2 ELSE pick_started_at END,
+         draft_paused_at = CASE WHEN draft_paused_at IS NULL THEN NULL ELSE $2 END
+       WHERE id = $3`,
+      [seconds, now, leagueId],
+    );
+  }
+
+  /** Pause stops picks and freezes the clock; resuming gives back the time that was left. */
+  async pauseDraft(leagueId: string, actor: Actor, paused: boolean): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'drafting') throw conflict('The draft isn’t running.');
+    const now = this.now();
+    if (paused && league.draft_paused_at == null) {
+      await this.db.query('UPDATE leagues SET draft_paused_at = $1 WHERE id = $2 AND draft_paused_at IS NULL', [now.toISOString(), leagueId]);
+    } else if (!paused && league.draft_paused_at != null) {
+      const pausedFor = Math.max(0, now.getTime() - Date.parse(league.draft_paused_at));
+      const started = league.pick_started_at ? Date.parse(league.pick_started_at) + pausedFor : now.getTime();
+      await this.db.query('UPDATE leagues SET draft_paused_at = NULL, pick_started_at = $1 WHERE id = $2', [
+        new Date(started).toISOString(),
+        leagueId,
+      ]);
+    }
+  }
+
+  /**
+   * Start over: clear every pick, roster, lineup and add/drop and go back to the draft lobby.
+   * The draft order, pick clock and teams stay. A finished draft can't be reset once a week
+   * has locked, because those lineups have been scored.
+   */
+  async resetDraft(leagueId: string, actor: Actor): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const league = await this.league(leagueId);
+    if (league.draft_status === 'pre') throw conflict('The draft hasn’t started.');
+    const locked = league.draft_status === 'complete' ? (await this.weeks(league)).find((w) => w.locked) : undefined;
+    if (locked) throw conflict(`${locked.label} has already been played, so the draft can’t be reset.`);
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM draft_picks WHERE league_id = $1', [leagueId]);
+      await q.query('DELETE FROM roster_players WHERE league_id = $1', [leagueId]);
+      await q.query('DELETE FROM lineups WHERE team_id IN (SELECT id FROM teams WHERE league_id = $1)', [leagueId]);
+      await q.query('DELETE FROM transactions WHERE league_id = $1', [leagueId]);
+      await q.query(`UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL WHERE id = $1`, [leagueId]);
     });
   }
 
@@ -844,7 +1013,9 @@ export class LeagueService {
             [leagueId, teamId, addPlayerId, at],
           );
         }
-        const type = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
+        const kind = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
+        // Moves the commissioner makes on someone else's roster are labeled in the league feed.
+        const type = actor.isCommissioner && actor.teamId !== teamId ? `commish_${kind}` : kind;
         await q.query(
           'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
           [leagueId, teamId, type, addPlayerId, dropPlayerId, at],
@@ -936,6 +1107,11 @@ export class LeagueService {
       ]),
     ]);
     const scoring = this.scoring(league);
+    const [profile, adds, drops] = await Promise.all([
+      this.sleeper.getPlayerProfile(playerId).catch(() => null),
+      this.sleeper.getTrending('add').catch(() => []),
+      this.sleeper.getTrending('drop').catch(() => []),
+    ]);
     return {
       player,
       teamId: owner?.team_id ?? null,
@@ -946,7 +1122,31 @@ export class LeagueService {
         points: w.locked ? computePoints(stats.get(w.week)?.[playerId], scoring, player.positions) : null,
         projected: w.week === next ? (proj.get(playerId) ?? null) : null,
       })),
+      profile,
+      trend: {
+        adds: adds.find((t) => t.playerId === playerId)?.count ?? null,
+        drops: drops.find((t) => t.playerId === playerId)?.count ?? null,
+      },
     };
+  }
+
+  /** Sleeper's most added and dropped players today, with who rosters them in this league. */
+  async trending(leagueId: string): Promise<TrendingResponse> {
+    const [players, owners, adds, drops] = await Promise.all([
+      this.players(),
+      this.db.query<{ player_id: string; team_id: number }>('SELECT player_id, team_id FROM roster_players WHERE league_id = $1', [
+        leagueId,
+      ]),
+      this.sleeper.getTrending('add'),
+      this.sleeper.getTrending('drop'),
+    ]);
+    const owner = new Map(owners.map((r) => [r.player_id, r.team_id]));
+    const resolve = (list: { playerId: string; count: number }[]) =>
+      list.flatMap((t) => {
+        const player = players.get(t.playerId);
+        return player ? [{ player, count: t.count, teamId: owner.get(t.playerId) ?? null }] : [];
+      });
+    return { adds: resolve(adds).slice(0, 15), drops: resolve(drops).slice(0, 15) };
   }
 
   // ------------------------------------------------------------ projections
@@ -1218,6 +1418,9 @@ export class LeagueService {
 }
 
 /** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+/** Sleeper injury statuses that mean a player won't play; autopick skips them. */
+const UNAVAILABLE = new Set(['IR', 'Out', 'PUP', 'Sus', 'NA', 'DNR']);
+
 function nextWeek(weeks: WeekInfo[]): number | null {
   return weeks.find((w) => !w.locked)?.week ?? null;
 }

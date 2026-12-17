@@ -13,6 +13,10 @@ function fakeSleeper() {
   ['QB', 'RB', 'WR', 'TE'].forEach((pos, p) => {
     for (let i = 1; i <= 4; i++) add(`${pos}${i}`, pos, `Player${i}`, pos, 'KC', p * 10 + i);
   });
+  Object.assign(players['QB3'] as object, {
+    injury_status: 'Questionable', injury_body_part: 'Ankle', injury_notes: 'Sprain', practice_participation: 'Limited',
+    depth_chart_position: 'QB', depth_chart_order: 1, age: 27, years_exp: 5, number: 9, height: '74', weight: '220', espn_id: 4040715,
+  });
   for (let i = 1; i <= 4; i++) add(`K${i}`, 'Kicker', `${i}`, 'K', 'BUF', 100 + i);
   ['KC', 'BUF', 'PHI', 'DET'].forEach((t, i) => {
     players[t] = { first_name: t, last_name: 'Defense', position: 'DEF', fantasy_positions: ['DEF'], team: t, active: true, search_rank: 200 + i };
@@ -50,6 +54,8 @@ function fakeSleeper() {
         { roster_id: 3, owner_id: 'u3', players: [] },
       ];
     }
+    if (path === '/players/nfl/trending/add') return [{ player_id: 'QB3', count: 120_000 }, { player_id: 'ghost', count: 5 }];
+    if (path === '/players/nfl/trending/drop') return [{ player_id: 'RB1', count: 4_000 }];
     if (path === '/projections/nfl/regular/2026/16') {
       return { QB3: { pass_yd: 200, pass_td: 3 }, QB1: { pass_yd: 100 }, RB1: { rush_yd: 50 } };
     }
@@ -209,6 +215,8 @@ describe('Mona Lisa API', () => {
     expect(mRow.weeks[16]).toBe(10);
     expect(cRow.rank).toBe(1);
     expect(scores.weeks.find((w: { week: number }) => w.week === 16)).toMatchObject({ locked: true, live: true });
+    // A finished draft can't be reset once a week has been scored.
+    await c.post(`/api/leagues/${leagueId}/draft/reset`).send({}).expect(409);
 
     // Week 17 carries the week 16 lineup forward automatically.
     const team = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`).expect(200)).body;
@@ -227,9 +235,106 @@ describe('Mona Lisa API', () => {
     const tx = (await c.get(`/api/leagues/${leagueId}/transactions`)).body;
     expect(tx.transactions[0]).toMatchObject({ type: 'add_drop', addPlayerId: 'WR1', dropPlayerId: 'RB1' });
 
+    // The commissioner can edit any roster; those moves are labeled. Managers can't touch other rosters.
+    await m.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, dropPlayerId: 'K1' }).expect(403);
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: mTeam, addPlayerId: 'RB3' }).expect(409); // full
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: mTeam, dropPlayerId: 'TE2' }).expect(200);
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: mTeam, addPlayerId: 'RB3' }).expect(200);
+    const moves = (await c.get(`/api/leagues/${leagueId}/transactions`)).body.transactions;
+    expect(moves.slice(0, 2)).toMatchObject([
+      { type: 'commish_add', teamId: mTeam, addPlayerId: 'RB3' },
+      { type: 'commish_drop', teamId: mTeam, dropPlayerId: 'TE2' },
+    ]);
+    expect((await m.get(`/api/leagues/${leagueId}/teams/${mTeam}`)).body.roster.map((p: { id: string }) => p.id)).toContain('RB3');
+
     // Available-player search hides rostered players and retired ones.
     const avail = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
     expect(avail).toEqual(['QB3', 'QB4']);
+  });
+
+  it('runs a timed draft: clock, autopick, pause, and reset', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const at = (seconds: number) => setNow(new Date(Date.parse('2026-12-17T12:00:00Z') + seconds * 1000).toISOString());
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const detail = (await c.get(`/api/leagues/${leagueId}`)).body;
+    await c.patch(`/api/leagues/${leagueId}`).send({ benchSlots: 0 }).expect(200);
+    const m = request.agent(app);
+    await m.post(`/api/join/${detail.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const teams = (await c.get(`/api/leagues/${leagueId}`)).body.teams as { id: number; isCommissioner: boolean }[];
+    const cTeam = teams.find((t) => t.isCommissioner)!.id;
+    const mTeam = teams.find((t) => !t.isCommissioner)!.id;
+    const draft = async () => (await request(app).get(`/api/leagues/${leagueId}/draft`).expect(200)).body;
+
+    // Only the commissioner sets the clock, within limits.
+    await m.post(`/api/leagues/${leagueId}/draft/clock`).send({ pickSeconds: 60 }).expect(403);
+    await c.post(`/api/leagues/${leagueId}/draft/clock`).send({ pickSeconds: 5 }).expect(400);
+    let d = (await c.post(`/api/leagues/${leagueId}/draft/clock`).send({ pickSeconds: 60 }).expect(200)).body;
+    expect(d).toMatchObject({ status: 'pre', pickSeconds: 60, paused: false, clockLeftMs: null });
+
+    await c.post(`/api/leagues/${leagueId}/draft/order`).send({ order: [cTeam, mTeam] }).expect(200);
+    d = (await c.post(`/api/leagues/${leagueId}/draft/start`).send({}).expect(200)).body;
+    expect(d.clockLeftMs).toBe(60_000);
+    at(30);
+    expect((await draft()).clockLeftMs).toBe(30_000);
+
+    // A pick restarts the clock for the next team.
+    await c.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'QB1', pickNo: 1 }).expect(200);
+    d = await draft();
+    expect(d.onClock).toMatchObject({ pickNo: 2, teamId: mTeam });
+    expect(d.clockLeftMs).toBe(60_000);
+
+    // The clock runs out: the next look at the draft makes the pick (best projection: QB3).
+    at(91);
+    d = await draft();
+    expect(d.picks[1]).toMatchObject({ pickNo: 2, teamId: mTeam, playerId: 'QB3', auto: true });
+    expect(d.picks[0].auto).toBe(false);
+    expect(d.onClock).toMatchObject({ pickNo: 3, teamId: mTeam });
+    expect(d.clockLeftMs).toBe(60_000);
+    // A pick aimed at the expired slot is refused instead of taking the next one.
+    await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 2 }).expect(409);
+
+    // Pausing stops picks and freezes the clock.
+    await m.post(`/api/leagues/${leagueId}/draft/pause`).send({ paused: true }).expect(403);
+    d = (await c.post(`/api/leagues/${leagueId}/draft/pause`).send({ paused: true }).expect(200)).body;
+    expect(d.paused).toBe(true);
+    at(91 + 600);
+    d = await draft();
+    expect(d.picks).toHaveLength(2);
+    expect(d.clockLeftMs).toBe(60_000);
+    await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 3 }).expect(409);
+    d = (await c.post(`/api/leagues/${leagueId}/draft/pause`).send({ paused: false }).expect(200)).body;
+    expect(d).toMatchObject({ paused: false, clockLeftMs: 60_000 });
+    at(91 + 600 + 20);
+    expect((await draft()).clockLeftMs).toBe(40_000);
+    await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 3 }).expect(200);
+
+    // The commissioner's clock runs out too; autopick fills an open starting spot (RB1, not a QB).
+    at(91 + 600 + 20 + 60);
+    d = await draft();
+    expect(d.picks[3]).toMatchObject({ pickNo: 4, teamId: cTeam, playerId: 'RB1', auto: true });
+
+    // Turning the clock off mid-draft stops autopicks.
+    d = (await c.post(`/api/leagues/${leagueId}/draft/clock`).send({ pickSeconds: null }).expect(200)).body;
+    expect(d.clockLeftMs).toBeNull();
+    at(86_400);
+    expect((await draft()).picks).toHaveLength(4);
+
+    // Reset: back to the lobby with empty rosters; order and clock setting stay.
+    await c.post(`/api/leagues/${leagueId}/draft/clock`).send({ pickSeconds: 90 }).expect(200);
+    await m.post(`/api/leagues/${leagueId}/draft/reset`).send({}).expect(403);
+    d = (await c.post(`/api/leagues/${leagueId}/draft/reset`).send({}).expect(200)).body;
+    expect(d).toMatchObject({ status: 'pre', picks: [], onClock: null, pickSeconds: 90, paused: false, clockLeftMs: null, order: [cTeam, mTeam] });
+    expect((await c.get(`/api/leagues/${leagueId}`)).body.draftStatus).toBe('pre');
+    const qbs = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
+    expect(qbs).toEqual(['QB1', 'QB2', 'QB3', 'QB4']);
+    const team = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`)).body;
+    expect(team.roster).toHaveLength(0);
+    await c.post(`/api/leagues/${leagueId}/draft/reset`).send({}).expect(409);
+
+    // And the draft can start again.
+    d = (await c.post(`/api/leagues/${leagueId}/draft/start`).send({}).expect(200)).body;
+    expect(d).toMatchObject({ status: 'drafting', picks: [], clockLeftMs: 90_000 });
   });
 
   it('projects points in league scoring and shows player details', async () => {
@@ -253,6 +358,16 @@ describe('Mona Lisa API', () => {
     expect(qb3.teamId).toBeNull();
     expect(qb3.weeks[0]).toMatchObject({ week: 16, locked: false, points: null, projected: 26 });
     expect(qb3.weeks[1]).toMatchObject({ week: 17, projected: null });
+    // Status and bio details from Sleeper, plus today's trend.
+    expect(qb3.player.injury).toBe('Questionable');
+    expect(qb3.profile).toMatchObject({
+      injuryBodyPart: 'Ankle', injuryNotes: 'Sprain', practice: 'Limited', depthChart: 'QB1', age: 27, yearsExp: 5, number: 9, heightIn: 74, weightLb: 220, espnId: '4040715', college: null,
+    });
+    expect(qb3.trend).toEqual({ adds: 120_000, drops: null });
+    expect((await c.get(`/api/leagues/${leagueId}/players/QB1`)).body.profile).toBeNull();
+    const trending = (await c.get(`/api/leagues/${leagueId}/trending`).expect(200)).body;
+    expect(trending.adds.map((t: { player: { id: string }; count: number }) => [t.player.id, t.count])).toEqual([['QB3', 120_000]]);
+    expect(trending.drops[0]).toMatchObject({ player: { id: 'RB1' }, count: 4_000 });
     await c.get(`/api/leagues/${leagueId}/players/nobody`).expect(404);
 
     const teams = (await c.get(`/api/leagues/${leagueId}`)).body.teams as { id: number; isCommissioner: boolean }[];

@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
+import { ExternalLink } from 'lucide-react';
 import { useApi } from '../hooks';
-import type { LeagueDetail, PlayerDetail, PlayerInfo } from '../../shared/types';
+import type { LeagueDetail, PlayerDetail, PlayerInfo, PlayerProfile } from '../../shared/types';
 import { weekShortLabel } from '../../shared/weeks';
-import { fmtPts1 } from '../format';
+import { fmtAgo, fmtCount, fmtHeight, fmtPts1, fmtSeason } from '../format';
 import { Sheet } from './Sheet';
 import { Headshot, InjuryTag } from './PlayerRow';
 import { ErrorNote, Loading, PosBadge, TeamAvatar } from './ui';
@@ -56,6 +57,13 @@ export function PlayerSheet({
 
           {detail.data && (
             <>
+              <PlayerStatus player={player} profile={detail.data.profile} />
+              {(detail.data.trend.adds != null || detail.data.trend.drops != null) && (
+                <div className="ps-trend">
+                  {detail.data.trend.adds != null && <span>🔥 Added {fmtCount(detail.data.trend.adds)} times on Sleeper today</span>}
+                  {detail.data.trend.drops != null && <span>📉 Dropped {fmtCount(detail.data.trend.drops)} times on Sleeper today</span>}
+                </div>
+              )}
               <div className="ps-weeks">
                 {detail.data.weeks.map((w) => (
                   <div key={w.week} className={`ps-week ${w.projected != null ? 'proj' : ''}`} title={w.label}>
@@ -70,6 +78,23 @@ export function PlayerSheet({
                   {fmtPts1(total)} points in {scored.length} scored week{scored.length === 1 ? '' : 's'} · avg {fmtPts1(total / scored.length)}
                 </p>
               )}
+              <div className="ps-links">
+                {detail.data.profile?.newsUpdated != null && <span className="faint">Status from Sleeper · updated {fmtAgo(detail.data.profile.newsUpdated)}</span>}
+                <span className="row wrap">
+                  {detail.data.profile?.espnId && (
+                    <a href={`https://www.espn.com/nfl/player/_/id/${detail.data.profile.espnId}`} target="_blank" rel="noreferrer">
+                      ESPN profile <ExternalLink size={13} />
+                    </a>
+                  )}
+                  <a
+                    href={`https://news.google.com/search?q=${encodeURIComponent(`"${player.name}" ${player.position === 'DEF' ? 'defense' : 'NFL'}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Latest news <ExternalLink size={13} />
+                  </a>
+                </span>
+              </div>
               {actions ? <div className="row wrap end">{actions(detail.data)}</div> : null}
             </>
           )}
@@ -77,4 +102,58 @@ export function PlayerSheet({
       )}
     </Sheet>
   );
+}
+
+/** Injury and practice status, then quick facts: depth chart, number, age, size, experience. */
+function PlayerStatus({ player, profile }: { player: PlayerInfo; profile: PlayerProfile | null }) {
+  const hurt = player.injury || profile?.injuryBodyPart || profile?.practice;
+  const facts = profile
+    ? [
+        profile.depthChart && `${profile.depthChart} on the depth chart`,
+        profile.number != null && `#${profile.number}`,
+        profile.age != null && `${profile.age} yrs`,
+        profile.heightIn != null && profile.weightLb != null && `${fmtHeight(profile.heightIn)} · ${profile.weightLb} lb`,
+        profile.yearsExp != null && fmtSeason(profile.yearsExp),
+        profile.college,
+      ].filter((f): f is string => Boolean(f))
+    : [];
+  if (!hurt && facts.length === 0) return null;
+  return (
+    <div className="stack-sm">
+      {hurt && (
+        <div className={`ps-status ${player.injury === 'Questionable' || !player.injury ? 'q' : 'out'}`}>
+          <strong>
+            🩹 {player.injury ?? 'Injury note'}
+            {profile?.injuryBodyPart ? ` · ${profile.injuryBodyPart}` : ''}
+          </strong>
+          {(profile?.injuryNotes || profile?.injuryStartDate || profile?.practice) && (
+            <span className="small">
+              {[
+                profile?.injuryNotes,
+                profile?.practice && `Practice: ${profile.practice}`,
+                profile?.injuryStartDate && `since ${fmtDate(profile.injuryStartDate)}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          )}
+        </div>
+      )}
+      {facts.length > 0 && (
+        <div className="ps-facts">
+          {facts.map((f) => (
+            <span key={f} className="chip">
+              {f}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Sleeper sends dates like "2026-12-03"; read them as local dates, not UTC midnight. */
+function fmtDate(value: string): string {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }

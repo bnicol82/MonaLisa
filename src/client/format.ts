@@ -84,3 +84,32 @@ export function initials(name: string): string {
       .toUpperCase() || '?'
   );
 }
+
+/** 4664664 → "4.7M", 682504 → "683K". */
+export function fmtCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(n);
+}
+
+/** "just now", "12m ago", "3h ago", "2d ago". */
+export function fmtAgo(epochMs: number, now = Date.now()): string {
+  const s = Math.max(0, (now - epochMs) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86_400)}d ago`;
+}
+
+/** 70 → 5′10″ */
+export function fmtHeight(inches: number): string {
+  return `${Math.floor(inches / 12)}′${inches % 12}″`;
+}
+
+/** Seasons of NFL experience → "Rookie", "2nd season", "11th season". */
+export function fmtSeason(yearsExp: number): string {
+  if (yearsExp <= 0) return 'Rookie';
+  const n = yearsExp + 1;
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix} season`;
+}

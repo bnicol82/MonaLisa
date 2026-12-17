@@ -29,6 +29,13 @@ When the bench is on "automatic", it follows the number of teams that are actual
 2. **Invite** managers with the six-letter code or the invite link. Each manager picks a PIN to sign in.
 3. **Draft**: a snake draft, one round per roster spot. The commissioner sets or randomizes the order and can pick
    for anyone. (Or skip it by copying rosters from the Sleeper league.)
+   - **Pick clock** (optional, 30 seconds to 24 hours): when a team's time runs out, the app drafts the best
+     available player by projection who fits the roster (it fills open starting spots first and avoids a third QB
+     or a second kicker). There's no background job on Vercel, so the pick is made the next time anyone has the
+     draft open (the draft room checks every few seconds); the next team then gets a full clock.
+   - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
+     **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
+     lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
 4. **Set lineups** each week. Lineups lock for everyone at the week's first kickoff; if you don't set one, last
    week's carries over. Lock times default to estimates of the NFL schedule and the commissioner can change them.
 5. **Free agency** (optional): after the draft, players not on a roster can be added (with a drop if your roster
@@ -51,7 +58,13 @@ When the bench is on "automatic", it follows the number of teams that are actual
   confetti when the draft wraps up.
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
   can be deleted by their author or the commissioner.
-- Tap any player for a sheet with their weekly points and projections and who rosters them.
+- Tap any player for a sheet with their weekly points and projections, who rosters them, their injury and
+  practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, and links to
+  their ESPN profile and the latest news.
+- **Players** shows Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours).
+- **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
+  who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
+- Every team page shows its open bench spots, and a team switcher.
 
 ## Scoring
 
@@ -149,6 +162,8 @@ scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-
 | League settings, managers, rosters | `/v1/league/<id>`, `/users`, `/rosters` |
 | Players (cached daily) | `/v1/players/nfl` |
 | Weekly stats | `/v1/stats/nfl/regular/<season>/<week>` and `/v1/stats/nfl/post/<season>/<1-4>` |
+| Injury, depth chart and bio details | part of `/v1/players/nfl` (cached daily) |
+| Trending adds and drops (cached 1 h) | `/v1/players/nfl/trending/add?lookback_hours=24` and `/drop` |
 | Weekly projections (cached 3 h) | `/v1/projections/nfl/regular/<season>/<week>` and `/v1/projections/nfl/post/<season>/<1-4>` |
 | Player photos, team logos, avatars | `sleepercdn.com` (loaded by the browser) |
 

@@ -3,14 +3,15 @@ import { Plus } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, ErrorNote, Segmented } from '../components/ui';
+import { Card, ErrorNote, PosBadge, Segmented } from '../components/ui';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import { PlayerSheet } from '../components/PlayerSheet';
-import { PlayerRow } from '../components/PlayerRow';
+import { Headshot, PlayerRow } from '../components/PlayerRow';
 import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
-import type { PlayerInfo, TeamDetail } from '../../shared/types';
+import type { PlayerInfo, TeamDetail, TrendingResponse } from '../../shared/types';
 import { celebrate } from '../fun';
+import { fmtCount } from '../format';
 
 export function PlayersPage() {
   const { league } = useLeague();
@@ -69,6 +70,7 @@ export function PlayersPage() {
         />
       </div>
       {note && <div className="callout small">{note}</div>}
+      <Trending leagueId={league.id} teamName={teamName} onPlayer={setSheetPlayer} />
       <Card>
         <PlayerSearch
           leagueId={league.id}
@@ -134,5 +136,55 @@ export function PlayersPage() {
         )}
       </Sheet>
     </div>
+  );
+}
+
+/** Sleeper's most added (or dropped) players in the last 24 hours, league-wide on Sleeper. */
+function Trending({
+  leagueId,
+  teamName,
+  onPlayer,
+}: {
+  leagueId: string;
+  teamName: (id: number) => string;
+  onPlayer: (p: PlayerInfo) => void;
+}) {
+  const trending = useApi<TrendingResponse>(`/leagues/${leagueId}/trending`);
+  const [kind, setKind] = useState<'adds' | 'drops'>('adds');
+  const list = trending.data?.[kind] ?? [];
+  if (trending.error || (trending.data && trending.data.adds.length === 0 && trending.data.drops.length === 0)) return null;
+  return (
+    <section className="stack-sm">
+      <div className="row between">
+        <h3>{kind === 'adds' ? '🔥 Trending adds' : '📉 Trending drops'}</h3>
+        <Segmented
+          label="Trending"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: 'adds', label: 'Adds' },
+            { value: 'drops', label: 'Drops' },
+          ]}
+        />
+      </div>
+      <div className="trend-strip" aria-label={kind === 'adds' ? 'Most added on Sleeper today' : 'Most dropped on Sleeper today'}>
+        {list.map((t, i) => (
+          <button key={t.player.id} type="button" className="trend-card" onClick={() => onPlayer(t.player)}>
+            <span className="trend-rank">{i + 1}</span>
+            <Headshot player={t.player} size={46} />
+            <strong className="ellipsis">{t.player.name}</strong>
+            <span className="row" style={{ gap: 6 }}>
+              <PosBadge position={t.player.position} />
+              <span className={kind === 'adds' ? 'trend-up' : 'trend-down'}>
+                {kind === 'adds' ? '+' : '−'}
+                {fmtCount(t.count)}
+              </span>
+            </span>
+            <span className="tiny faint ellipsis">{t.teamId != null ? teamName(t.teamId) : 'Available'}</span>
+          </button>
+        ))}
+      </div>
+      <p className="tiny faint">Moves across all Sleeper leagues in the last 24 hours.</p>
+    </section>
   );
 }

@@ -4,7 +4,7 @@
  * fetch the full player list at most once a day, so both are cached in the database.
  */
 import { one, type DB } from './db.js';
-import type { PlayerInfo, SleeperLeaguePreview, SleeperLeagueSummary } from '../shared/types.js';
+import type { PlayerInfo, PlayerProfile, SleeperLeaguePreview, SleeperLeagueSummary } from '../shared/types.js';
 import { isPosition } from '../shared/rules.js';
 import { normalizeScoring, type StatLine } from '../shared/scoring.js';
 import { toSleeperWeek } from '../shared/weeks.js';
@@ -22,6 +22,7 @@ export class SleeperError extends Error {
 
 const DAY = 86_400_000;
 const PLAYERS_TTL = DAY;
+const TRENDING_TTL = 60 * 60 * 1000;
 const LIVE_STATS_TTL = 5 * 60_000;
 const LEAGUE_TTL = 10 * 60_000;
 const PROJECTIONS_TTL = 3 * 3_600_000;
@@ -46,6 +47,64 @@ interface RawPlayer {
   status?: string | null;
   injury_status?: string | null;
   search_rank?: number | null;
+  number?: number | string | null;
+  age?: number | null;
+  years_exp?: number | null;
+  college?: string | null;
+  height?: string | number | null;
+  weight?: string | number | null;
+  injury_body_part?: string | null;
+  injury_notes?: string | null;
+  injury_start_date?: string | null;
+  practice_participation?: string | null;
+  depth_chart_position?: string | null;
+  depth_chart_order?: number | null;
+  news_updated?: number | null;
+  espn_id?: number | string | null;
+}
+
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+const EMPTY_PROFILE: PlayerProfile = {
+  number: null,
+  age: null,
+  yearsExp: null,
+  college: null,
+  heightIn: null,
+  weightLb: null,
+  injuryBodyPart: null,
+  injuryNotes: null,
+  injuryStartDate: null,
+  practice: null,
+  depthChart: null,
+  newsUpdated: null,
+  espnId: null,
+};
+
+/** Status and bio fields for the player sheet; null when Sleeper has nothing useful. */
+export function toPlayerProfile(raw: RawPlayer): PlayerProfile | null {
+  const depthPos = text(raw.depth_chart_position);
+  const depthOrder = num(raw.depth_chart_order);
+  const profile: PlayerProfile = {
+    number: num(raw.number),
+    age: num(raw.age),
+    yearsExp: num(raw.years_exp),
+    college: text(raw.college),
+    heightIn: num(raw.height),
+    weightLb: num(raw.weight),
+    injuryBodyPart: text(raw.injury_body_part),
+    injuryNotes: text(raw.injury_notes),
+    injuryStartDate: text(raw.injury_start_date),
+    practice: text(raw.practice_participation),
+    depthChart: depthPos && depthOrder != null ? `${depthPos}${depthOrder}` : null,
+    newsUpdated: num(raw.news_updated),
+    espnId: raw.espn_id != null && String(raw.espn_id).trim() ? String(raw.espn_id) : null,
+  };
+  return Object.values(profile).some((v) => v != null) ? profile : null;
 }
 
 export function toPlayerInfo(id: string, raw: RawPlayer): PlayerInfo | null {
@@ -90,7 +149,7 @@ export function normalizeWeekStats(raw: unknown): Record<string, StatLine> {
 export class SleeperClient {
   private readonly fetchJson: FetchJson;
   private readonly now: () => number;
-  private players: { at: number; map: Map<string, PlayerInfo> } | null = null;
+  private players: { at: number; map: Map<string, PlayerInfo>; profiles: Map<string, PlayerProfile> } | null = null;
   private projections = new Map<string, { at: number; stats: Record<string, StatLine> }>();
   private inflight = new Map<string, Promise<unknown>>();
 
@@ -198,19 +257,49 @@ export class SleeperClient {
 
   /** All fantasy-relevant NFL players (QB/RB/WR/TE/K/DEF), cached for a day. */
   async getPlayers(): Promise<Map<string, PlayerInfo>> {
-    if (this.players && this.now() - this.players.at < PLAYERS_TTL) return this.players.map;
-    const { value } = await this.cached('players:nfl', PLAYERS_TTL, async () => {
+    return (await this.loadPlayers()).map;
+  }
+
+  /** Injury, depth chart and bio details for one player (same daily download). */
+  async getPlayerProfile(id: string): Promise<PlayerProfile | null> {
+    return (await this.loadPlayers()).profiles.get(id) ?? null;
+  }
+
+  private async loadPlayers() {
+    if (this.players && this.now() - this.players.at < PLAYERS_TTL) return this.players;
+    // v2 adds profiles; the older 'players:nfl' rows are simply no longer read.
+    const { value } = await this.cached('players:nfl:v2', PLAYERS_TTL, async () => {
       const raw = (await this.get('/players/nfl')) as Record<string, RawPlayer> | null;
       if (!raw || typeof raw !== 'object') throw new SleeperError('Sleeper returned no player data.');
       const list: PlayerInfo[] = [];
+      const profiles: Record<string, Partial<PlayerProfile>> = {};
       for (const [id, p] of Object.entries(raw)) {
         const info = toPlayerInfo(id, p);
-        if (info) list.push(info);
+        if (!info) continue;
+        list.push(info);
+        const profile = info.position === 'DEF' ? null : toPlayerProfile(p);
+        // Stored without empty fields to keep the cached copy small.
+        if (profile) profiles[id] = Object.fromEntries(Object.entries(profile).filter(([, v]) => v != null));
       }
-      return list;
+      return { list, profiles };
     });
-    this.players = { at: this.now(), map: new Map(value.map((p) => [p.id, p])) };
-    return this.players.map;
+    this.players = {
+      at: this.now(),
+      map: new Map(value.list.map((p) => [p.id, p])),
+      profiles: new Map(Object.entries(value.profiles).map(([id, p]) => [id, { ...EMPTY_PROFILE, ...p }])),
+    };
+    return this.players;
+  }
+
+  /** The most added or dropped players across Sleeper in the last 24 hours (cached for an hour). */
+  async getTrending(type: 'add' | 'drop', limit = 25): Promise<{ playerId: string; count: number }[]> {
+    const { value } = await this.cached(`trending:${type}:${limit}`, TRENDING_TTL, async () => {
+      const raw = await this.get(`/players/nfl/trending/${type}?lookback_hours=24&limit=${limit}`);
+      return (Array.isArray(raw) ? raw : [])
+        .map((r: { player_id?: unknown; count?: unknown }) => ({ playerId: String(r.player_id ?? ''), count: Number(r.count) || 0 }))
+        .filter((r) => r.playerId);
+    });
+    return value;
   }
 
   /**

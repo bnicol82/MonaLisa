@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Dices, Play, Share2, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Dices, Pause, Play, RotateCcw, Settings2, Share2, Timer, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -8,8 +8,10 @@ import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { Headshot, PlayerRow } from '../components/PlayerRow';
 import { useToast } from '../components/Toast';
+import { Sheet } from '../components/Sheet';
+import { ClockRing, PickClockSelect, clockTone, fmtClock, useCountdown } from '../components/PickClock';
 import type { DraftState, PlayerInfo } from '../../shared/types';
-import { snakeOrder } from '../../shared/draft';
+import { pickClockLabel, snakeOrder } from '../../shared/draft';
 import { buzz, celebrate } from '../fun';
 
 type View = 'players' | 'board' | 'rosters';
@@ -23,26 +25,57 @@ export function DraftPage() {
   const [view, setView] = useState<View>('players');
   const [rosterTeam, setRosterTeam] = useState<number | null>(league.myTeamId);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const d = draft.data;
-  const prev = useRef<{ status?: string; onClockTeam?: number | null }>({});
+  const prev = useRef<{ status?: string; onClockPick?: number | null; picks?: number; paused?: boolean }>({});
 
-  // Keep the league header in step, and celebrate the big moments.
+  // Keep the league header in step, and call out the big moments.
   useEffect(() => {
     if (!d) return;
     if (d.status !== league.draftStatus) void reloadLeague();
     const was = prev.current;
-    const onClockTeam = d.onClock?.teamId ?? null;
+    const onClockPick = d.onClock?.pickNo ?? null;
     if (was.status !== undefined) {
+      for (const p of was.picks != null && d.picks.length > was.picks ? d.picks.slice(was.picks) : []) {
+        if (p.auto && p.teamId === league.myTeamId) {
+          toast(`Time ran out, so you drafted ${d.players[p.playerId]?.name ?? 'the best player left'}`, '🤖');
+        }
+      }
       if (was.status !== 'complete' && d.status === 'complete') {
         celebrate('big');
         toast('The draft is complete! Set your lineup.', '🏁');
-      } else if (onClockTeam != null && onClockTeam === league.myTeamId && was.onClockTeam !== onClockTeam) {
+      } else if (was.status !== 'pre' && d.status === 'pre') {
+        if (!league.isCommissioner) toast('The commissioner reset the draft', '🧽');
+      } else if (d.onClock?.teamId === league.myTeamId && was.onClockPick !== onClockPick && !d.paused) {
         buzz([60, 40, 60]);
         toast('You’re on the clock!', '⏱️');
       }
+      if (!league.isCommissioner && d.status === 'drafting' && was.paused !== undefined && was.paused !== d.paused) {
+        toast(d.paused ? 'The commissioner paused the draft' : 'The draft is back on', d.paused ? '⏸️' : '▶️');
+      }
     }
-    prev.current = { status: d.status, onClockTeam };
-  }, [d, league.draftStatus, league.myTeamId, reloadLeague, toast]);
+    prev.current = { status: d.status, onClockPick, picks: d.picks.length, paused: d.paused };
+  }, [d, league.draftStatus, league.myTeamId, league.isCommissioner, reloadLeague, toast]);
+
+  // The pick clock: refresh when it runs out (the server makes the pick), buzz at 10 seconds.
+  const left = useCountdown(d?.status === 'drafting' ? d.clockLeftMs : null, d?.paused ?? false);
+  const clockPick = d?.onClock?.pickNo ?? null;
+  const expiredFor = useRef<number | null>(null);
+  const warnedFor = useRef<number | null>(null);
+  const reloadDraft = draft.reload;
+  useEffect(() => {
+    if (left == null || clockPick == null || d?.paused) return;
+    if (left === 0 && expiredFor.current !== clockPick) {
+      expiredFor.current = clockPick;
+      window.setTimeout(() => void reloadDraft(), 500);
+    }
+    const mineNow = d?.onClock?.teamId === league.myTeamId;
+    if (mineNow && left > 0 && left <= 10_000 && (d?.pickSeconds ?? 0) >= 30 && warnedFor.current !== clockPick) {
+      warnedFor.current = clockPick;
+      buzz([40, 60, 40, 60, 40]);
+      toast('10 seconds left to pick!', '⏰');
+    }
+  }, [left, clockPick, d, league.myTeamId, reloadDraft, toast]);
 
   if (draft.error) return <ErrorNote error={draft.error} />;
   if (!d) return <Loading />;
@@ -55,6 +88,20 @@ export function DraftPage() {
       await fn();
       await Promise.all([draft.reload(), reloadLeague()]);
     });
+  const setClock = (pickSeconds: number | null) =>
+    void run(async () => {
+      await api(`/leagues/${league.id}/draft/clock`, { body: { pickSeconds } });
+      toast(pickSeconds == null ? 'Pick clock off' : `${pickClockLabel(pickSeconds)} per pick`, '⏱️');
+    });
+  const resetDraft = () => {
+    if (!window.confirm('Reset the draft? Every pick and roster is cleared and the league goes back to the draft lobby. This can’t be undone.')) return;
+    void run(async () => {
+      await api(`/leagues/${league.id}/draft/reset`, { body: {} });
+      setSettingsOpen(false);
+      toast('Draft reset. Back to the lobby.', '🧽');
+    });
+  };
+  const clockText = d.pickSeconds == null ? 'No pick clock' : `${pickClockLabel(d.pickSeconds)} per pick`;
 
   // ------------------------------------------------------------ pre-draft
   if (d.status === 'pre') {
@@ -81,6 +128,18 @@ export function DraftPage() {
               </p>
             </div>
           </div>
+          <div className="setting-row">
+            <Timer size={18} className="faint" />
+            <strong className="grow">Pick clock</strong>
+            {league.isCommissioner ? (
+              <PickClockSelect value={d.pickSeconds} disabled={action.busy} onChange={setClock} />
+            ) : (
+              <span className="muted small">{clockText}</span>
+            )}
+          </div>
+          {d.pickSeconds != null && (
+            <p className="small muted">If time runs out, the best available player who fits the roster is drafted automatically.</p>
+          )}
           {open > 0 && league.inviteCode && (
             <button
               className="btn btn-block"
@@ -197,43 +256,72 @@ export function DraftPage() {
   const mine = d.onClock?.teamId === league.myTeamId;
   const rosterOf = (teamId: number) => d.picks.filter((p) => p.teamId === teamId);
   const shownTeam = rosterTeam ?? d.order[0];
+  const onClockTeam = d.onClock ? teamById.get(d.onClock.teamId) : undefined;
+  const totalMs = (d.pickSeconds ?? 0) * 1000;
+  const timed = left != null && totalMs > 0 && d.status === 'drafting';
+  const tone = timed ? clockTone(left!, totalMs) : 'calm';
 
   return (
     <div className="stack">
       {d.status === 'drafting' && d.onClock && (
-        <section className={`clock ${mine ? 'mine' : ''}`}>
-          <span className="clock-avatar">
-            {teamById.get(d.onClock.teamId) && <TeamAvatar team={teamById.get(d.onClock.teamId)!} size={62} />}
-          </span>
-          <div className="grow stack-sm" style={{ gap: 4 }}>
-            <span className="clock-label">{mine ? 'You’re on the clock 🎯' : 'On the clock'}</span>
-            <span className="clock-team ellipsis">{teamName(d.onClock.teamId)}</span>
-            <span className="small muted">
-              Round {d.onClock.round} · pick {pickLabel(d.onClock.pickNo)} · {d.picks.length}/{slots.length} made
-            </span>
-            {upNext.length > 0 && (
-              <div className="up-next">
-                <span className="tiny faint">NEXT</span>
-                {upNext.map((s) => (
-                  <span key={s.pickNo} className="pill">
-                    {teamName(s.teamId)}
-                  </span>
-                ))}
+        <section className={`clock ${mine && !d.paused ? 'mine' : ''} ${d.paused ? 'paused' : ''}`}>
+          <div className="clock-main">
+            {timed ? (
+              <ClockRing fraction={left! / totalMs} tone={d.paused ? 'calm' : tone}>
+                {onClockTeam && <TeamAvatar team={onClockTeam} size={62} />}
+              </ClockRing>
+            ) : (
+              <span className="clock-avatar">{onClockTeam && <TeamAvatar team={onClockTeam} size={62} />}</span>
+            )}
+            <div className="grow stack-sm" style={{ gap: 4, minWidth: 0 }}>
+              <span className="clock-label">{d.paused ? 'Draft paused' : mine ? 'You’re on the clock 🎯' : 'On the clock'}</span>
+              <span className="clock-team ellipsis">{teamName(d.onClock.teamId)}</span>
+              <span className="small muted">
+                Round {d.onClock.round} · pick {pickLabel(d.onClock.pickNo)} · {d.picks.length}/{slots.length} made
+              </span>
+              {upNext.length > 0 && (
+                <div className="up-next">
+                  <span className="tiny faint">NEXT</span>
+                  {upNext.map((s) => (
+                    <span key={s.pickNo} className="pill">
+                      {teamName(s.teamId)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {timed && (
+              <div className={`clock-time tone-${tone} ${d.paused ? 'frozen' : ''}`} role="timer" aria-label={`${fmtClock(left!)} left to pick`}>
+                <span className="digits">{fmtClock(left!)}</span>
+                <span className="caption">{d.paused ? 'paused' : left === 0 ? 'auto-picking…' : 'to pick'}</span>
               </div>
             )}
           </div>
           {league.isCommissioner && (
-            <button
-              className="icon-btn"
-              aria-label="Undo last pick"
-              title="Undo last pick"
-              disabled={action.busy || d.picks.length === 0}
-              onClick={() => {
-                if (window.confirm('Undo the last pick?')) void run(() => api(`/leagues/${league.id}/draft/undo`, { body: {} }));
-              }}
-            >
-              <Undo2 size={18} />
-            </button>
+            <div className="clock-tools">
+              <button
+                className="btn btn-small"
+                disabled={action.busy}
+                onClick={() => void run(() => api(`/leagues/${league.id}/draft/pause`, { body: { paused: !d.paused } }))}
+              >
+                {d.paused ? <Play size={15} /> : <Pause size={15} />} {d.paused ? 'Resume' : 'Pause'}
+              </button>
+              <button
+                className="btn btn-small btn-ghost"
+                disabled={action.busy || d.picks.length === 0}
+                onClick={() => {
+                  if (window.confirm('Undo the last pick?')) void run(() => api(`/leagues/${league.id}/draft/undo`, { body: {} }));
+                }}
+              >
+                <Undo2 size={15} /> Undo
+              </button>
+              <button className="btn btn-small btn-ghost" onClick={() => setSettingsOpen(true)}>
+                <Settings2 size={15} /> Settings
+              </button>
+            </div>
+          )}
+          {!league.isCommissioner && d.pickSeconds == null && d.paused && (
+            <p className="small muted">The commissioner paused the draft. Picks open again when it resumes.</p>
           )}
         </section>
       )}
@@ -243,11 +331,16 @@ export function DraftPage() {
             <span style={{ fontSize: 36 }} aria-hidden="true">
               🏁
             </span>
-            <div>
+            <div className="grow">
               <h2>Draft complete</h2>
               <p className="small muted">Rosters are set. Head to My team to set your lineup.</p>
             </div>
           </div>
+          {league.isCommissioner && (
+            <button className="btn btn-small btn-ghost danger" disabled={action.busy} onClick={resetDraft} style={{ marginTop: 12 }}>
+              <RotateCcw size={15} /> Reset draft
+            </button>
+          )}
         </Card>
       )}
       <ErrorNote error={action.error} />
@@ -261,6 +354,7 @@ export function DraftPage() {
                 {player && <Headshot player={player} size={28} />}
                 <span className="no">{pickLabel(p.pickNo)}</span>
                 <strong>{player?.name ?? p.playerId}</strong>
+                {p.auto && <span className="tag tag-auto">AUTO</span>}
                 <span className="muted small">{teamName(p.teamId)}</span>
               </span>
             );
@@ -290,10 +384,10 @@ export function DraftPage() {
               myTurn ? (
                 <button
                   className="btn btn-small btn-gold"
-                  disabled={action.busy}
+                  disabled={action.busy || d.paused}
                   onClick={() =>
                     void run(async () => {
-                      await api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id } });
+                      await api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id, pickNo: d.onClock?.pickNo } });
                       celebrate('small');
                       buzz(30);
                       toast(`${p.name} is yours`, '🖌️');
@@ -361,6 +455,29 @@ export function DraftPage() {
       )}
 
       <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />
+
+      <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Draft settings">
+        <div className="stack">
+          {d.status === 'drafting' && (
+            <div className="stack-sm">
+              <div className="setting-row">
+                <Timer size={18} className="faint" />
+                <strong className="grow">Pick clock</strong>
+                <PickClockSelect value={d.pickSeconds} disabled={action.busy} onChange={setClock} />
+              </div>
+              <p className="small muted">Changing it gives the team on the clock a fresh clock. When time runs out, the best available player who fits the roster is drafted automatically.</p>
+            </div>
+          )}
+          <div className="danger-zone">
+            <strong>Start over</strong>
+            <p className="small muted">Clears every pick and roster and goes back to the draft lobby. Teams, the draft order and the pick clock stay.</p>
+            <button className="btn btn-block danger" disabled={action.busy} onClick={resetDraft}>
+              <RotateCcw size={16} /> Reset draft
+            </button>
+          </div>
+          <ErrorNote error={action.error} />
+        </div>
+      </Sheet>
     </div>
   );
 }
@@ -399,7 +516,9 @@ function BoardRow({
               className={`board-cell picked pos-bg-${player.position}`}
               onClick={() => onPlayer(player)}
               style={{ cursor: 'pointer', textAlign: 'left', font: 'inherit' }}
+              title={pick.auto ? 'Auto-picked when the clock ran out' : undefined}
             >
+              {pick.auto && <span className="auto-badge">AUTO</span>}
               <span className="first">{player.position === 'DEF' ? player.id : first}</span>
               <span className="last">{player.position === 'DEF' ? 'Defense' : rest.join(' ') || first}</span>
               <span className="meta">

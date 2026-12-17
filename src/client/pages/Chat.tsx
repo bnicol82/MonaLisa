@@ -108,7 +108,11 @@ export function ChatPage() {
                 {team && <TeamAvatar team={team} size={30} />}
                 <div className="players">
                   <span className="small">
-                    <strong>{team?.name ?? 'A team'}</strong> <span className="muted">· {fmtTime(item.tx.createdAt)}</span>
+                    <strong>{team?.name ?? 'A team'}</strong>{' '}
+                    <span className="muted">
+                      · {item.tx.type.startsWith('commish_') ? 'by the commissioner · ' : ''}
+                      {fmtTime(item.tx.createdAt)}
+                    </span>
                   </span>
                   {item.tx.addPlayerId && (
                     <span>

@@ -115,9 +115,16 @@ export interface DraftState {
   status: DraftStatus;
   rounds: number;
   order: number[]; // team ids in round-1 order
-  picks: { pickNo: number; round: number; teamId: number; playerId: string; madeAt: string }[];
+  /** `auto` marks picks the app made because the manager's clock ran out. */
+  picks: { pickNo: number; round: number; teamId: number; playerId: string; madeAt: string; auto: boolean }[];
   onClock: { pickNo: number; round: number; teamId: number } | null;
   players: Record<string, PlayerInfo>;
+  /** Seconds per pick, or null for no clock. */
+  pickSeconds: number | null;
+  /** The commissioner paused the draft: no picks, and the clock is frozen. */
+  paused: boolean;
+  /** Time left on the current pick, in ms (frozen while paused); null without a clock. */
+  clockLeftMs: number | null;
 }
 
 export interface SleeperLeagueSummary {
@@ -142,10 +149,46 @@ export interface SearchPlayer extends PlayerInfo {
   proj: number | null;
 }
 
+/** Status and bio details from Sleeper's player data (free, refreshed daily). */
+export interface PlayerProfile {
+  number: number | null;
+  age: number | null;
+  yearsExp: number | null;
+  college: string | null;
+  heightIn: number | null;
+  weightLb: number | null;
+  injuryBodyPart: string | null;
+  injuryNotes: string | null;
+  injuryStartDate: string | null;
+  practice: string | null; // e.g. "Limited", "DNP"
+  depthChart: string | null; // e.g. "RB1", "SWR2"
+  newsUpdated: number | null; // epoch ms of Sleeper's last status update
+  espnId: string | null;
+}
+
+/** Sleeper-wide adds/drops in the last 24 hours, when the player is among the most moved. */
+export interface PlayerTrend {
+  adds: number | null;
+  drops: number | null;
+}
+
 export interface PlayerDetail {
   player: PlayerInfo;
   teamId: number | null; // the league team that rosters them
   weeks: { week: number; label: string; locked: boolean; points: number | null; projected: number | null }[];
+  profile: PlayerProfile | null;
+  trend: PlayerTrend;
+}
+
+export interface TrendingPlayer {
+  player: PlayerInfo;
+  count: number;
+  teamId: number | null;
+}
+
+export interface TrendingResponse {
+  adds: TrendingPlayer[];
+  drops: TrendingPlayer[];
 }
 
 export interface ChatMessage {

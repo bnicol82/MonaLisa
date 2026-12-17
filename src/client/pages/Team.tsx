@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { ArrowLeftRight, Info, Lock, Pencil, Wand2 } from 'lucide-react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeftRight, Info, Lock, Pencil, Plus, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
+import { Card, ErrorNote, Loading, TeamAvatar } from '../components/ui';
 import { PlayerRow, type StatCell } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
+import { Sheet } from '../components/Sheet';
+import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../../shared/types';
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
 import { fillLineup, optimalLineup } from '../../shared/lineup';
@@ -32,7 +34,12 @@ export function TeamPage() {
   const save = useAction();
   const drop = useAction();
   const rename = useAction();
+  const addAction = useAction();
   const toast = useToast();
+  const [adding, setAdding] = useState(false);
+  const [pending, setPending] = useState<SearchPlayer | null>(null);
+  const [dropId, setDropId] = useState<string | null>(null);
+  const [searchKey, setSearchKey] = useState(0);
 
   const data = detail.data;
   const view = data?.weeks.find((w) => w.week === week) ?? null;
@@ -169,8 +176,39 @@ export function TeamPage() {
     </button>
   );
 
+  // The commissioner manages any roster once the draft is done.
+  const canManage = league.isCommissioner && league.draftStatus === 'complete';
+  const managingOther = league.isCommissioner && teamId !== league.myTeamId;
+  const full = data.roster.length >= league.rosterSize;
+  const emptyBench = Math.max(0, league.benchSlots - bench.length);
+  const closeAdd = () => {
+    setAdding(false);
+    setPending(null);
+    setDropId(null);
+    addAction.setError(null);
+  };
+  const addPlayer = (player: SearchPlayer, dropPlayerId: string | null) =>
+    void addAction.run(async () => {
+      await api(`/leagues/${league.id}/transactions`, { body: { teamId, addPlayerId: player.id, dropPlayerId } });
+      setPending(null);
+      setDropId(null);
+      setSearchKey((n) => n + 1);
+      await detail.reload();
+      toast(`${player.name} added to ${data.team.name}`, '🖼️');
+    });
+
   return (
     <div className="stack">
+      {league.teams.length > 1 && (
+        <nav className="team-switch" aria-label="Teams">
+          {league.teams.map((t) => (
+            <Link key={t.id} to={`/l/${league.id}/team/${t.id}`} className={`team-chip ${t.id === teamId ? 'on' : ''}`} aria-current={t.id === teamId ? 'page' : undefined}>
+              <TeamAvatar team={t} size={24} />
+              <span className="ellipsis">{t.id === league.myTeamId ? 'My team' : t.name}</span>
+            </Link>
+          ))}
+        </nav>
+      )}
       <section className="team-hero" style={{ ['--team-glow' as string]: `hsl(${hueA} 80% 60% / 0.35)` }}>
         <div className="team-hero-top">
           <TeamAvatar team={data.team} size={64} ring />
@@ -322,17 +360,21 @@ export function TeamPage() {
         </div>
       </Card>
 
-      <Card className="flush" title={`Bench · ${bench.length}`}>
-        {bench.length === 0 ? (
-          data.roster.length === 0 ? (
-            <Empty emoji="🎯" title="No players yet">
-              They arrive with the draft.
-            </Empty>
-          ) : (
-            <p className="muted" style={{ padding: '0 16px 16px' }}>
-              Everyone is starting.
-            </p>
-          )
+      <Card
+        className="flush"
+        title={`Bench · ${bench.length}/${league.benchSlots}`}
+        actions={
+          canManage ? (
+            <button className="btn btn-small" onClick={() => setAdding(true)}>
+              <Plus size={15} /> Add player
+            </button>
+          ) : undefined
+        }
+      >
+        {bench.length === 0 && emptyBench === 0 ? (
+          <p className="muted" style={{ padding: '0 16px 16px' }}>
+            Everyone is starting.
+          </p>
         ) : (
           <div style={{ padding: '0 4px 6px' }}>
             {bench.map((p) => (
@@ -346,6 +388,12 @@ export function TeamPage() {
                 label={editable ? `Bench: ${p.name}` : p.name}
                 trailing={editable ? info(p) : undefined}
               />
+            ))}
+            {Array.from({ length: emptyBench }, (_, i) => (
+              <div key={`empty${i}`} className="player-row">
+                <span className="slot-tag">BN</span>
+                <span className="empty-slot">{data.roster.length === 0 && league.draftStatus !== 'complete' ? 'Filled in the draft' : 'Empty'}</span>
+              </div>
             ))}
           </div>
         )}
@@ -386,20 +434,72 @@ export function TeamPage() {
               disabled={drop.busy}
               onClick={() => {
                 const starting = slots.includes(d.player.id);
-                if (!window.confirm(`Drop ${d.player.name}?${starting ? ' They’ll leave your lineup too.' : ''}`)) return;
+                const question = managingOther ? `Remove ${d.player.name} from ${data.team.name}?` : `Drop ${d.player.name}?`;
+                if (!window.confirm(`${question}${starting ? ' They’ll leave the lineup too.' : ''}`)) return;
                 void drop.run(async () => {
                   await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: d.player.id } });
                   setSheetPlayer(null);
                   await detail.reload();
-                  toast(`${d.player.name} dropped`, '👋');
+                  toast(managingOther ? `${d.player.name} removed from ${data.team.name}` : `${d.player.name} dropped`, '👋');
                 });
               }}
             >
-              Drop {d.player.name}
+              {managingOther ? `Remove from ${data.team.name}` : `Drop ${d.player.name}`}
             </button>
           ) : null
         }
       />
+
+      <Sheet open={adding} onClose={closeAdd} title={`Add to ${data.team.name}`}>
+        {pending && full ? (
+          <div className="stack-sm">
+            <p className="muted small">
+              The roster is full ({data.roster.length}/{league.rosterSize}). Choose who leaves to make room for <strong>{pending.name}</strong>.
+            </p>
+            <div>
+              {data.roster.map((p) => (
+                <PlayerRow key={p.id} player={p} state={dropId === p.id ? 'selected' : undefined} onClick={() => setDropId(p.id)} label={`Remove ${p.name}`} />
+              ))}
+            </div>
+            <div className="row sheet-actions">
+              <button className="btn btn-ghost" onClick={() => setPending(null)}>
+                Back
+              </button>
+              <button className="btn btn-gold grow" disabled={!dropId || addAction.busy} onClick={() => addPlayer(pending, dropId)}>
+                {dropId ? `Add ${pending.name}` : 'Choose who leaves'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="stack-sm">
+            <p className="muted small">
+              Commissioner tool: add a free agent to this roster ({data.roster.length}/{league.rosterSize} players). It shows up in the league feed.
+            </p>
+            <PlayerSearch
+              leagueId={league.id}
+              availableOnly
+              refreshKey={searchKey}
+              action={(p: SearchPlayer) => (
+                <button
+                  className="icon-btn sm"
+                  aria-label={`Add ${p.name} to ${data.team.name}`}
+                  disabled={addAction.busy}
+                  onClick={() => {
+                    addAction.setError(null);
+                    if (full) {
+                      setPending(p);
+                      setDropId(null);
+                    } else addPlayer(p, null);
+                  }}
+                >
+                  <Plus size={16} />
+                </button>
+              )}
+            />
+          </div>
+        )}
+        <ErrorNote error={addAction.error} />
+      </Sheet>
     </div>
   );
 }

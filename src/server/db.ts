@@ -129,6 +129,14 @@ CREATE TABLE IF NOT EXISTS cache (
   value      TEXT NOT NULL,
   fetched_at DOUBLE PRECISION NOT NULL
 );
+
+-- Added after the first release; these do nothing once the columns exist.
+-- Pick clock: seconds per pick (NULL = none), when the current pick's clock started,
+-- and when the commissioner paused the draft (NULL = running).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS pick_seconds INTEGER;
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS pick_started_at TEXT;
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_paused_at TEXT;
+ALTER TABLE draft_picks ADD COLUMN IF NOT EXISTS auto SMALLINT NOT NULL DEFAULT 0;
 `;
 
 // COUNT(*) and other int8 values come back as strings by default; they are small here.

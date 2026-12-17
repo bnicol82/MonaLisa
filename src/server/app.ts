@@ -282,13 +282,30 @@ export function createApp(opts: AppOptions) {
   });
 
   api.post('/leagues/:id/draft/pick', async (req, res) => {
-    const body = parse(z.object({ playerId: z.string().min(1) }), req.body);
-    await service.makePick(req.params.id, await requireMember(req, req.params.id), body.playerId);
+    const body = parse(z.object({ playerId: z.string().min(1), pickNo: z.number().int().positive().optional() }), req.body);
+    await service.makePick(req.params.id, await requireMember(req, req.params.id), body.playerId, body.pickNo);
     res.json(await service.draftState(req.params.id));
   });
 
   api.post('/leagues/:id/draft/undo', async (req, res) => {
     await service.undoPick(req.params.id, await requireMember(req, req.params.id));
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/clock', async (req, res) => {
+    const body = parse(z.object({ pickSeconds: z.number().int().nullable() }), req.body);
+    await service.setPickClock(req.params.id, await requireMember(req, req.params.id), body.pickSeconds);
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/pause', async (req, res) => {
+    const body = parse(z.object({ paused: z.boolean() }), req.body);
+    await service.pauseDraft(req.params.id, await requireMember(req, req.params.id), body.paused);
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/reset', async (req, res) => {
+    await service.resetDraft(req.params.id, await requireMember(req, req.params.id));
     res.json(await service.draftState(req.params.id));
   });
 
@@ -327,6 +344,11 @@ export function createApp(opts: AppOptions) {
       body.dropPlayerId ?? null,
     );
     res.json({ ok: true });
+  });
+
+  api.get('/leagues/:id/trending', async (req, res) => {
+    await service.league(req.params.id);
+    res.json(await service.trending(req.params.id));
   });
 
   api.get('/leagues/:id/transactions', async (req, res) => {

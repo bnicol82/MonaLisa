@@ -54,6 +54,9 @@
 html {
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  /* No double-tap zoom, and nothing wider than the screen can be dragged into view. */
+  touch-action: manipulation;
+  overflow-x: clip;
 }
 
 body {
@@ -64,14 +67,15 @@ body {
   font: 15px/1.45 var(--font);
   font-feature-settings: 'cv11', 'ss01';
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: hidden; /* older browsers */
+  overflow-x: clip;
 }
 
 /* Soft colored light behind everything. */
 body::before {
   content: '';
   position: fixed;
-  inset: -20vh -20vw auto;
+  inset: 0 0 auto;
   height: 80vh;
   z-index: -1;
   background:
@@ -505,6 +509,8 @@ textarea {
   padding: 10px 14px;
   width: 100%;
   transition: border-color 0.2s, box-shadow 0.2s;
+  /* iPhone Safari zooms the page into any text box under 16px; this keeps it still. */
+  font-size: 16px;
 }
 select {
   appearance: none;
@@ -1042,6 +1048,25 @@ input[type='checkbox'] {
   color: #fff;
   background: var(--coral);
 }
+.tag-auto {
+  background: rgba(141, 123, 255, 0.2);
+  color: var(--violet);
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 93, 115, 0.35);
+  background: rgba(255, 93, 115, 0.06);
+}
 .tag-owner {
   color: var(--muted);
   background: var(--surface-3);
@@ -1242,6 +1267,14 @@ input[type='checkbox'] {
   padding: 10px 18px calc(22px + var(--safe-b));
   box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.5);
   animation: sheet-up 0.32s var(--ease);
+}
+/* Buttons that stay in reach at the bottom of a long sheet. */
+.sheet-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -18px;
+  padding: 14px 18px 4px;
+  background: linear-gradient(transparent, var(--bg-2) 14px);
 }
 .sheet-grip {
   width: 40px;
@@ -1887,8 +1920,8 @@ input[type='checkbox'] {
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: center;
-  gap: 16px;
+  flex-direction: column;
+  gap: 14px;
   padding: 18px;
   border-radius: 26px;
   background:
@@ -1924,6 +1957,90 @@ input[type='checkbox'] {
   animation: spin 3s linear infinite;
   -webkit-mask: radial-gradient(circle, transparent 62%, #000 64%);
   mask: radial-gradient(circle, transparent 62%, #000 64%);
+}
+.clock-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.clock.paused {
+  filter: saturate(0.55);
+}
+.clock-avatar.timed::before {
+  display: none;
+}
+.clock-ring {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  transform: rotate(-90deg);
+}
+.clock-ring circle {
+  fill: none;
+  stroke-width: 5;
+}
+.clock-ring .track {
+  stroke: rgba(255, 255, 255, 0.1);
+}
+.clock-ring .bar {
+  stroke: var(--mint);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.25s linear, stroke 0.4s;
+}
+.clock-ring.tone-warn .bar {
+  stroke: var(--gold);
+}
+.clock-ring.tone-urgent .bar {
+  stroke: var(--coral);
+}
+.clock-time {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+.clock-time .digits {
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--mint);
+}
+.clock-time.tone-warn .digits {
+  color: var(--gold);
+}
+.clock-time.tone-urgent .digits {
+  color: var(--coral);
+  animation: tick-pulse 1s ease-in-out infinite;
+}
+.clock-time.frozen .digits {
+  color: var(--muted);
+  animation: none;
+}
+.clock-time .caption {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+@keyframes tick-pulse {
+  50% {
+    transform: scale(1.08);
+    text-shadow: 0 0 18px rgba(255, 93, 115, 0.7);
+  }
+}
+.clock-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 .clock-label {
   font-size: 11px;
@@ -1995,6 +2112,7 @@ input[type='checkbox'] {
   padding: 4px 2px;
 }
 .board-cell {
+  position: relative;
   width: 104px;
   height: 62px;
   border-radius: 12px;
@@ -2028,6 +2146,18 @@ input[type='checkbox'] {
 .board-cell.picked {
   color: #0b0d16;
   border: 0;
+}
+.board-cell .auto-badge {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(11, 13, 22, 0.75);
+  color: #fff;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
 }
 .board-cell.picked.pos-bg-QB {
   background: var(--pos-QB);
@@ -2398,4 +2528,143 @@ input[type='checkbox'] {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ------------------------------------------------------- team switcher */
+
+.team-switch {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 -2px;
+  padding: 2px;
+}
+.team-switch::-webkit-scrollbar {
+  display: none;
+}
+.team-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 170px;
+  padding: 5px 12px 5px 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.team-chip:hover {
+  text-decoration: none;
+  color: var(--text);
+}
+.team-chip.on {
+  color: var(--text);
+  border-color: rgba(255, 201, 77, 0.6);
+  background: rgba(255, 201, 77, 0.08);
+}
+
+/* ------------------------------------------------- player sheet details */
+
+.ps-status {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 201, 77, 0.08);
+  border: 1px solid rgba(255, 201, 77, 0.35);
+}
+.ps-status.out {
+  background: rgba(255, 93, 115, 0.08);
+  border-color: rgba(255, 93, 115, 0.4);
+}
+.ps-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ps-facts .chip {
+  cursor: default;
+  font-size: 12.5px;
+}
+.ps-trend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ps-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ps-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+}
+
+/* ---------------------------------------------------------- trending */
+
+.trend-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.trend-strip::-webkit-scrollbar {
+  display: none;
+}
+.trend-card {
+  position: relative;
+  flex: none;
+  width: 128px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.trend-card:hover {
+  border-color: var(--line-2);
+}
+.trend-card strong {
+  max-width: 100%;
+  font-size: 13.5px;
+}
+.trend-rank {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 18px;
+  color: var(--faint);
+}
+.trend-up,
+.trend-down {
+  font-weight: 800;
+  font-size: 12.5px;
+  color: var(--mint);
+}
+.trend-down {
+  color: var(--coral);
 }
