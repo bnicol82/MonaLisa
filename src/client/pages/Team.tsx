@@ -14,6 +14,7 @@ import { Sheet } from '../components/Sheet';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../../shared/types';
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
+import { teamColor } from '../../shared/profile';
 import { fillLineup, optimalLineup } from '../../shared/lineup';
 import { fmtCountdown, fmtDateTime, fmtPts1, nameHues } from '../format';
 import { buzz } from '../fun';
@@ -30,11 +31,8 @@ export function TeamPage() {
   const [dirty, setDirty] = useState(false);
   const [selected, setSelected] = useState<Selection>(null);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
-  const [editingName, setEditingName] = useState(false);
-  const [name, setName] = useState('');
   const save = useAction();
   const drop = useAction();
-  const rename = useAction();
   const addAction = useAction();
   const toast = useToast();
   const [adding, setAdding] = useState(false);
@@ -77,6 +75,8 @@ export function TeamPage() {
   const row = scores.data?.standings.find((s) => s.teamId === teamId);
   const projectedTotal = view.projected ? slots.reduce((s, id) => s + (id ? (view.projected![id] ?? 0) : 0), 0) : null;
   const [hueA] = nameHues(data.team.name);
+  const picked = teamColor(data.team.color);
+  const teamGlow = picked ? `${picked.a}59` : `hsl(${hueA} 80% 60% / 0.35)`;
 
   const statsFor = (id: string): StatCell[] =>
     view.locked
@@ -210,51 +210,27 @@ export function TeamPage() {
           ))}
         </nav>
       )}
-      <section className="team-hero" style={{ ['--team-glow' as string]: `hsl(${hueA} 80% 60% / 0.35)` }}>
+      <section className="team-hero" style={{ ['--team-glow' as string]: teamGlow }}>
         <div className="team-hero-top">
           <TeamAvatar team={data.team} size={64} ring />
           <div className="grow">
-            {editingName ? (
-              <form
-                className="row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void rename.run(async () => {
-                    await api(`/leagues/${league.id}/teams/${teamId}`, { method: 'PATCH', body: { name } });
-                    setEditingName(false);
-                    await Promise.all([detail.reload(), reloadLeague()]);
-                    toast('New name, same greatness', '✍️');
-                  });
-                }}
-              >
-                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoFocus aria-label="Team name" />
-                <button className="btn btn-small btn-gold">Save</button>
-                <button type="button" className="btn btn-small btn-ghost" onClick={() => setEditingName(false)}>
-                  Cancel
-                </button>
-              </form>
-            ) : (
-              <h2 className="team-name">
-                <span className="ellipsis">{data.team.name}</span>
-                {data.canEdit && (
-                  <button
-                    className="icon-btn sm"
-                    aria-label="Rename team"
-                    onClick={() => {
-                      setName(data.team.name);
-                      setEditingName(true);
-                    }}
-                  >
-                    <Pencil size={14} />
-                  </button>
-                )}
-              </h2>
-            )}
+            <h2 className="team-name">
+              <span className="ellipsis">{data.team.name}</span>
+              {data.canEdit && (
+                <Link
+                  className="icon-btn sm"
+                  aria-label="Customize team"
+                  to={`/l/${league.id}/profile${teamId === league.myTeamId ? '' : `?team=${teamId}`}`}
+                >
+                  <Pencil size={14} />
+                </Link>
+              )}
+            </h2>
+            {data.team.motto && <p className="team-motto">“{data.team.motto}”</p>}
             <p className="muted small">
               {data.team.managerName}
               {data.team.isCommissioner ? ' · commissioner 🎩' : ''} · {data.roster.length}/{league.rosterSize} players
             </p>
-            <ErrorNote error={rename.error} />
           </div>
         </div>
         <div className="hero-stats">

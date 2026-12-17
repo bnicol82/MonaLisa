@@ -24,6 +24,8 @@
   --sky: #4fc3ff;
   --danger: #ff5d73;
   --grad: linear-gradient(115deg, #ffc94d 0%, #ff8a5b 38%, #ff5d73 64%, #8d7bff 100%);
+  /* Highlight color for tabs, badges and "you" markers; personal themes change it with --grad. */
+  --accent: #ff5d73;
   --grad-soft: linear-gradient(115deg, rgba(255, 201, 77, 0.16), rgba(255, 93, 115, 0.14) 55%, rgba(141, 123, 255, 0.18));
   --glow: 0 10px 40px -12px rgba(255, 93, 115, 0.55);
 
@@ -317,7 +319,7 @@ strong {
   color: var(--text);
 }
 .nav-item.active svg {
-  color: var(--coral);
+  color: var(--accent);
   filter: drop-shadow(0 0 10px rgba(255, 93, 115, 0.6));
 }
 .nav-item.active::after {
@@ -337,7 +339,7 @@ strong {
   height: 17px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--coral);
+  background: var(--accent);
   color: #fff;
   font-size: 10px;
   font-weight: 800;
@@ -543,7 +545,7 @@ input[type='checkbox'] {
   height: 20px;
   min-height: 0;
   padding: 0;
-  accent-color: var(--coral);
+  accent-color: var(--accent);
 }
 .field {
   display: flex;
@@ -841,6 +843,20 @@ input[type='checkbox'] {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   letter-spacing: -0.02em;
   flex: none;
+}
+.team-motto {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-style: italic;
+  color: var(--text);
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+.avatar-emoji {
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  font-weight: 400;
+  line-height: 1;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
 }
 .avatar-ring {
   padding: 2px;
@@ -1151,7 +1167,7 @@ input[type='checkbox'] {
   gap: 6px;
 }
 .bullets li::marker {
-  color: var(--coral);
+  color: var(--accent);
 }
 
 /* ------------------------------------------------------------ tables */
@@ -1207,7 +1223,7 @@ input[type='checkbox'] {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 0 30%, var(--coral), var(--gold));
+  background: conic-gradient(from 0deg, transparent 0 30%, var(--accent), var(--gold));
   -webkit-mask: radial-gradient(circle, transparent 55%, #000 57%);
   mask: radial-gradient(circle, transparent 55%, #000 57%);
   animation: spin 0.9s linear infinite;
@@ -1424,9 +1440,10 @@ input[type='checkbox'] {
 .hero-art {
   position: absolute;
   right: -30px;
-  top: -20px;
-  font-size: 150px;
-  opacity: 0.1;
+  top: -22px;
+  width: 150px;
+  height: 150px;
+  opacity: 0.12;
   transform: rotate(12deg);
   pointer-events: none;
   user-select: none;
@@ -1629,7 +1646,7 @@ input[type='checkbox'] {
 }
 .leader.mine {
   background: linear-gradient(90deg, rgba(255, 93, 115, 0.12), transparent 70%);
-  box-shadow: inset 3px 0 0 var(--coral);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .leader .rank {
   width: 26px;
@@ -1987,7 +2004,7 @@ input[type='checkbox'] {
   position: absolute;
   inset: -6px;
   border-radius: 50%;
-  background: conic-gradient(var(--gold), var(--coral), var(--violet), var(--gold));
+  background: conic-gradient(var(--gold), var(--accent), var(--violet), var(--gold));
   animation: spin 3s linear infinite;
   -webkit-mask: radial-gradient(circle, transparent 62%, #000 64%);
   mask: radial-gradient(circle, transparent 62%, #000 64%);
@@ -3307,4 +3324,141 @@ button.news-sum {
 .inj-PUP,
 .inj-Sus {
   color: #ff9aa8;
+}
+
+/* ---------------------------------------------------------- profile */
+
+.profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  background:
+    linear-gradient(rgba(10, 12, 21, 0.72), rgba(10, 12, 21, 0.86)),
+    var(--team-bg, var(--grad)) border-box;
+  overflow: hidden;
+}
+.profile-hero h2 {
+  font-size: 24px;
+  line-height: 1.15;
+  margin: 2px 0 2px;
+}
+.profile-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 6px;
+}
+.emoji-pick {
+  appearance: none;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.12s, background 0.2s;
+}
+.emoji-pick:active {
+  transform: scale(0.9);
+}
+.emoji-pick.on {
+  background: var(--surface-3);
+  border-color: var(--text);
+}
+.photo-preview {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--line-2);
+}
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 10px;
+}
+.swatch {
+  appearance: none;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 0 0 1px var(--line-2);
+  transition: transform 0.12s;
+}
+.swatch:active {
+  transform: scale(0.9);
+}
+.swatch.on {
+  border-color: var(--bg-2);
+  box-shadow: 0 0 0 2px var(--text);
+}
+.swatch svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+}
+.swatch-auto {
+  font-size: 12px;
+  font-weight: 800;
+  opacity: 0.9;
+}
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+}
+.theme-pick {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+  font: 650 13px/1.2 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.theme-pick.on {
+  border-color: var(--text);
+  background: var(--surface-2);
+}
+.theme-bar {
+  display: block;
+  height: 14px;
+  border-radius: 999px;
+}
+.profile-actions {
+  position: sticky;
+  bottom: calc(var(--nav-h) + var(--safe-b) + 10px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  background: rgba(21, 25, 41, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+@media (min-width: 900px) {
+  .profile-actions {
+    bottom: 16px;
+  }
 }

@@ -317,6 +317,63 @@ describe('Mona Lisa API', () => {
     expect(avail).toEqual(['QB3', 'QB4']);
   });
 
+  it('lets managers customize their team: logo, photo, color and motto', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const m = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; name: string; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => t.name === 'Sfumato')!.id;
+    const teamOf = async (id: number) => ((await c.get(base)).body.teams as Record<string, unknown>[]).find((t) => t.id === id)!;
+
+    // Defaults: initials on a color picked from the name.
+    expect(await teamOf(M)).toMatchObject({ logo: 'initials', logoChoice: 'auto', emoji: null, photoUrl: null, color: null, motto: null });
+
+    // An emoji logo, a team color and a motto.
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'emoji', emoji: '🦁' }, color: 'ocean', motto: '  Smile. We’re winning.  ' }).expect(200);
+    expect(await teamOf(M)).toMatchObject({ logo: 'emoji', logoChoice: 'emoji', emoji: '🦁', color: 'ocean', motto: 'Smile. We’re winning.' });
+    // Any single emoji works (flags and skin tones too); text, two emoji and unknown colors don't.
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'emoji', emoji: '🇮🇹' } }).expect(200);
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'emoji', emoji: 'GO' } }).expect(400);
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'emoji', emoji: '🦁🐯' } }).expect(400);
+    await m.patch(`${base}/teams/${M}`).send({ color: 'plaid' }).expect(400);
+    await m.patch(`${base}/teams/${M}`).send({ motto: 'x'.repeat(81) }).expect(400);
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'photo' } }).expect(400); // no photo yet
+    // Other managers can't change your team; the commissioner can. Clearing the motto and color works.
+    await request(app).patch(`${base}/teams/${M}`).send({ color: 'gold' }).expect(401);
+    await m.patch(`${base}/teams/${C}`).send({ color: 'gold' }).expect(403);
+    await c.patch(`${base}/teams/${M}`).send({ motto: '', color: null }).expect(200);
+    expect(await teamOf(M)).toMatchObject({ emoji: '🇮🇹', color: null, motto: null });
+
+    // A photo: a real image only, then served from a URL that changes with the photo.
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    await m.put(`${base}/teams/${M}/photo`).send({ data: `data:image/png;base64,${Buffer.from('<svg onload=alert(1)>').toString('base64')}` }).expect(400);
+    await m.put(`${base}/teams/${M}/photo`).send({ data: 'data:image/svg+xml;base64,PHN2Zz4=' }).expect(400);
+    await m.put(`${base}/teams/${M}/photo`).send({ data: png }).expect(200);
+    const withPhoto = await teamOf(M);
+    expect(withPhoto).toMatchObject({ logo: 'photo', logoChoice: 'photo' });
+    expect(withPhoto.photoUrl).toMatch(new RegExp(`^/api/leagues/${leagueId}/teams/${M}/photo\\?v=\\d+$`));
+    const img = await request(app).get(withPhoto.photoUrl as string).expect(200);
+    expect(img.headers['content-type']).toBe('image/png');
+    expect(img.headers['cache-control']).toContain('immutable');
+    expect(img.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.from(img.body).subarray(1, 4).toString()).toBe('PNG');
+    // Switching to an emoji keeps the photo for later; removing the photo falls back to initials.
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'emoji', emoji: '🎨' } }).expect(200);
+    expect(await teamOf(M)).toMatchObject({ logo: 'emoji', photoUrl: withPhoto.photoUrl });
+    await m.patch(`${base}/teams/${M}`).send({ logo: { kind: 'photo' } }).expect(200);
+    await m.delete(`${base}/teams/${M}/photo`).expect(200);
+    expect(await teamOf(M)).toMatchObject({ logo: 'initials', logoChoice: 'auto', photoUrl: null });
+    await request(app).get(withPhoto.photoUrl as string).expect(404);
+    // Photos are capped in size.
+    const huge = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(320_000)]).toString('base64')}`;
+    await m.put(`${base}/teams/${M}/photo`).send({ data: huge }).expect(400);
+  });
+
   it('shows ESPN headlines for players and NFL teams', async () => {
     const { app, espnFake, setNow } = await setup();
     const c = request.agent(app);

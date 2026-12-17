@@ -89,6 +89,15 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
 - Every team page shows its open bench spots, and a team switcher.
+- **Team profile** (account menu → *Customize your team & app colors*, or the pencil on a team page): pick the
+  team's logo (an emoji from the grid or any emoji from the keyboard, an uploaded photo, initials, or the manager's
+  Sleeper avatar), a team color (12 gradients, or automatic from the team name) that tints the logo, its ring and
+  the team page, plus the team name, manager name and a motto of up to 80 characters shown on the team page. Each
+  manager edits their own team; the commissioner can edit any team. Photos are center-cropped to a 320 px square
+  JPEG in the browser before upload (300 KB max on the server, JPEG/PNG/WebP only) and stored in the database.
+- **App colors**: each person can pick the app's accent colors (Masterpiece, Ocean, Emerald, Royal, Ember, Rose,
+  Gallery). It's saved on that device only and doesn't change what anyone else sees. Red for injuries, errors and
+  eliminated teams stays red in every theme.
 
 ## Scoring
 
@@ -171,11 +180,13 @@ requests use `HTTPS_PROXY`.
 
 ```
 src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts,
-              waivers.ts (waiver clock), nfl.ts (NFL teams), standings.ts (NFL standings, seeds, clinch marks)
+              waivers.ts (waiver clock), nfl.ts (NFL teams), standings.ts (NFL standings, seeds, clinch marks),
+              profile.ts (team colors, logo choices, app color themes)
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
               db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function)
 src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, chat,
-              settings; components/ (player rows, bottom sheets, toasts); styles.css (design tokens and layout)
+              settings, team profile; components/ (player rows, bottom sheets, toasts); styles.css (design tokens
+              and layout); assets/logo.png (the app logo); public/ (favicon, home-screen icons, web manifest)
 tests/        Vitest: rules, weeks, scoring, lineups, and end-to-end API tests against a fake Sleeper
 scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-vercel.mjs — Vercel build output
 ```

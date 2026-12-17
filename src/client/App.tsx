@@ -11,6 +11,7 @@ import { PlayoffsPage } from './pages/Playoffs';
 import { ChatPage } from './pages/Chat';
 import { SettingsPage } from './pages/Settings';
 import { RulesPage } from './pages/Rules';
+import { ProfilePage } from './pages/Profile';
 import { Logo } from './components/Logo';
 import { Empty } from './components/ui';
 
@@ -20,7 +21,7 @@ export function App() {
     <div className={`app ${inLeague ? 'has-nav' : ''}`}>
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Mona Lisa home">
-          <Logo size={34} />
+          <Logo size={40} />
           <span className="brand-text">Mona Lisa</span>
         </Link>
         <div className="topbar-slot" id="topbar-slot" />
@@ -41,6 +42,7 @@ export function App() {
             <Route path="activity" element={<Navigate to="../chat" replace />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="rules" element={<RulesPage />} />
+            <Route path="profile" element={<ProfilePage />} />
           </Route>
           <Route
             path="*"

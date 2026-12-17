@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Sparkles } from 'lucide-react';
 import { useApi } from '../hooks';
 import { Card } from '../components/ui';
+import { Logo } from '../components/Logo';
 import { weekLabel } from '../../shared/weeks';
 
 interface MyLeagues {
@@ -20,9 +21,7 @@ export function HomePage() {
   return (
     <div className="stack">
       <section className="hero">
-        <span className="hero-art" aria-hidden="true">
-          🖼️
-        </span>
+        <Logo size={150} className="hero-art" />
         <span className="eyebrow">
           <Sparkles size={14} /> Playoff fantasy football
         </span>

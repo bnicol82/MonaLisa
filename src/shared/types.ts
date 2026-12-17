@@ -20,7 +20,18 @@ export interface TeamSummary {
   id: number;
   name: string;
   managerName: string;
+  /** Sleeper avatar id (imported leagues). */
   avatar: string | null;
+  /** How the logo is drawn: initials, an emoji, an uploaded photo, or the Sleeper avatar. */
+  logo: 'initials' | 'emoji' | 'photo' | 'sleeper';
+  /** The chosen logo as stored ('auto' picks the Sleeper avatar if there is one, else initials). */
+  logoChoice: 'auto' | 'initials' | 'emoji' | 'photo' | 'sleeper';
+  emoji: string | null;
+  /** The uploaded photo, if any (kept even while another logo is chosen). */
+  photoUrl: string | null;
+  /** Team color (palette id from shared/profile.ts); null = picked from the name. */
+  color: string | null;
+  motto: string | null;
   isCommissioner: boolean;
   claimed: boolean;
   draftSlot: number | null;

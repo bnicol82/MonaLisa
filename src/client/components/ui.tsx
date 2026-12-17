@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import type { PlayerInfo, TeamSummary } from '../../shared/types';
 import { initials, nameHues, sleeperAvatar } from '../format';
 import { loadingLine } from '../fun';
+import { teamColor } from '../../shared/profile';
 
 export function PosBadge({ position }: { position: string }) {
   return <span className={`pos pos-${position}`}>{position}</span>;
@@ -22,35 +23,42 @@ export function PlayerLabel({ player, fallbackId }: { player?: PlayerInfo | null
   );
 }
 
-/** A team's Sleeper avatar, or its initials on a gradient picked from the name. */
-export function TeamAvatar({
-  team,
-  size = 32,
-  ring = false,
-}: {
-  team: Pick<TeamSummary, 'name' | 'avatar'>;
-  size?: number;
-  ring?: boolean;
-}) {
-  const [broken, setBroken] = useState(false);
-  const src = broken ? null : sleeperAvatar(team.avatar);
+type AvatarTeam = Pick<TeamSummary, 'name' | 'avatar'> & Partial<Pick<TeamSummary, 'logo' | 'emoji' | 'photoUrl' | 'color'>>;
+
+/** The team's color as a gradient: the one they picked, or one derived from the name. */
+export function teamGradient(team: Pick<TeamSummary, 'name'> & Partial<Pick<TeamSummary, 'color'>>, angle = 135): string {
+  const c = teamColor(team.color);
+  if (c) return `linear-gradient(${angle}deg, ${c.a}, ${c.b})`;
   const [a, b] = nameHues(team.name);
-  const inner = src ? (
-    <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setBroken(true)} />
-  ) : (
-    <span
-      className="avatar-initials"
-      style={{
-        width: size,
-        height: size,
-        fontSize: size * 0.38,
-        background: `linear-gradient(135deg, hsl(${a} 80% 62%), hsl(${b} 75% 48%))`,
-      }}
-    >
-      {initials(team.name)}
+  return `linear-gradient(${angle}deg, hsl(${a} 80% 62%), hsl(${b} 75% 48%))`;
+}
+
+/** A team's logo: its photo, emoji or Sleeper avatar, or its initials, on the team's color. */
+export function TeamAvatar({ team, size = 32, ring = false }: { team: AvatarTeam; size?: number; ring?: boolean }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const kind = team.logo ?? (team.avatar ? 'sleeper' : 'initials');
+  const src = kind === 'photo' ? (team.photoUrl ?? null) : kind === 'sleeper' ? sleeperAvatar(team.avatar) : null;
+  const background = teamGradient(team);
+  const box = { width: size, height: size, background };
+  const inner =
+    src && broken !== src ? (
+      <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setBroken(src)} />
+    ) : kind === 'emoji' && team.emoji ? (
+      <span className="avatar-initials avatar-emoji" style={{ ...box, fontSize: size * 0.56 }}>
+        {team.emoji}
+      </span>
+    ) : (
+      <span className="avatar-initials" style={{ ...box, fontSize: size * 0.38 }}>
+        {initials(team.name)}
+      </span>
+    );
+  return ring ? (
+    <span className="avatar-ring" style={team.color ? { background } : undefined}>
+      {inner}
     </span>
+  ) : (
+    inner
   );
-  return ring ? <span className="avatar-ring">{inner}</span> : inner;
 }
 
 export function Card({

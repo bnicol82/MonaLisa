@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { BookOpen, Clock3, LogOut, Medal, MessageCircle, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
+import { BookOpen, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
@@ -254,6 +254,9 @@ function LeagueMenu({ league, reload, open, onClose }: LeagueContext & { open: b
         )}
 
         <div className="list">
+          <Link className="list-row" to={`/l/${league.id}/profile`} style={{ color: 'var(--text)' }} onClick={onClose}>
+            <Palette size={18} /> <span className="grow">{me ? 'Customize your team & app colors' : 'App colors'}</span>
+          </Link>
           <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
             <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
           </Link>

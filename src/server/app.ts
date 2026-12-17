@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { DB } from './db.js';
 import { SleeperClient, SleeperError } from './sleeper.js';
 import type { EspnClient } from './espn.js';
+import { isEmoji } from '../shared/profile.js';
 import { LeagueService } from './service.js';
 import { HttpError, badRequest, notFound, unauthorized } from './errors.js';
 import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeague } from './auth.js';
@@ -82,7 +83,10 @@ export function createApp(opts: AppOptions) {
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '100kb' }));
+  // Team photos are resized on the phone first; everything else is small.
+  const smallJson = express.json({ limit: '100kb' });
+  const photoJson = express.json({ limit: '600kb' });
+  app.use((req, res, next) => (req.method === 'PUT' && req.path.endsWith('/photo') ? photoJson : smallJson)(req, res, next));
   app.use(cookieParser());
 
   const api = express.Router();
@@ -257,11 +261,43 @@ export function createApp(opts: AppOptions) {
 
   api.patch('/leagues/:id/teams/:teamId', async (req, res) => {
     const body = parse(
-      z.object({ name: shortText('Team name').optional(), managerName: shortText('Your name').optional(), pin: pin.optional() }),
+      z.object({
+        name: shortText('Team name').optional(),
+        managerName: shortText('Your name').optional(),
+        pin: pin.optional(),
+        logo: z
+          .discriminatedUnion('kind', [
+            z.object({ kind: z.enum(['auto', 'initials', 'sleeper', 'photo']) }),
+            z.object({ kind: z.literal('emoji'), emoji: z.string().refine(isEmoji, 'Pick a single emoji for the logo.') }),
+          ])
+          .optional(),
+        color: z.string().max(20).nullable().optional(),
+        motto: z.string().trim().max(80, 'Keep the motto to 80 characters.').nullable().optional(),
+      }),
       req.body,
     );
     await service.updateTeam(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'), body);
     res.json({ ok: true });
+  });
+
+  api.put('/leagues/:id/teams/:teamId/photo', async (req, res) => {
+    const body = parse(z.object({ data: z.string().min(20).max(600_000) }), req.body);
+    await service.setTeamPhoto(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'), body.data);
+    res.json({ ok: true });
+  });
+
+  api.delete('/leagues/:id/teams/:teamId/photo', async (req, res) => {
+    await service.removeTeamPhoto(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
+    res.json({ ok: true });
+  });
+
+  api.get('/leagues/:id/teams/:teamId/photo', async (req, res) => {
+    const photo = await service.teamPhoto(req.params.id, intParam(req.params.teamId, 'team'));
+    res.setHeader('content-type', photo.mime);
+    res.setHeader('x-content-type-options', 'nosniff');
+    // The URL changes whenever the photo does (?v=...), so it can be cached for good.
+    res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+    res.end(photo.bytes);
   });
 
   api.post('/leagues/:id/teams/:teamId/release', async (req, res) => {

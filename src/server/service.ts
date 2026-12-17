@@ -5,6 +5,7 @@
 import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js';
 import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.js';
 import { EspnClient } from './espn.js';
+import { isEmoji, readLogo, teamColor, writeLogo, type LogoChoice } from '../shared/profile.js';
 import { isNflTeam } from '../shared/nfl.js';
 import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsResult, type PlayoffMark } from '../shared/standings.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
@@ -106,6 +107,10 @@ export interface TeamRow {
   is_commissioner: number;
   draft_slot: number | null;
   created_at: string;
+  logo: string | null;
+  color: string | null;
+  motto: string | null;
+  photo_at: string | null;
 }
 
 interface RosterRow {
@@ -136,6 +141,20 @@ export interface CreateLeagueInput {
 }
 
 type SavedLineups = Map<number, LineupSlots>; // week → slots
+
+const MAX_PHOTO_BYTES = 300_000;
+
+/** The image in a data URL, if it really is a JPEG, PNG or WebP (checked by its first bytes). */
+function decodeImage(dataUrl: string): { mime: string; bytes: Buffer } | null {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl.trim());
+  if (!m) return null;
+  const bytes = Buffer.from(m[2]!, 'base64');
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng = bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const isWebp = bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP';
+  const mime = isJpeg ? 'image/jpeg' : isPng ? 'image/png' : isWebp ? 'image/webp' : null;
+  return mime ? { mime, bytes } : null;
+}
 
 export class LeagueService {
   readonly espn: EspnClient;
@@ -208,11 +227,27 @@ export class LeagueService {
   }
 
   toTeamSummary(t: TeamRow): TeamSummary {
+    const choice = readLogo(t.logo);
+    const photoUrl = t.photo_at ? `/api/leagues/${t.league_id}/teams/${t.id}/photo?v=${Date.parse(t.photo_at)}` : null;
+    const logo =
+      choice.kind === 'emoji'
+        ? 'emoji'
+        : choice.kind === 'photo' && photoUrl
+          ? 'photo'
+          : (choice.kind === 'sleeper' || choice.kind === 'auto') && t.avatar
+            ? 'sleeper'
+            : 'initials';
     return {
       id: t.id,
       name: t.name,
       managerName: t.manager_name,
       avatar: t.avatar,
+      logo,
+      logoChoice: choice.kind,
+      emoji: choice.kind === 'emoji' ? choice.emoji : null,
+      photoUrl,
+      color: teamColor(t.color) ? t.color : null,
+      motto: t.motto || null,
       isCommissioner: t.is_commissioner === 1,
       claimed: t.pin_hash != null,
       draftSlot: t.draft_slot,
@@ -506,16 +541,63 @@ export class LeagueService {
     leagueId: string,
     actor: Actor,
     teamId: number,
-    patch: { name?: string; managerName?: string; pin?: string },
+    patch: { name?: string; managerName?: string; pin?: string; logo?: LogoChoice; color?: string | null; motto?: string | null },
   ): Promise<void> {
     this.requireOwnerOrCommish(actor, teamId);
     const team = await this.team(leagueId, teamId);
-    await this.db.query('UPDATE teams SET name = $1, manager_name = $2, pin_hash = $3 WHERE id = $4', [
-      patch.name?.trim() || team.name,
-      patch.managerName?.trim() || team.manager_name,
-      patch.pin ? hashPin(patch.pin) : team.pin_hash,
-      teamId,
-    ]);
+    if (patch.color != null && !teamColor(patch.color)) throw badRequest('Pick one of the team colors.');
+    if (patch.logo?.kind === 'emoji' && !isEmoji(patch.logo.emoji)) throw badRequest('Pick a single emoji for the logo.');
+    if (patch.logo?.kind === 'photo' && !team.photo_at) throw badRequest('Upload a photo first.');
+    const motto = patch.motto === undefined ? team.motto : patch.motto?.trim() || null;
+    await this.db.query(
+      'UPDATE teams SET name = $1, manager_name = $2, pin_hash = $3, logo = $4, color = $5, motto = $6 WHERE id = $7',
+      [
+        patch.name?.trim() || team.name,
+        patch.managerName?.trim() || team.manager_name,
+        patch.pin ? hashPin(patch.pin) : team.pin_hash,
+        patch.logo ? writeLogo(patch.logo) : team.logo,
+        patch.color === undefined ? team.color : patch.color,
+        motto,
+        teamId,
+      ],
+    );
+  }
+
+  /**
+   * Store a team's photo (a JPEG, PNG or WebP data URL, already resized on the phone) and make
+   * it the team's logo.
+   */
+  async setTeamPhoto(leagueId: string, actor: Actor, teamId: number, dataUrl: string): Promise<void> {
+    this.requireOwnerOrCommish(actor, teamId);
+    await this.team(leagueId, teamId);
+    const image = decodeImage(dataUrl);
+    if (!image) throw badRequest('That photo couldn’t be read. Try a JPEG or PNG.');
+    if (image.bytes.length > MAX_PHOTO_BYTES) throw badRequest('That photo is too large.');
+    const at = this.now().toISOString();
+    await this.db.tx(async (q) => {
+      await q.query(
+        `INSERT INTO team_photos (team_id, mime, data, updated_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (team_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = excluded.updated_at`,
+        [teamId, image.mime, image.bytes.toString('base64'), at],
+      );
+      await q.query("UPDATE teams SET photo_at = $1, logo = 'photo' WHERE id = $2", [at, teamId]);
+    });
+  }
+
+  async removeTeamPhoto(leagueId: string, actor: Actor, teamId: number): Promise<void> {
+    this.requireOwnerOrCommish(actor, teamId);
+    const team = await this.team(leagueId, teamId);
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM team_photos WHERE team_id = $1', [teamId]);
+      await q.query('UPDATE teams SET photo_at = NULL, logo = $1 WHERE id = $2', [team.logo === 'photo' ? null : team.logo, teamId]);
+    });
+  }
+
+  async teamPhoto(leagueId: string, teamId: number): Promise<{ mime: string; bytes: Buffer }> {
+    await this.team(leagueId, teamId);
+    const row = await one<{ mime: string; data: string }>(this.db, 'SELECT mime, data FROM team_photos WHERE team_id = $1', [teamId]);
+    if (!row) throw notFound('No photo.');
+    return { mime: row.mime, bytes: Buffer.from(row.data, 'base64') };
   }
 
   /** Commissioner: release a team so its manager can claim it again with a new PIN. */

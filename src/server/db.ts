@@ -152,6 +152,21 @@ CREATE TABLE IF NOT EXISTS waiver_periods (
   closed_at       TEXT,
   PRIMARY KEY (league_id, week)
 );
+
+-- Team identity: logo choice (NULL = automatic, 'initials', 'sleeper', 'photo' or 'emoji:🦁'),
+-- color (a palette id), motto, and when the uploaded photo last changed (for its URL).
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS logo TEXT;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS color TEXT;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS motto TEXT;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS photo_at TEXT;
+
+-- Uploaded team photos (small, resized on the phone before upload), base64.
+CREATE TABLE IF NOT EXISTS team_photos (
+  team_id    INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  mime       TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 // COUNT(*) and other int8 values come back as strings by default; they are small here.
