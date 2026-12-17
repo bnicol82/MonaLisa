@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApi } from './hooks';
+import { useAccount } from './account';
 import type { TeamSummary } from '../shared/types';
 
 /**
@@ -79,6 +80,16 @@ interface MineResponse {
 export function useMyLeagues() {
   const mine = useApi<MineResponse>('/leagues/mine');
   const [known, setKnown] = useState(knownLeagues);
+  // Signing in or out of the account (or adding teams to it) changes the list.
+  const { view } = useAccount();
+  const accountKey = view ? `${view.account?.id ?? ''}:${view.teams.map((t) => t.team.id).join(',')}` : null;
+  const firstKey = useRef(accountKey);
+  useEffect(() => {
+    if (accountKey == null || accountKey === firstKey.current) return;
+    const first = firstKey.current == null;
+    firstKey.current = accountKey;
+    if (!first) void mine.reload();
+  }, [accountKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const refresh = () => setKnown(knownLeagues());

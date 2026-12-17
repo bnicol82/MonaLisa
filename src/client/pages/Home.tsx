@@ -1,19 +1,22 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
-import { ArrowRight, LogIn, Sparkles } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, LogIn, Sparkles, UserRound } from 'lucide-react';
 import { Card } from '../components/ui';
 import { Logo } from '../components/Logo';
 import { Sheet } from '../components/Sheet';
-import { FindLeagues, LeagueList } from '../components/MyLeagues';
+import { LeagueList } from '../components/MyLeagues';
+import { AccountGate, DeviceTeamsCard } from '../components/AccountForms';
 import { ModeButton } from '../components/ModeToggle';
 import { useMyLeagues } from '../leagues';
+import { useAccount } from '../account';
 
 export function HomePage() {
   const { leagues } = useMyLeagues();
+  const { account, loading } = useAccount();
   const [signIn, setSignIn] = useState(false);
   const slot = document.getElementById('topbar-slot');
-  const returning = leagues.length > 0;
+  const returning = leagues.length > 0 || account != null;
 
   const hero = (
     <section className={`hero ${returning ? 'hero-compact' : ''}`}>
@@ -49,23 +52,50 @@ export function HomePage() {
         createPortal(
           <>
             <ModeButton />
-            <button className="btn btn-small btn-ghost" onClick={() => setSignIn(true)}>
-              <LogIn size={16} /> Sign in
-            </button>
+            {account ? (
+              <Link className="btn btn-small btn-ghost account-chip" to="/account" aria-label={`Account: ${account.username}`}>
+                <UserRound size={16} /> <span className="ellipsis">{account.username}</span>
+              </Link>
+            ) : (
+              !loading && (
+                <button className="btn btn-small btn-ghost" onClick={() => setSignIn(true)}>
+                  <LogIn size={16} /> Sign in
+                </button>
+              )
+            )}
           </>,
           slot,
         )}
 
-      {returning ? (
+      {account ? (
         <>
           <Card
             title="Your leagues"
             actions={
-              <button className="btn-link small" onClick={() => setSignIn(true)}>
-                Find another
-              </button>
+              <Link className="btn-link small" to="/account">
+                Account
+              </Link>
             }
           >
+            {leagues.length > 0 ? (
+              <LeagueList leagues={leagues} />
+            ) : (
+              <p className="small muted">No leagues yet. Join one with an invite code, or start your own below.</p>
+            )}
+          </Card>
+          <DeviceTeamsCard />
+          <InviteCodeCard />
+          {hero}
+        </>
+      ) : leagues.length > 0 ? (
+        <>
+          <Card title="One sign-in for every league">
+            <p className="small muted">
+              Make a Mona Lisa account: a username and PIN that open all your teams on any device. No more invite codes or team PINs.
+            </p>
+            <AccountGate initial="signup" />
+          </Card>
+          <Card title="Your leagues on this device">
             <LeagueList leagues={leagues} />
           </Card>
           {hero}
@@ -73,14 +103,15 @@ export function HomePage() {
       ) : (
         <>
           {hero}
-          <Card title="Already in a league?">
-            <FindLeagues />
+          <Card title="Sign in">
+            <AccountGate />
           </Card>
+          <InviteCodeCard />
         </>
       )}
 
-      <Sheet open={signIn} onClose={() => setSignIn(false)} title="Sign in to a league">
-        <FindLeagues onPick={() => setSignIn(false)} />
+      <Sheet open={signIn} onClose={() => setSignIn(false)} title="Your Mona Lisa account">
+        <AccountGate onDone={() => setSignIn(false)} />
       </Sheet>
 
       <div className="steps">
@@ -107,5 +138,35 @@ export function HomePage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Join a league from its invite code. */
+function InviteCodeCard() {
+  const [code, setCode] = useState('');
+  const navigate = useNavigate();
+  return (
+    <Card title="Got an invite code?">
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (code.trim()) navigate(`/join/${code.trim().toUpperCase()}`);
+        }}
+      >
+        <input
+          aria-label="Invite code"
+          placeholder="ABC123"
+          value={code}
+          maxLength={6}
+          autoCapitalize="characters"
+          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          className="code-input grow"
+        />
+        <button className="btn btn-ghost" type="submit" disabled={!code.trim()}>
+          Join <ArrowRight size={16} />
+        </button>
+      </form>
+    </Card>
   );
 }

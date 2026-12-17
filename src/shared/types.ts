@@ -33,7 +33,10 @@ export interface TeamSummary {
   color: string | null;
   motto: string | null;
   isCommissioner: boolean;
+  /** Someone owns the team: it has a team PIN or belongs to an account. */
   claimed: boolean;
+  /** The team belongs to a Mona Lisa account, and signs in only through it. */
+  hasAccount: boolean;
   draftSlot: number | null;
   sleeperUserId: string | null;
 }
@@ -444,4 +447,34 @@ export interface NewsFeed {
   items: NewsItem[];
   /** Where to read more on ESPN. */
   moreUrl: string | null;
+}
+
+/** A team in a league, as listed on the account screens. */
+export interface LeagueTeam {
+  leagueId: string;
+  leagueName: string;
+  season: number;
+  startWeek: number;
+  team: TeamSummary;
+}
+
+export interface AccountInfo {
+  id: string;
+  username: string;
+  /** The phone for PIN resets, formatted for its owner (null = none). */
+  phone: string | null;
+  phoneVerified: boolean;
+  createdAt: string;
+}
+
+/** GET /api/account: who this browser is signed in as. */
+export interface AccountView {
+  /** null = not signed in to an account. */
+  account: AccountInfo | null;
+  /** Teams the account owns, newest league first. */
+  teams: LeagueTeam[];
+  /** Teams this browser signed in to by team PIN that could join the account (or a new one). */
+  deviceTeams: LeagueTeam[];
+  /** PIN resets by text are switched on. */
+  sms: boolean;
 }

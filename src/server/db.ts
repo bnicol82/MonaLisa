@@ -163,6 +163,26 @@ ALTER TABLE teams ADD COLUMN IF NOT EXISTS color TEXT;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS motto TEXT;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS photo_at TEXT;
 
+-- Mona Lisa accounts: one username + PIN for every league. username_key is the lowercased
+-- username (usernames are unique ignoring case). The phone number (E.164) is for PIN resets
+-- by text; phone_verified_at is set once a code sent to it has been entered.
+CREATE TABLE IF NOT EXISTS accounts (
+  id                TEXT PRIMARY KEY,
+  username          TEXT NOT NULL,
+  username_key      TEXT NOT NULL UNIQUE,
+  pin_hash          TEXT NOT NULL,
+  phone             TEXT,
+  phone_verified_at TEXT,
+  created_at        TEXT NOT NULL
+);
+-- A session can be signed in to an account (all its teams) as well as to single teams by PIN.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE;
+-- The account that owns a team; a linked team signs in only through its account.
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS teams_account ON teams(account_id);
+-- One team per account in each league.
+CREATE UNIQUE INDEX IF NOT EXISTS teams_one_per_account ON teams(league_id, account_id) WHERE account_id IS NOT NULL;
+
 -- Uploaded team photos (small, resized on the phone before upload), base64.
 CREATE TABLE IF NOT EXISTS team_photos (
   team_id    INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,

@@ -10,6 +10,7 @@ import { isNflTeam } from '../shared/nfl.js';
 import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsResult, type PlayoffMark } from '../shared/standings.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
+import { ACCOUNT_TEAM_MESSAGE } from '../shared/account.js';
 import { CHAT_MAX_LENGTH, CHAT_REACTIONS, POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
 import {
   computePoints,
@@ -130,6 +131,7 @@ export interface TeamRow {
   sleeper_user_id: string | null;
   avatar: string | null;
   pin_hash: string | null;
+  account_id: string | null;
   is_commissioner: number;
   draft_slot: number | null;
   created_at: string;
@@ -163,7 +165,8 @@ export interface CreateLeagueInput {
   importRosters?: boolean;
   /** Which Sleeper member the creator is, when importing members. */
   mySleeperUserId?: string | null;
-  team: { name: string; managerName: string; pin: string };
+  /** pin: the team PIN, needed only when the creator isn't signed in to an account. */
+  team: { name: string; managerName: string; pin?: string };
 }
 
 type SavedLineups = Map<number, LineupSlots>; // week → slots
@@ -316,7 +319,8 @@ export class LeagueService {
       color: teamColor(t.color) ? t.color : null,
       motto: t.motto || null,
       isCommissioner: t.is_commissioner === 1,
-      claimed: t.pin_hash != null,
+      claimed: t.pin_hash != null || t.account_id != null,
+      hasAccount: t.account_id != null,
       draftSlot: t.draft_slot,
       sleeperUserId: t.sleeper_user_id,
     };
@@ -353,7 +357,9 @@ export class LeagueService {
 
   // ------------------------------------------------------------ league setup
 
-  async createLeague(input: CreateLeagueInput): Promise<{ leagueId: string; teamId: number }> {
+  /** `accountId`: the creator's account, which then owns their team (no team PIN needed). */
+  async createLeague(input: CreateLeagueInput, accountId: string | null = null): Promise<{ leagueId: string; teamId: number }> {
+    if (!accountId && !input.team.pin) throw badRequest('Choose a PIN for your team, or sign in to your account first.');
     const preset = input.scoringPreset ?? DEFAULT_SCORING_PRESET;
     let scoring: ScoringSettings = SCORING_PRESETS[preset].settings;
     let scoringSource = `preset:${preset}`;
@@ -402,20 +408,21 @@ export class LeagueService {
       );
       await this.seedWeekLocks(q, id, input.season, input.startWeek);
 
-      const insertTeam = `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
+      const insertTeam = `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at, account_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`;
       const mine = await one<{ id: number }>(q, insertTeam, [
         id,
         input.team.name.trim(),
         input.team.managerName.trim(),
         me?.userId ?? null,
         me?.avatar ?? null,
-        hashPin(input.team.pin),
+        accountId ? null : hashPin(input.team.pin!),
         1,
         createdAt,
+        accountId,
       ]);
       for (const m of others) {
-        await q.query(insertTeam, [id, m.teamName ?? `Team ${m.displayName}`, m.displayName, m.userId, m.avatar, null, 0, createdAt]);
+        await q.query(insertTeam, [id, m.teamName ?? `Team ${m.displayName}`, m.displayName, m.userId, m.avatar, null, 0, createdAt, null]);
       }
       return mine!.id;
     });
@@ -571,38 +578,60 @@ export class LeagueService {
     };
   }
 
+  /**
+   * Claim a team, or add a new one, in the league with this invite code. With `accountId` the team
+   * joins that account; otherwise it gets a team PIN.
+   */
   async join(
     code: string,
-    input: { claimTeamId?: number | null; teamName?: string; managerName?: string; pin: string },
+    input: { claimTeamId?: number | null; teamName?: string; managerName?: string; pin?: string },
+    accountId: string | null = null,
   ): Promise<{ leagueId: string; teamId: number }> {
     const league = await this.leagueByInvite(code);
-    if (input.claimTeamId != null) {
-      const team = await this.team(league.id, input.claimTeamId);
-      if (team.pin_hash) throw conflict('That team has already been claimed. Sign in with its PIN instead.');
-      // Only claim if still unclaimed (guards against two people claiming at once).
-      const claimed = await this.db.query(
-        'UPDATE teams SET pin_hash = $1, name = $2, manager_name = $3 WHERE id = $4 AND pin_hash IS NULL RETURNING id',
-        [hashPin(input.pin), input.teamName?.trim() || team.name, input.managerName?.trim() || team.manager_name, team.id],
-      );
-      if (claimed.length === 0) throw conflict('That team has already been claimed. Sign in with its PIN instead.');
-      return { leagueId: league.id, teamId: team.id };
+    if (!accountId && !input.pin) throw badRequest('Choose a PIN for your team, or sign in to your account first.');
+    if (accountId) {
+      const mine = await one<{ name: string }>(this.db, 'SELECT name FROM teams WHERE league_id = $1 AND account_id = $2', [
+        league.id,
+        accountId,
+      ]);
+      if (mine) throw conflict(`Your account already has a team in this league: ${mine.name}.`);
     }
-    if (!input.teamName?.trim() || !input.managerName?.trim()) throw badRequest('Team name and your name are required.');
-    if (league.draft_status !== 'pre') throw conflict('The draft has started; ask the commissioner to add you.');
-    const teamId = await this.db.tx(async (q) => {
-      // Lock the league row so two joins can't both take the last spot.
-      await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [league.id]);
-      const count = await one<{ n: number }>(q, 'SELECT COUNT(*)::int AS n FROM teams WHERE league_id = $1', [league.id]);
-      if ((count?.n ?? 0) >= league.max_teams) throw conflict(`This league is full (${league.max_teams} teams).`);
-      const row = await one<{ id: number }>(
-        q,
-        `INSERT INTO teams (league_id, name, manager_name, pin_hash, is_commissioner, created_at)
-         VALUES ($1, $2, $3, $4, 0, $5) RETURNING id`,
-        [league.id, input.teamName!.trim(), input.managerName!.trim(), hashPin(input.pin), nowIso()],
-      );
-      return row!.id;
-    });
-    return { leagueId: league.id, teamId };
+    const pinHash = accountId ? null : hashPin(input.pin!);
+    const taken = 'That team has already been claimed. Sign in to it instead.';
+    try {
+      if (input.claimTeamId != null) {
+        const team = await this.team(league.id, input.claimTeamId);
+        if (team.pin_hash || team.account_id) throw conflict(taken);
+        // Only claim if still unclaimed (guards against two people claiming at once).
+        const claimed = await this.db.query(
+          `UPDATE teams SET pin_hash = $1, account_id = $2, name = $3, manager_name = $4
+           WHERE id = $5 AND pin_hash IS NULL AND account_id IS NULL RETURNING id`,
+          [pinHash, accountId, input.teamName?.trim() || team.name, input.managerName?.trim() || team.manager_name, team.id],
+        );
+        if (claimed.length === 0) throw conflict(taken);
+        return { leagueId: league.id, teamId: team.id };
+      }
+      if (!input.teamName?.trim() || !input.managerName?.trim()) throw badRequest('Team name and your name are required.');
+      if (league.draft_status !== 'pre') throw conflict('The draft has started; ask the commissioner to add you.');
+      const teamId = await this.db.tx(async (q) => {
+        // Lock the league row so two joins can't both take the last spot.
+        await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [league.id]);
+        const count = await one<{ n: number }>(q, 'SELECT COUNT(*)::int AS n FROM teams WHERE league_id = $1', [league.id]);
+        if ((count?.n ?? 0) >= league.max_teams) throw conflict(`This league is full (${league.max_teams} teams).`);
+        const row = await one<{ id: number }>(
+          q,
+          `INSERT INTO teams (league_id, name, manager_name, pin_hash, account_id, is_commissioner, created_at)
+           VALUES ($1, $2, $3, $4, $5, 0, $6) RETURNING id`,
+          [league.id, input.teamName!.trim(), input.managerName!.trim(), pinHash, accountId, nowIso()],
+        );
+        return row!.id;
+      });
+      return { leagueId: league.id, teamId };
+    } catch (err) {
+      // The same account joining twice at once: the second hits the one-team-per-account index.
+      if (isUniqueViolation(err)) throw conflict('Your account already has a team in this league.');
+      throw err;
+    }
   }
 
   /** Teams linked to a Sleeper user, newest league first: how a manager finds their leagues on a new device. */
@@ -630,6 +659,7 @@ export class LeagueService {
 
   async checkPin(leagueId: string, teamId: number, pin: string): Promise<boolean> {
     const team = await this.team(leagueId, teamId);
+    if (!team.pin_hash && team.account_id) throw conflict(ACCOUNT_TEAM_MESSAGE);
     if (!team.pin_hash) throw conflict('That team hasn’t been claimed yet. Use the league invite link to claim it.');
     return verifyPin(pin, team.pin_hash);
   }
@@ -645,6 +675,7 @@ export class LeagueService {
     if (patch.color != null && !teamColor(patch.color)) throw badRequest('Pick one of the team colors.');
     if (patch.logo?.kind === 'emoji' && !isEmoji(patch.logo.emoji)) throw badRequest('Pick a single emoji for the logo.');
     if (patch.logo?.kind === 'photo' && !team.photo_at) throw badRequest('Upload a photo first.');
+    if (patch.pin && team.account_id) throw badRequest('This team signs in with its owner’s account. Change the PIN on the account page.');
     const motto = patch.motto === undefined ? team.motto : patch.motto?.trim() || null;
     await this.db.query(
       'UPDATE teams SET name = $1, manager_name = $2, pin_hash = $3, logo = $4, color = $5, motto = $6 WHERE id = $7',
@@ -697,13 +728,16 @@ export class LeagueService {
     return { mime: row.mime, bytes: Buffer.from(row.data, 'base64') };
   }
 
-  /** Commissioner: release a team so its manager can claim it again with a new PIN. */
+  /**
+   * Commissioner: unlink a team from its manager (their account or team PIN) and sign it out
+   * everywhere, so the manager can claim it again from the invite link.
+   */
   async releaseTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const team = await this.team(leagueId, teamId);
     if (team.is_commissioner) throw conflict('The commissioner’s team can’t be released.');
     await this.db.tx(async (q) => {
-      await q.query('UPDATE teams SET pin_hash = NULL WHERE id = $1', [teamId]);
+      await q.query('UPDATE teams SET pin_hash = NULL, account_id = NULL WHERE id = $1', [teamId]);
       await q.query('DELETE FROM session_teams WHERE team_id = $1', [teamId]);
     });
   }

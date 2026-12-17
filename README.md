@@ -26,7 +26,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
 ### How a season works
 
 1. **Create** a league (or **import** one from Sleeper: scoring, managers and, optionally, rosters).
-2. **Invite** managers with the six-letter code or the invite link. Each manager picks a PIN to sign in.
+2. **Invite** managers with the six-letter code or the invite link. Each manager signs in with their Mona Lisa
+   account (or makes one right there) and picks or creates their team.
 3. **Draft**: a snake draft, one round per roster spot. The commissioner sets or randomizes the order and can pick
    for anyone. (Or skip it by copying rosters from the Sleeper league.)
    - **Draft time** (optional): the commissioner sets a date and time in the draft lobby and the draft starts by
@@ -107,12 +108,28 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
 - Every team page shows its open bench spots, and a team switcher.
-- **Your leagues**: the home page (tap the logo) lists every league you're signed in to, with your team, and the
-  leagues this phone has opened before: those stay listed after you sign out, with a **Sign in** button. Tap a league's
-  name at the top of any league page (or **Switch league** in the account menu) to jump between leagues. Each league
-  has its own team PIN, and being signed in is remembered per browser.
-- **Sign in on a new phone**: **Sign in** on the home page finds the Mona Lisa leagues imported from Sleeper by your
-  Sleeper username, then asks for your team's PIN; or enter the league's invite code to join or sign in.
+- **Accounts**: one username and a 4–8 digit PIN open every team you own, in every league, on any device (sign in
+  once per browser; it's remembered for a year). Usernames ignore capitals. Starting or joining a league needs an
+  account, and the team goes straight into it: no team PIN. Your phone's password manager can save the username and
+  PIN. The **Account** page (tap your name at the top of the home page, or *Account* in a league's menu) lists your
+  teams and changes your username, PIN or phone number (each change asks for your current PIN). **Sign out on this
+  device** signs that browser out of the account and every team.
+- **Teams from before accounts**: a team that signs in with its own team PIN moves into your account the first time
+  you sign in to it with that PIN while signed in to your account (from the league's menu, from the invite link with
+  **It's mine**, or **Add a team you already have** on the Account page, which can find leagues by Sleeper username).
+  Teams this browser was already signed in to are offered with a checkbox when you create or sign in to your account.
+  After the move the team PIN is retired and only the account opens the team. Signed-out browsers can still use a
+  team PIN for teams no account owns yet (*Sign in with a team PIN instead*).
+- **Forgot your PIN?** With a mobile number on the account, **Forgot your PIN?** texts a code; enter it with a new
+  PIN, and the account is signed out everywhere else. This needs texting switched on (see *Texting* below). Without it,
+  or without a phone number, the commissioner opens **Commissioner settings → Teams → Unlink** on the manager's team:
+  it signs the team out everywhere and the manager claims it again from the invite link (roster and points stay).
+  The commissioner's own team can't be unlinked, so commissioners should add a phone number once texting is on.
+- Wrong PINs are limited to 8 tries in 15 minutes and 30 a day per account; texted codes to 3 in 15 minutes and 10 a
+  day.
+- **Your leagues**: the home page (tap the logo) lists every league you're in, with your team, and the leagues this
+  phone has opened before. Tap a league's name at the top of any league page (or **Switch league** in the menu) to
+  jump between leagues.
 - **Team profile** (account menu → *Customize your team & app colors*, or the pencil on a team page): pick the
   team's logo (an emoji from the grid or any emoji from the keyboard, an uploaded photo, initials, or the manager's
   Sleeper avatar), a team color (12 gradients, or automatic from the team name) that tints the logo, its ring and
@@ -167,6 +184,19 @@ the first request.
 Every push to the branch Vercel watches redeploys the site. Nothing else needs configuring; `SLEEPER_BASE_URL` is
 only for testing.
 
+### Texting (PIN resets by text, optional)
+
+PIN resets use [Twilio Verify](https://www.twilio.com/docs/verify), which creates, texts and checks the codes (about
+$0.05 per successful reset plus the text, in the US). To switch it on:
+
+1. Make a Twilio account, then in the Twilio console open **Verify → Services → Create new** (any friendly name, such
+   as Mona Lisa) with the SMS channel on.
+2. In Vercel, open the project's **Settings → Environment Variables** and add `TWILIO_ACCOUNT_SID` and
+   `TWILIO_AUTH_TOKEN` (from the Twilio console's account info) and `TWILIO_VERIFY_SERVICE_SID` (the Verify service's
+   SID, starting with `VA`). Mark the auth token as sensitive.
+3. Redeploy. **Forgot your PIN?** and the phone check on the Account page then work. Without these variables the app
+   explains the commissioner's **Unlink** instead.
+
 ## Running it locally
 
 Requires Node 20+. Without `DATABASE_URL` the server uses an embedded Postgres (PGlite) stored in `./data/pglite`,
@@ -198,6 +228,7 @@ npm start            # serves the API and the built web app on $PORT (default 30
 | `SLEEPER_BASE_URL` | `https://api.sleeper.app/v1` | |
 | `ESPN_BASE_URL` | `https://site.api.espn.com/apis` | ESPN's public news feeds |
 | `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS (always on for Vercel) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` | — | Optional: PIN resets by text through Twilio Verify |
 
 Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
 requests use `HTTPS_PROXY`.

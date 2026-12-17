@@ -2,6 +2,7 @@ import { Link, Navigate, Route, Routes, useMatch } from 'react-router-dom';
 import { HomePage } from './pages/Home';
 import { CreateLeaguePage } from './pages/CreateLeague';
 import { JoinPage } from './pages/Join';
+import { AccountPage } from './pages/Account';
 import { LeagueLayout } from './pages/LeagueLayout';
 import { StandingsPage } from './pages/Standings';
 import { TeamPage } from './pages/Team';
@@ -33,6 +34,7 @@ export function App() {
           <Route path="/create" element={<CreateLeaguePage />} />
           <Route path="/join/:code" element={<JoinPage />} />
           <Route path="/join" element={<JoinPage />} />
+          <Route path="/account" element={<AccountPage />} />
           <Route path="/l/:leagueId" element={<LeagueLayout />}>
             <Route index element={<StandingsPage />} />
             <Route path="team/:teamId" element={<TeamPage />} />

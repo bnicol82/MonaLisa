@@ -389,6 +389,10 @@ function TeamsAdmin() {
     });
   return (
     <Card title="Teams">
+      <p className="small muted">
+        Someone locked out (forgot their PIN, or a new phone with no way in)? Unlink their team: it signs out everywhere, and they
+        claim it again from the invite link with their account. The roster and points stay put.
+      </p>
       <ul className="list">
         {league.teams.map((t) => (
           <li key={t.id} className="list-row">
@@ -396,7 +400,7 @@ function TeamsAdmin() {
             <div className="grow">
               <strong>{t.name}</strong>
               <div className="muted small">
-                {t.managerName} · {t.claimed ? 'claimed' : 'waiting to be claimed'}
+                {t.managerName} · {t.hasAccount ? 'signs in with an account' : t.claimed ? 'signs in with a team PIN' : 'waiting to be claimed'}
                 {t.isCommissioner ? ' · commissioner' : ''}
               </div>
             </div>
@@ -405,12 +409,12 @@ function TeamsAdmin() {
                 className="btn btn-small btn-ghost"
                 disabled={action.busy}
                 onClick={() => {
-                  if (window.confirm(`Reset ${t.name}’s PIN? They’ll re-claim the team from the invite link.`)) {
+                  if (window.confirm(`Unlink ${t.name} from its manager? They’ll claim it again from the invite link.`)) {
                     void run(() => api(`/leagues/${league.id}/teams/${t.id}/release`, { body: {} }));
                   }
                 }}
               >
-                Reset PIN
+                Unlink
               </button>
             )}
             {!t.isCommissioner && league.draftStatus === 'pre' && (

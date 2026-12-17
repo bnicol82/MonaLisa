@@ -9,7 +9,20 @@ import type { EspnClient } from './espn.js';
 import { isEmoji } from '../shared/profile.js';
 import { LeagueService } from './service.js';
 import { HttpError, badRequest, notFound, unauthorized } from './errors.js';
-import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeague } from './auth.js';
+import {
+  LoginThrottle,
+  sessionAccountId,
+  sessionLeagueIds,
+  sessionPinTeamIds,
+  sessionTeamId,
+  signInAccount,
+  signInTeam,
+  signOutEverywhereHere,
+  signOutLeague,
+} from './auth.js';
+import { AccountService } from './accounts.js';
+import { twilioVerifyFromEnv, type SmsVerifier } from './sms.js';
+import { PHONE_HINT, accountPinProblem, maskPhone, normalizePhone, usernameKey, usernameProblem } from '../shared/account.js';
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots } from '../shared/rules.js';
 import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks.js';
 import { DEFAULT_SCORING_PRESET, SCORING_PRESETS } from '../shared/scoring.js';
@@ -23,9 +36,22 @@ export interface AppOptions {
   now?: () => Date;
   secureCookies?: boolean;
   clientDir?: string | null;
+  /** Texted codes for PIN resets; defaults to Twilio Verify when its variables are set, else off. */
+  sms?: SmsVerifier | null;
 }
 
 const pin = z.string().trim().min(4, 'PIN must be at least 4 characters.').max(64);
+const checkWith = (problem: (v: string) => string | null) =>
+  z.string().superRefine((v, ctx) => {
+    const msg = problem(v);
+    if (msg) ctx.addIssue({ code: 'custom', message: msg });
+  });
+const newUsername = checkWith(usernameProblem).transform((v) => v.trim());
+const accountPin = checkWith(accountPinProblem);
+const loginName = z.string({ error: 'Enter your username.' }).trim().min(1, 'Enter your username.').max(40);
+const enteredPin = z.string({ error: 'Enter your PIN.' }).min(1, 'Enter your PIN.').max(64);
+const phoneText = z.string().max(30).nullable().optional();
+const teamIds = z.array(z.number().int()).max(50);
 const shortText = (label: string) => z.string().trim().min(1, `${label} is required.`).max(60);
 const week = z.number().int().min(FIRST_WEEK).max(FINAL_WEEK);
 const presetKey = z.enum(Object.keys(SCORING_PRESETS) as [keyof typeof SCORING_PRESETS, ...(keyof typeof SCORING_PRESETS)[]]);
@@ -56,7 +82,7 @@ const createLeagueBody = z.object({
   importMembers: z.boolean().optional(),
   importRosters: z.boolean().optional(),
   mySleeperUserId: z.string().nullable().optional(),
-  team: z.object({ name: shortText('Team name'), managerName: shortText('Your name'), pin }),
+  team: z.object({ name: shortText('Team name'), managerName: shortText('Your name'), pin: pin.optional() }),
 });
 
 function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
@@ -79,6 +105,13 @@ export function createApp(opts: AppOptions) {
   const now = opts.now ?? (() => new Date());
   const service = new LeagueService(db, sleeper, now, opts.espn);
   const throttle = new LoginThrottle(db);
+  // Texted codes: 3 in 15 minutes and 10 a day per account.
+  const smsThrottle = new LoginThrottle(db, [
+    { max: 3, windowMs: 15 * 60_000 },
+    { max: 10, windowMs: 24 * 3_600_000 },
+  ]);
+  const accounts = new AccountService(db, service);
+  const sms = opts.sms === undefined ? twilioVerifyFromEnv() : opts.sms;
   const secure = opts.secureCookies ?? false;
 
   const app = express();
@@ -149,8 +182,9 @@ export function createApp(opts: AppOptions) {
 
   api.post('/leagues', async (req, res) => {
     const body = parse(createLeagueBody, req.body);
-    const { leagueId, teamId } = await service.createLeague(body);
-    await signInTeam(db, req, res, teamId, secure);
+    const accountId = await sessionAccountId(db, req);
+    const { leagueId, teamId } = await service.createLeague(body, accountId);
+    if (!accountId) await signInTeam(db, req, res, teamId, secure);
     res.status(201).json({ leagueId, teamId });
   });
 
@@ -239,12 +273,13 @@ export function createApp(opts: AppOptions) {
         claimTeamId: z.number().int().nullable().optional(),
         teamName: z.string().trim().max(60).optional(),
         managerName: z.string().trim().max(60).optional(),
-        pin,
+        pin: pin.optional(),
       }),
       req.body,
     );
-    const { leagueId, teamId } = await service.join(req.params.code, body);
-    await signInTeam(db, req, res, teamId, secure);
+    const accountId = await sessionAccountId(db, req);
+    const { leagueId, teamId } = await service.join(req.params.code, body, accountId);
+    if (!accountId) await signInTeam(db, req, res, teamId, secure);
     res.status(201).json({ leagueId, teamId });
   });
 
@@ -257,13 +292,176 @@ export function createApp(opts: AppOptions) {
       throw unauthorized('Wrong PIN.');
     }
     await throttle.reset(key);
+    // Signed in to an account: the team joins it (its team PIN is retired).
+    const accountId = await sessionAccountId(db, req);
+    if (accountId) {
+      await accounts.linkTeam(accountId, body.teamId);
+      res.json({ teamId: body.teamId, linked: true });
+      return;
+    }
     await signInTeam(db, req, res, body.teamId, secure);
-    res.json({ teamId: body.teamId });
+    res.json({ teamId: body.teamId, linked: false });
   });
 
   api.post('/leagues/:id/logout', async (req, res) => {
     await signOutLeague(db, req, req.params.id);
     res.json({ ok: true });
+  });
+
+  // --------------------------------------------------------------- accounts
+
+  const requireAccount = async (req: Request) => accounts.require(await sessionAccountId(db, req));
+  const accountView = async (req: Request) => accounts.view(await sessionAccountId(db, req), await sessionPinTeamIds(db, req), sms != null);
+  const phoneInput = (raw: string | null | undefined): string | null => {
+    if (raw == null || !raw.trim()) return null;
+    const phone = normalizePhone(raw);
+    if (!phone) throw badRequest(PHONE_HINT);
+    return phone;
+  };
+  const pinKey = (username: string) => `acct:${usernameKey(username)}`;
+  const codeKey = (username: string) => `code:${usernameKey(username)}`;
+  const smsKey = (username: string) => `sms:${usernameKey(username)}`;
+  const tooManyPins = () => new HttpError(429, 'Too many wrong PINs. Wait a while and try again, or reset your PIN.');
+  const smsSender = (): SmsVerifier => {
+    if (!sms) {
+      throw new HttpError(
+        503,
+        'PIN resets by text aren’t switched on yet. Ask your commissioner to unlink your team, then claim it again with a new account.',
+      );
+    }
+    return sms;
+  };
+  const sendCode = async (username: string, phone: string) => {
+    const sender = smsSender();
+    if (await smsThrottle.blocked(smsKey(username))) throw new HttpError(429, 'Too many codes. Try again later.');
+    await smsThrottle.fail(smsKey(username));
+    await sender.send(phone);
+    return { sentTo: maskPhone(phone) };
+  };
+
+  api.get('/account', async (req, res) => {
+    res.json(await accountView(req));
+  });
+
+  api.post('/account/signup', async (req, res) => {
+    const body = parse(
+      z.object({ username: newUsername, pin: accountPin, phone: phoneText, linkTeamIds: teamIds.optional() }),
+      req.body,
+    );
+    const phone = phoneInput(body.phone);
+    const pinTeams = await sessionPinTeamIds(db, req);
+    const account = await accounts.create({ username: body.username, pin: body.pin, phone });
+    await signInAccount(db, req, res, account.id, secure);
+    await accounts.linkTeams(account.id, (body.linkTeamIds ?? []).filter((id) => pinTeams.includes(id)));
+    res.status(201).json(await accounts.view(account.id, pinTeams, sms != null));
+  });
+
+  api.post('/account/login', async (req, res) => {
+    const body = parse(z.object({ username: loginName, pin: enteredPin, linkTeamIds: teamIds.optional() }), req.body);
+    const key = pinKey(body.username);
+    if (await throttle.blocked(key)) throw tooManyPins();
+    const account = await accounts.login(body.username, body.pin);
+    if (!account) {
+      await throttle.fail(key);
+      throw unauthorized('Wrong username or PIN.');
+    }
+    await throttle.reset(key);
+    const pinTeams = await sessionPinTeamIds(db, req);
+    await signInAccount(db, req, res, account.id, secure);
+    await accounts.linkTeams(account.id, (body.linkTeamIds ?? []).filter((id) => pinTeams.includes(id)));
+    res.json(await accounts.view(account.id, pinTeams, sms != null));
+  });
+
+  api.post('/account/logout', async (req, res) => {
+    await signOutEverywhereHere(db, req, res, secure);
+    res.json({ ok: true });
+  });
+
+  // Change the username, PIN or phone; always needs the current PIN.
+  api.patch('/account', async (req, res) => {
+    const body = parse(
+      z.object({ currentPin: enteredPin, username: newUsername.optional(), pin: accountPin.optional(), phone: phoneText }),
+      req.body,
+    );
+    const account = await requireAccount(req);
+    const key = pinKey(account.username);
+    if (await throttle.blocked(key)) throw tooManyPins();
+    if (!accounts.pinMatches(account, body.currentPin)) {
+      await throttle.fail(key);
+      throw unauthorized('That isn’t your current PIN.');
+    }
+    await throttle.reset(key);
+    await accounts.update(account, {
+      username: body.username,
+      pin: body.pin,
+      phone: body.phone === undefined ? undefined : phoneInput(body.phone),
+    });
+    res.json(await accountView(req));
+  });
+
+  // Add teams this browser is signed in to by team PIN.
+  api.post('/account/link', async (req, res) => {
+    const body = parse(z.object({ teamIds: teamIds.min(1) }), req.body);
+    const account = await requireAccount(req);
+    const pinTeams = await sessionPinTeamIds(db, req);
+    await accounts.linkTeams(account.id, body.teamIds.filter((id) => pinTeams.includes(id)));
+    res.json(await accountView(req));
+  });
+
+  // Check the account's phone: text a code, then enter it.
+  api.post('/account/phone/send', async (req, res) => {
+    const account = await requireAccount(req);
+    if (!account.phone) throw badRequest('Add a phone number first.');
+    res.json(await sendCode(account.username, account.phone));
+  });
+
+  api.post('/account/phone/confirm', async (req, res) => {
+    const body = parse(z.object({ code: z.string().trim().regex(/^\d{4,10}$/, 'Enter the code from the text.') }), req.body);
+    const account = await requireAccount(req);
+    if (!account.phone) throw badRequest('Add a phone number first.');
+    if (!(await smsSender().check(account.phone, body.code))) {
+      throw badRequest('That code didn’t match. Check the text, or send a new code.');
+    }
+    await accounts.markPhoneVerified(account);
+    res.json(await accountView(req));
+  });
+
+  // Forgot the PIN: text a code to the account's phone, then set a new PIN with it.
+  api.post('/account/recover', async (req, res) => {
+    const body = parse(z.object({ username: loginName }), req.body);
+    smsSender();
+    const account = await accounts.byUsername(body.username);
+    if (!account) throw notFound('No account has that username.');
+    res.json(await sendCode(account.username, accounts.requirePhone(account)));
+  });
+
+  api.post('/account/recover/confirm', async (req, res) => {
+    const body = parse(
+      z.object({
+        username: loginName,
+        code: z.string().trim().regex(/^\d{4,10}$/, 'Enter the code from the text.'),
+        pin: accountPin,
+      }),
+      req.body,
+    );
+    const sender = smsSender();
+    const account = await accounts.byUsername(body.username);
+    if (!account) throw notFound('No account has that username.');
+    const phone = accounts.requirePhone(account);
+    const key = codeKey(account.username);
+    if (await throttle.blocked(key)) throw new HttpError(429, 'Too many wrong codes. Try again later.');
+    if (!(await sender.check(phone, body.code))) {
+      await throttle.fail(key);
+      throw badRequest('That code didn’t match. Check the text, or send a new code.');
+    }
+    await accounts.resetPin(account, body.pin);
+    await throttle.reset(key);
+    await throttle.reset(pinKey(account.username));
+    // A reset signs the account out everywhere else, in case someone else had it open.
+    const pinTeams = await sessionPinTeamIds(db, req);
+    await db.query('DELETE FROM sessions WHERE account_id = $1', [account.id]);
+    await signInAccount(db, req, res, account.id, secure);
+    res.json(await accounts.view(account.id, pinTeams, true));
   });
 
   // ------------------------------------------------------------------ teams

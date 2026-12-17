@@ -5,6 +5,8 @@ import { useAction, useApi } from '../hooks';
 import { Card, ErrorNote, Field, Loading } from '../components/ui';
 import type { SleeperLeaguePreview, SleeperLeagueSummary } from '../../shared/types';
 import { ScoringTable } from '../components/ScoringTable';
+import { AccountGate } from '../components/AccountForms';
+import { useAccount } from '../account';
 
 export interface Meta {
   starterSlots: { id: string; label: string; eligible: string[] }[];
@@ -50,7 +52,10 @@ export function CreateLeaguePage() {
   const [allowFreeAgency, setAllowFreeAgency] = useState(true);
   const [teamName, setTeamName] = useState('');
   const [managerName, setManagerName] = useState('');
-  const [pin, setPin] = useState('');
+  const { account, loading: accountLoading } = useAccount();
+  useEffect(() => {
+    if (account) setManagerName((n) => n || account.username);
+  }, [account?.username]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const find = useAction();
   const pick = useAction();
@@ -102,8 +107,8 @@ export function CreateLeaguePage() {
   const tooManyMembers = importingMembers && members.length > (meta.data?.maxTeams ?? 8);
 
   const canSubmit = useMemo(
-    () => name.trim() && teamName.trim() && managerName.trim() && pin.trim().length >= 4 && season && startWeek,
-    [name, teamName, managerName, pin, season, startWeek],
+    () => account && name.trim() && teamName.trim() && managerName.trim() && season && startWeek,
+    [account, name, teamName, managerName, season, startWeek],
   );
 
   const create = () =>
@@ -121,23 +126,30 @@ export function CreateLeaguePage() {
           importMembers: importingMembers,
           importRosters: importingMembers && importRosters,
           mySleeperUserId: importingMembers ? mySleeperUserId : null,
-          team: { name: teamName, managerName, pin },
+          team: { name: teamName, managerName },
         },
       });
       navigate(`/l/${res.leagueId}`);
     });
 
-  if (!meta.data) return meta.error ? <ErrorNote error={meta.error} /> : <Loading />;
+  if (!meta.data || accountLoading) return meta.error ? <ErrorNote error={meta.error} /> : <Loading />;
 
   return (
+    <div className="stack narrow">
+    <h1>Start a league</h1>
+    {!account && (
+      <Card title="First, your account">
+        <p className="small muted">Your league lives in your Mona Lisa account: one username and PIN for all your leagues, on any device.</p>
+        <AccountGate initial="signup" />
+      </Card>
+    )}
     <form
-      className="stack narrow"
+      className="stack"
       onSubmit={(e) => {
         e.preventDefault();
         if (canSubmit) void create();
       }}
     >
-      <h1>Start a league</h1>
 
       <Card
         title="Sleeper league"
@@ -330,10 +342,16 @@ export function CreateLeaguePage() {
           <Field label="Your name">
             <input value={managerName} onChange={(e) => setManagerName(e.target.value)} maxLength={60} required />
           </Field>
-          <Field label="PIN" hint="At least 4 characters. You’ll use it to sign in on other devices.">
-            <input type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoComplete="new-password" required />
-          </Field>
         </div>
+        <p className="small muted">
+          {account ? (
+            <>
+              It’ll be in your account, <strong>{account.username}</strong>.
+            </>
+          ) : (
+            'Sign in or create your account above first.'
+          )}
+        </p>
       </Card>
 
       <ErrorNote error={submit.error} />
@@ -343,5 +361,6 @@ export function CreateLeaguePage() {
         </button>
       </div>
     </form>
+    </div>
   );
 }

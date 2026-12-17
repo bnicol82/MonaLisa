@@ -1,7 +1,10 @@
-import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowRight } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
+import { useAccount } from '../account';
+import { AccountGate } from '../components/AccountForms';
 import { Card, ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
 import type { TeamSummary } from '../../shared/types';
 import { weekLabel } from '../../shared/weeks';
@@ -12,13 +15,15 @@ interface JoinInfo {
   openSpots: number;
 }
 
-type Mode = { kind: 'new' } | { kind: 'claim'; team: TeamSummary } | { kind: 'login'; team: TeamSummary };
+/** new: a new team · claim: an unclaimed team (imported from Sleeper or released) · link: an older team with a team PIN. */
+type Mode = { kind: 'new' } | { kind: 'claim'; team: TeamSummary } | { kind: 'link'; team: TeamSummary };
 
 export function JoinPage() {
   const { code } = useParams();
   const navigate = useNavigate();
   const [typed, setTyped] = useState('');
   const info = useApi<JoinInfo>(code ? `/join/${encodeURIComponent(code)}` : null);
+  const { account, view, loading: accountLoading, reload: reloadAccount } = useAccount();
   const [mode, setMode] = useState<Mode | null>(null);
   const [teamName, setTeamName] = useState('');
   const [managerName, setManagerName] = useState('');
@@ -43,13 +48,14 @@ export function JoinPage() {
   }
 
   if (info.error) return <ErrorNote error={info.error} />;
-  if (!info.data) return <Loading />;
+  if (!info.data || accountLoading) return <Loading />;
   const { league, teams, openSpots } = info.data;
+  const mine = view?.teams.find((t) => t.leagueId === league.id);
 
   const submit = () =>
     action.run(async () => {
       if (!mode) return;
-      if (mode.kind === 'login') {
+      if (mode.kind === 'link') {
         await api(`/leagues/${league.id}/login`, { body: { teamId: mode.team.id, pin } });
       } else {
         await api(`/join/${encodeURIComponent(code)}`, {
@@ -57,10 +63,10 @@ export function JoinPage() {
             claimTeamId: mode.kind === 'claim' ? mode.team.id : null,
             teamName: teamName || undefined,
             managerName: managerName || undefined,
-            pin,
           },
         });
       }
+      await reloadAccount();
       navigate(`/l/${league.id}`);
     });
 
@@ -73,42 +79,93 @@ export function JoinPage() {
       setManagerName(m.team.managerName);
     } else if (m.kind === 'new') {
       setTeamName('');
-      setManagerName('');
+      setManagerName(account?.username ?? '');
     }
   };
 
+  const header = (
+    <div>
+      <h1>{league.name}</h1>
+      <p className="muted">
+        {league.season} season · {weekLabel(league.startWeek)} through the Super Bowl · {teams.length}/{league.maxTeams} teams
+      </p>
+    </div>
+  );
+
+  const teamRow = (t: TeamSummary, aside: ReactNode) => (
+    <li key={t.id} className="list-row">
+      <TeamAvatar team={t} />
+      <div className="grow" style={{ minWidth: 0 }}>
+        <strong className="block ellipsis">{t.name}</strong>
+        <div className="muted small ellipsis">
+          {t.managerName}
+          {t.isCommissioner ? ' · commissioner' : ''}
+        </div>
+      </div>
+      {aside}
+    </li>
+  );
+
+  if (!account) {
+    return (
+      <div className="stack narrow">
+        {header}
+        <Card title="Sign in to join">
+          <p className="small muted">Make a Mona Lisa account (or sign in to yours), then pick your team. One username and PIN for every league.</p>
+          <AccountGate initial="signup" onDone={() => void info.reload()} />
+        </Card>
+        <Card title="Who’s in">
+          <ul className="list">{teams.map((t) => teamRow(t, t.claimed ? null : <span className="small muted">Open</span>))}</ul>
+        </Card>
+      </div>
+    );
+  }
+
+  if (mine) {
+    return (
+      <div className="stack narrow">
+        {header}
+        <Card>
+          <div className="row">
+            <TeamAvatar team={mine.team} size={44} />
+            <div className="grow">
+              <div className="small muted">You’re in this league as</div>
+              <strong>{mine.team.name}</strong>
+            </div>
+          </div>
+          <Link className="btn btn-gold btn-block" to={`/l/${league.id}`}>
+            Open the league <ArrowRight size={18} />
+          </Link>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="stack narrow">
-      <div>
-        <h1>{league.name}</h1>
-        <p className="muted">
-          {league.season} season · {weekLabel(league.startWeek)} through the Super Bowl · {teams.length}/{league.maxTeams} teams
-        </p>
-      </div>
+      {header}
+      <p className="small muted">
+        Joining as <strong>{account.username}</strong>.
+      </p>
 
       <Card title="Pick your team">
         <ul className="list">
-          {teams.map((t) => (
-            <li key={t.id} className="list-row">
-              <TeamAvatar team={t} />
-              <div className="grow">
-                <strong>{t.name}</strong>
-                <div className="muted small">
-                  {t.managerName}
-                  {t.isCommissioner ? ' · commissioner' : ''}
-                </div>
-              </div>
-              {t.claimed ? (
-                <button className="btn btn-small btn-ghost" onClick={() => pickMode({ kind: 'login', team: t })}>
-                  Sign in
+          {teams.map((t) =>
+            teamRow(
+              t,
+              t.hasAccount ? (
+                <span className="small muted">Taken</span>
+              ) : t.claimed ? (
+                <button className="btn btn-small btn-ghost" onClick={() => pickMode({ kind: 'link', team: t })}>
+                  It’s mine
                 </button>
               ) : (
                 <button className="btn btn-small" onClick={() => pickMode({ kind: 'claim', team: t })}>
                   This is me
                 </button>
-              )}
-            </li>
-          ))}
+              ),
+            ),
+          )}
         </ul>
         {openSpots > 0 && (
           <button className="btn btn-gold" onClick={() => pickMode({ kind: 'new' })}>
@@ -118,9 +175,7 @@ export function JoinPage() {
       </Card>
 
       {mode && (
-        <Card
-          title={mode.kind === 'login' ? `Sign in as ${mode.team.name}` : mode.kind === 'claim' ? `Claim ${mode.team.name}` : 'New team'}
-        >
+        <Card title={mode.kind === 'link' ? `Add ${mode.team.name}` : mode.kind === 'claim' ? `Claim ${mode.team.name}` : 'New team'}>
           <form
             className="stack-sm"
             onSubmit={(e) => {
@@ -128,7 +183,17 @@ export function JoinPage() {
               void submit();
             }}
           >
-            {mode.kind !== 'login' && (
+            {mode.kind === 'link' ? (
+              <>
+                <p className="small muted">
+                  Enter this team’s PIN one last time. The team moves into your account, and after that you just sign in as{' '}
+                  {account.username}.
+                </p>
+                <Field label="Team PIN">
+                  <input type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoComplete="off" autoFocus required />
+                </Field>
+              </>
+            ) : (
               <div className="form-grid">
                 <Field label="Team name">
                   <input value={teamName} onChange={(e) => setTeamName(e.target.value)} maxLength={60} required />
@@ -138,20 +203,13 @@ export function JoinPage() {
                 </Field>
               </div>
             )}
-            <Field label={mode.kind === 'login' ? 'PIN' : 'Choose a PIN'} hint={mode.kind === 'login' ? undefined : 'At least 4 characters.'}>
-              <input
-                type="password"
-                value={pin}
-                onChange={(e) => setPin(e.target.value)}
-                autoComplete={mode.kind === 'login' ? 'current-password' : 'new-password'}
-                autoFocus
-                required
-              />
-            </Field>
             <ErrorNote error={action.error} />
             <div className="row end">
-              <button className="btn btn-gold" disabled={action.busy || pin.length < 4}>
-                {action.busy ? 'Working…' : mode.kind === 'login' ? 'Sign in' : 'Join league'}
+              <button
+                className="btn btn-gold"
+                disabled={action.busy || (mode.kind === 'link' ? pin.length < 4 : !teamName.trim() || !managerName.trim())}
+              >
+                {action.busy ? 'Working…' : mode.kind === 'link' ? 'Add to my account' : mode.kind === 'claim' ? 'Claim team' : 'Join league'}
               </button>
             </div>
           </form>

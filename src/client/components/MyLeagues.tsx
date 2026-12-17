@@ -157,7 +157,11 @@ export function FindLeagues({ onPick }: { onPick?: () => void }) {
                       {l.team.isCommissioner ? ' · commissioner' : ''} · {l.season} · from {weekLabel(l.startWeek)}
                     </span>
                   </span>
-                  {l.team.claimed ? (
+                  {l.team.hasAccount ? (
+                    <span className="small muted" style={{ maxWidth: 110, textAlign: 'right' }}>
+                      Signs in with an account
+                    </span>
+                  ) : l.team.claimed ? (
                     <button type="button" className="btn btn-small btn-gold" onClick={() => go(signInPath(l.id, l.team.id))}>
                       Sign in
                     </button>

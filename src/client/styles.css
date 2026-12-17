@@ -3922,3 +3922,76 @@ button.news-sum {
   background: color-mix(in srgb, var(--pos-DEF) 24%, #fff);
   box-shadow: inset 3px 0 0 var(--pos-DEF);
 }
+
+/* --------------------------------------------------------------- accounts */
+
+.device-picks {
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+  padding: 10px 12px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.device-picks legend {
+  padding: 0 6px;
+}
+.device-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+.device-pick input {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 150px;
+}
+.account-chip .ellipsis {
+  min-width: 0;
+}
+.account-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.account-hero .badge-initial {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 24px;
+  color: #1a1206;
+  background: var(--grad);
+  flex: none;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.setting-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.setting-row .grow {
+  min-width: 0;
+}
+.verified {
+  color: var(--mint);
+  font-weight: 600;
+}

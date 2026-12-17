@@ -4,6 +4,7 @@ import { createPgDatabase, createPgliteDatabase, type DB } from '../src/server/d
 import { SleeperClient, type FetchJson } from '../src/server/sleeper';
 import { EspnClient } from '../src/server/espn';
 import { createApp } from '../src/server/app';
+import type { SmsVerifier } from '../src/server/sms';
 
 /** A tiny fake of the Sleeper API: 24 players, a Sleeper league, and week stats. */
 function fakeSleeper() {
@@ -178,7 +179,19 @@ function fakeEspn() {
   return { fetchJson, calls, scoreboards, setDown: (v: boolean) => (down = v) };
 }
 
-async function setup(nowIso = '2026-12-17T12:00:00Z') {
+/** Texts that never leave the test: every code is 246810. */
+function fakeSms() {
+  const sent: string[] = [];
+  const sms: SmsVerifier = {
+    send: async (to) => {
+      sent.push(to);
+    },
+    check: async (to, code) => sent.includes(to) && code === '246810',
+  };
+  return { sms, sent };
+}
+
+async function setup(nowIso = '2026-12-17T12:00:00Z', extra: { sms?: SmsVerifier | null } = {}) {
   const db = await freshDatabase();
   open.push(db);
   const fake = fakeSleeper();
@@ -186,7 +199,7 @@ async function setup(nowIso = '2026-12-17T12:00:00Z') {
   let now = new Date(nowIso);
   const sleeper = new SleeperClient(db, 'https://api.sleeper.app/v1', fake.fetchJson, () => now.getTime());
   const espn = new EspnClient(db, 'https://site.api.espn.com/apis', espnFake.fetchJson, () => now.getTime());
-  const app = createApp({ db, sleeper, espn, now: () => now });
+  const app = createApp({ db, sleeper, espn, now: () => now, sms: extra.sms ?? null });
   return { app, db, fake, espnFake, setNow: (iso: string) => (now = new Date(iso)) };
 }
 
@@ -1035,6 +1048,151 @@ describe('Mona Lisa API', () => {
     expect((await phone.get('/api/leagues/mine')).body.leagues.map((l: { id: string }) => l.id)).toEqual([b.leagueId]);
     await request(app).get('/api/leagues/find?username=nobody-here').expect(404);
     await request(app).get('/api/leagues/find').expect(400);
+  });
+
+  it('signs in once with a username and PIN, on any device, to every team the account owns', async () => {
+    const { app } = await setup();
+    // The old way: a team PIN, on this phone.
+    const phone = request.agent(app);
+    const a = (await phone.post('/api/leagues').send({ name: 'Gallery A', season: 2026, team: commish }).expect(201)).body;
+    let view = (await phone.get('/api/account').expect(200)).body;
+    expect(view).toMatchObject({ account: null, teams: [], sms: false });
+    expect(view.deviceTeams.map((t: { team: { id: number } }) => t.team.id)).toEqual([a.teamId]);
+
+    // Bad sign-ups are explained.
+    await phone.post('/api/account/signup').send({ username: 'ab', pin: '2468' }).expect(400);
+    await phone.post('/api/account/signup').send({ username: 'BornClutch', pin: '24a8' }).expect(400);
+    await phone.post('/api/account/signup').send({ username: 'BornClutch', pin: '2468', phone: '12345' }).expect(400);
+
+    // Make the account and bring the phone's team along.
+    view = (
+      await phone
+        .post('/api/account/signup')
+        .send({ username: 'BornClutch', pin: '2468', phone: '555-123-4567', linkTeamIds: [a.teamId] })
+        .expect(201)
+    ).body;
+    expect(view.account).toMatchObject({ username: 'BornClutch', phone: '(555) 123-4567', phoneVerified: false });
+    expect(view.teams.map((t: { leagueName: string; team: { hasAccount: boolean } }) => [t.leagueName, t.team.hasAccount])).toEqual([
+      ['Gallery A', true],
+    ]);
+    expect(view.deviceTeams).toEqual([]);
+    await request(app).post('/api/account/signup').send({ username: 'bornclutch', pin: '1111' }).expect(409);
+
+    // The team's old PIN is retired: it signs in through the account now.
+    const old = await request(app).post(`/api/leagues/${a.leagueId}/login`).send({ teamId: a.teamId, pin: '1503' }).expect(409);
+    expect(old.body.error).toMatch(/account/);
+
+    // Signed in to the account, a new league needs no team PIN.
+    const b = (
+      await phone
+        .post('/api/leagues')
+        .send({ name: 'Gallery B', season: 2026, team: { name: 'Smiles', managerName: 'BornClutch' } })
+        .expect(201)
+    ).body;
+    await request(app)
+      .post('/api/leagues')
+      .send({ name: 'No PIN', season: 2026, team: { name: 'X', managerName: 'Y' } })
+      .expect(400);
+
+    // A laptop: one sign-in (any capitalization) and both leagues are there.
+    const laptop = request.agent(app);
+    await laptop.post('/api/account/login').send({ username: 'BornClutch', pin: '0000' }).expect(401);
+    view = (await laptop.post('/api/account/login').send({ username: 'BORNCLUTCH', pin: '2468' }).expect(200)).body;
+    expect(view.teams.map((t: { leagueId: string }) => t.leagueId).sort()).toEqual([a.leagueId, b.leagueId].sort());
+    const mine = (await laptop.get('/api/leagues/mine').expect(200)).body.leagues;
+    expect(mine.map((l: { id: string; team: { id: number } }) => [l.id, l.team.id]).sort()).toEqual(
+      [
+        [a.leagueId, a.teamId],
+        [b.leagueId, b.teamId],
+      ].sort(),
+    );
+    expect((await laptop.get(`/api/leagues/${a.leagueId}`)).body).toMatchObject({ myTeamId: a.teamId, isCommissioner: true });
+    // Signing out of one league doesn't sign the account out of it.
+    await laptop.post(`/api/leagues/${a.leagueId}/logout`).send({}).expect(200);
+    expect((await laptop.get(`/api/leagues/${a.leagueId}`)).body.myTeamId).toBe(a.teamId);
+
+    // A friend joins with their own account: no team PIN.
+    const invite = (await phone.get(`/api/leagues/${a.leagueId}`)).body.inviteCode;
+    const leo = request.agent(app);
+    await leo.post('/api/account/signup').send({ username: 'Leo', pin: '1452' }).expect(201);
+    const joined = (await leo.post(`/api/join/${invite}`).send({ teamName: 'Vitruvians', managerName: 'Leo' }).expect(201)).body;
+    await leo.post(`/api/join/${invite}`).send({ teamName: 'Again', managerName: 'Leo' }).expect(409);
+    expect((await leo.get(`/api/leagues/${a.leagueId}`)).body.myTeamId).toBe(joined.teamId);
+
+    // Someone with an older team-PIN team adds it to a new account by signing in to it once.
+    const lisaOld = request.agent(app);
+    const lisa = (await lisaOld.post(`/api/join/${invite}`).send({ teamName: 'Gherardini', managerName: 'Lisa', pin: '7777' }).expect(201)).body;
+    const lisaPhone = request.agent(app);
+    await lisaPhone.post('/api/account/signup').send({ username: 'lisa.g', pin: '9090' }).expect(201);
+    const linked = (await lisaPhone.post(`/api/leagues/${a.leagueId}/login`).send({ teamId: lisa.teamId, pin: '7777' }).expect(200)).body;
+    expect(linked).toEqual({ teamId: lisa.teamId, linked: true });
+    expect((await lisaPhone.get('/api/account')).body.teams.map((t: { team: { id: number } }) => t.team.id)).toEqual([lisa.teamId]);
+    // ...and can't then add a second team in the same league that way.
+    await lisaPhone.post(`/api/leagues/${a.leagueId}/login`).send({ teamId: a.teamId, pin: '1503' }).expect(409);
+
+    // The commissioner unlinks Leo's team; Leo claims it again from the invite.
+    await phone.post(`/api/leagues/${a.leagueId}/teams/${joined.teamId}/release`).send({}).expect(200);
+    expect((await leo.get(`/api/leagues/${a.leagueId}`)).body.myTeamId).toBeNull();
+    const info = (await request(app).get(`/api/join/${invite}`)).body;
+    expect(info.teams.find((t: { id: number }) => t.id === joined.teamId)).toMatchObject({ claimed: false, hasAccount: false });
+    await leo.post(`/api/join/${invite}`).send({ claimTeamId: joined.teamId }).expect(201);
+    expect((await leo.get(`/api/leagues/${a.leagueId}`)).body.myTeamId).toBe(joined.teamId);
+
+    // Account changes need the current PIN.
+    await laptop.patch('/api/account').send({ currentPin: '1111', pin: '1357' }).expect(401);
+    view = (await laptop.patch('/api/account').send({ currentPin: '2468', pin: '1357', phone: '' }).expect(200)).body;
+    expect(view.account.phone).toBeNull();
+    await request(app).post('/api/account/login').send({ username: 'bornclutch', pin: '2468' }).expect(401);
+    await request(app).post('/api/account/login').send({ username: 'bornclutch', pin: '1357' }).expect(200);
+    // With texting off, a forgotten PIN goes through the commissioner.
+    expect((await request(app).post('/api/account/recover').send({ username: 'BornClutch' }).expect(503)).body.error).toMatch(
+      /commissioner/,
+    );
+
+    // Signing out ends the account and every team on that browser.
+    await laptop.post('/api/account/logout').send({}).expect(200);
+    expect((await laptop.get('/api/account')).body.account).toBeNull();
+    expect((await laptop.get('/api/leagues/mine')).body.leagues).toEqual([]);
+  });
+
+  it('resets a forgotten PIN with a code texted to the account phone', async () => {
+    const { sms, sent } = fakeSms();
+    const { app } = await setup(undefined, { sms });
+    const phone = request.agent(app);
+    let view = (await phone.post('/api/account/signup').send({ username: 'Mona', pin: '1503', phone: '+44 7700 900123' }).expect(201))
+      .body;
+    expect(view).toMatchObject({ sms: true, account: { phone: '+447700900123', phoneVerified: false } });
+
+    // Check the phone number with a code.
+    expect((await phone.post('/api/account/phone/send').send({}).expect(200)).body).toEqual({ sentTo: '•••-•••-0123' });
+    expect(sent).toEqual(['+447700900123']);
+    await phone.post('/api/account/phone/confirm').send({ code: '111111' }).expect(400);
+    view = (await phone.post('/api/account/phone/confirm').send({ code: '246810' }).expect(200)).body;
+    expect(view.account.phoneVerified).toBe(true);
+
+    // Forgot the PIN on a new device.
+    const tablet = request.agent(app);
+    await tablet.post('/api/account/recover').send({ username: 'nobody' }).expect(404);
+    expect((await tablet.post('/api/account/recover').send({ username: 'mona' }).expect(200)).body.sentTo).toBe('•••-•••-0123');
+    await tablet.post('/api/account/recover/confirm').send({ username: 'mona', code: '000000', pin: '8642' }).expect(400);
+    view = (await tablet.post('/api/account/recover/confirm').send({ username: 'mona', code: '246810', pin: '8642' }).expect(200)).body;
+    expect(view.account.username).toBe('Mona');
+    // The reset signs the account out everywhere else.
+    expect((await phone.get('/api/account')).body.account).toBeNull();
+    await request(app).post('/api/account/login').send({ username: 'Mona', pin: '1503' }).expect(401);
+    await request(app).post('/api/account/login').send({ username: 'Mona', pin: '8642' }).expect(200);
+
+    // Codes are rate limited: 3 in 15 minutes.
+    await tablet.post('/api/account/recover').send({ username: 'Mona' }).expect(200);
+    await tablet.post('/api/account/recover').send({ username: 'Mona' }).expect(429);
+
+    // No phone on the account: nothing to text.
+    await request(app).post('/api/account/signup').send({ username: 'NoPhone', pin: '4444' }).expect(201);
+    expect((await request(app).post('/api/account/recover').send({ username: 'NoPhone' }).expect(400)).body.error).toMatch(/commissioner/);
+
+    // Guessing PINs gets locked out.
+    for (let i = 0; i < 8; i++) await request(app).post('/api/account/login').send({ username: 'NoPhone', pin: '0000' }).expect(401);
+    await request(app).post('/api/account/login').send({ username: 'NoPhone', pin: '4444' }).expect(429);
   });
 
   it('imports settings, members and rosters from a Sleeper league', async () => {

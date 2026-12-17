@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
@@ -15,6 +15,9 @@ import { myWaiverTurn } from '../waivers';
 import { rememberLeague, useMyLeagues } from '../leagues';
 import { LeagueList } from '../components/MyLeagues';
 import { ModeRow } from '../components/ModeToggle';
+import { AccountGate } from '../components/AccountForms';
+import { setAccountView, signOutAccount, useAccount } from '../account';
+import type { AccountView } from '../../shared/types';
 
 export interface LeagueContext {
   league: LeagueDetail;
@@ -276,16 +279,14 @@ function LeagueMenu({
   onClose,
   onSwitch,
 }: LeagueContext & { open: boolean; presetTeamId: number | null; onClose: () => void; onSwitch: () => void }) {
-  const [teamId, setTeamId] = useState<number | ''>('');
-  useEffect(() => {
-    if (open && presetTeamId != null) setTeamId(presetTeamId);
-  }, [open, presetTeamId]);
-  const [pin, setPin] = useState('');
   const action = useAction();
   const toast = useToast();
   const navigate = useNavigate();
+  const { account, view } = useAccount();
   const me = league.teams.find((t) => t.id === league.myTeamId);
+  const viaAccount = me != null && (view?.teams.some((t) => t.team.id === me.id) ?? false);
   const link = league.inviteCode ? `${window.location.origin}/join/${league.inviteCode}` : null;
+  const presetIsPinTeam = league.teams.some((t) => t.id === presetTeamId && t.claimed && !t.hasAccount);
 
   const share = async () => {
     if (!link) return;
@@ -302,6 +303,11 @@ function LeagueMenu({
     toast('Invite link copied', '📋');
   };
 
+  const afterSignIn = async () => {
+    await reload();
+    onClose();
+  };
+
   return (
     <Sheet open={open} onClose={onClose} title={me ? 'Your account' : 'Sign in'}>
       <div className="stack">
@@ -309,59 +315,58 @@ function LeagueMenu({
           <>
             <div className="row">
               <TeamAvatar team={me} size={52} ring />
-              <div className="grow">
+              <div className="grow" style={{ minWidth: 0 }}>
                 <div className="small muted">Signed in as</div>
-                <strong style={{ fontSize: 18 }}>{me.name}</strong>
-                <div className="small muted">
+                <strong className="block ellipsis" style={{ fontSize: 18 }}>
+                  {me.name}
+                </strong>
+                <div className="small muted ellipsis">
                   {me.managerName}
                   {me.isCommissioner ? ' · commissioner 🎩' : ''}
                 </div>
               </div>
             </div>
+            {account && !viaAccount && (
+              <button
+                className="btn btn-ghost btn-block"
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    setAccountView(await api<AccountView>('/account/link', { body: { teamIds: [me.id] } }));
+                    toast(`Added to ${account.username}`, '✅');
+                  })
+                }
+              >
+                Add this team to {account.username}
+              </button>
+            )}
             {link && (
               <button className="btn btn-gold btn-block" onClick={() => void share()}>
                 <Share2 size={18} /> Invite managers · {league.inviteCode}
               </button>
             )}
           </>
-        ) : (
-          <form
-            className="stack-sm"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (teamId === '') return;
-              void action.run(async () => {
-                await api(`/leagues/${league.id}/login`, { body: { teamId, pin } });
-                setPin('');
-                await reload();
-                onClose();
-                toast('Welcome back', '👋');
-              });
-            }}
-          >
-            <Field label="Your team">
-              <select value={teamId} onChange={(e) => setTeamId(e.target.value ? Number(e.target.value) : '')}>
-                <option value="">Choose…</option>
-                {league.teams
-                  .filter((t) => t.claimed)
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            <Field label="PIN">
-              <input type="password" inputMode="numeric" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} />
-            </Field>
-            <ErrorNote error={action.error} />
-            <button className="btn btn-gold btn-block" disabled={action.busy || teamId === '' || pin.length < 4}>
-              Sign in
-            </button>
-            <p className="small muted">
-              New here? Ask your commissioner for the invite link, or <Link to="/join">enter an invite code</Link>.
+        ) : account ? (
+          <div className="stack-sm">
+            <p className="small">
+              Signed in as <strong>{account.username}</strong>, with no team in this league yet.
             </p>
-          </form>
+            <TeamPinForm league={league} presetTeamId={presetTeamId} onDone={afterSignIn} intro="Is one of these teams yours from before? Enter its team PIN once and it joins your account." />
+            <p className="small muted">New here? Ask the commissioner for the invite link.</p>
+          </div>
+        ) : (
+          <div className="stack-sm">
+            <AccountGate
+              onDone={(v) => {
+                if (v.teams.some((t) => t.leagueId === league.id)) void afterSignIn();
+                else void reload();
+              }}
+            />
+            <details className="small" open={presetIsPinTeam}>
+              <summary className="muted">Sign in with a team PIN instead</summary>
+              <TeamPinForm league={league} presetTeamId={presetTeamId} onDone={afterSignIn} />
+            </details>
+          </div>
         )}
 
         <div className="list">
@@ -372,6 +377,11 @@ function LeagueMenu({
           >
             <ArrowLeftRight size={18} /> <span className="grow">Switch league</span>
           </button>
+          {account && (
+            <Link className="list-row" to="/account" style={{ color: 'var(--text)' }} onClick={onClose}>
+              <UserRound size={18} /> <span className="grow">Account · {account.username}</span>
+            </Link>
+          )}
           <Link className="list-row" to={`/l/${league.id}/profile`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Palette size={18} /> <span className="grow">{me ? 'Customize your team & app colors' : 'App colors'}</span>
           </Link>
@@ -384,24 +394,87 @@ function LeagueMenu({
               <Settings size={18} /> <span className="grow">Commissioner settings</span>
             </Link>
           )}
-          {me && (
+          {(me || account) && (
             <button
               className="list-row btn-link danger"
               style={{ background: 'none', border: 0, borderTop: '1px solid var(--line)', font: 'inherit', cursor: 'pointer', textAlign: 'left' }}
               onClick={() =>
                 void action.run(async () => {
-                  await api(`/leagues/${league.id}/logout`, { body: {} });
+                  if (account && (viaAccount || !me)) await signOutAccount();
+                  else await api(`/leagues/${league.id}/logout`, { body: {} });
                   await reload();
                   onClose();
                   navigate(`/l/${league.id}`);
                 })
               }
             >
-              <LogOut size={18} /> <span className="grow">Sign out</span>
+              <LogOut size={18} />{' '}
+              <span className="grow">{account && (viaAccount || !me) ? `Sign out of ${account.username}` : 'Sign out of this team'}</span>
             </button>
           )}
         </div>
+        <ErrorNote error={action.error} />
       </div>
     </Sheet>
+  );
+}
+
+/** Sign in to a team with its team PIN (teams from before accounts). Signed in to an account, it joins the account. */
+function TeamPinForm({
+  league,
+  presetTeamId,
+  onDone,
+  intro,
+}: {
+  league: LeagueDetail;
+  presetTeamId: number | null;
+  onDone: () => Promise<void>;
+  intro?: string;
+}) {
+  const pinTeams = league.teams.filter((t) => t.claimed && !t.hasAccount);
+  const [teamId, setTeamId] = useState<number | ''>('');
+  useEffect(() => {
+    if (presetTeamId != null && pinTeams.some((t) => t.id === presetTeamId)) setTeamId(presetTeamId);
+  }, [presetTeamId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [pin, setPin] = useState('');
+  const action = useAction();
+  const toast = useToast();
+  const { reload: reloadAccount } = useAccount();
+
+  if (pinTeams.length === 0) return null;
+  return (
+    <form
+      className="stack-sm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (teamId === '') return;
+        void action.run(async () => {
+          const res = await api<{ linked: boolean }>(`/leagues/${league.id}/login`, { body: { teamId, pin } });
+          setPin('');
+          await reloadAccount();
+          await onDone();
+          toast(res.linked ? 'Team added to your account' : 'Welcome back', res.linked ? '✅' : '👋');
+        });
+      }}
+    >
+      {intro && <p className="small muted">{intro}</p>}
+      <Field label="Your team">
+        <select value={teamId} onChange={(e) => setTeamId(e.target.value ? Number(e.target.value) : '')}>
+          <option value="">Choose…</option>
+          {pinTeams.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Team PIN">
+        <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)} />
+      </Field>
+      <ErrorNote error={action.error} />
+      <button className="btn btn-gold btn-block" disabled={action.busy || teamId === '' || pin.length < 4}>
+        Sign in to team
+      </button>
+    </form>
   );
 }
