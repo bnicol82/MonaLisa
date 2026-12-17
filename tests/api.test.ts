@@ -1,0 +1,271 @@
+import request from 'supertest';
+import { openDatabase } from '../src/server/db';
+import { SleeperClient, type FetchJson } from '../src/server/sleeper';
+import { createApp } from '../src/server/app';
+
+/** A tiny fake of the Sleeper API: 24 players, a Sleeper league, and week stats. */
+function fakeSleeper() {
+  const players: Record<string, unknown> = {};
+  const add = (id: string, first: string, last: string, position: string, team: string, rank: number) => {
+    players[id] = { player_id: id, first_name: first, last_name: last, position, fantasy_positions: [position], team, active: true, search_rank: rank };
+  };
+  ['QB', 'RB', 'WR', 'TE'].forEach((pos, p) => {
+    for (let i = 1; i <= 4; i++) add(`${pos}${i}`, pos, `Player${i}`, pos, 'KC', p * 10 + i);
+  });
+  for (let i = 1; i <= 4; i++) add(`K${i}`, 'Kicker', `${i}`, 'K', 'BUF', 100 + i);
+  ['KC', 'BUF', 'PHI', 'DET'].forEach((t, i) => {
+    players[t] = { first_name: t, last_name: 'Defense', position: 'DEF', fantasy_positions: ['DEF'], team: t, active: true, search_rank: 200 + i };
+  });
+  players['retired'] = { first_name: 'Old', last_name: 'Timer', position: 'QB', fantasy_positions: ['QB'], active: false };
+
+  const calls: string[] = [];
+  const fetchJson: FetchJson = async (url) => {
+    const path = new URL(url).pathname.replace(/^\/v1/, '');
+    calls.push(path);
+    if (path === '/players/nfl') return players;
+    if (path === '/user/BornClutch') return { user_id: 'u1', username: 'bornclutch', display_name: 'BornClutch', avatar: null };
+    if (path === '/user/u1/leagues/nfl/2026') {
+      return [{ league_id: '999', name: 'Mona Lisa', season: '2026', status: 'in_season', total_rosters: 3 }];
+    }
+    if (path === '/league/999') {
+      return {
+        league_id: '999', name: 'Mona Lisa', season: '2026', status: 'in_season', total_rosters: 3,
+        scoring_settings: { rec: 0.5, rec_yd: 0.1, rush_yd: 0.1, pass_yd: 0.04, pass_td: 6, rec_td: 6, rush_td: 6, bonus_rec_te: 0 },
+        roster_positions: ['SUPER_FLEX', 'FLEX', 'FLEX', 'FLEX', 'BN', 'BN'],
+        settings: { start_week: 16 },
+      };
+    }
+    if (path === '/league/999/users') {
+      return [
+        { user_id: 'u1', display_name: 'BornClutch', metadata: { team_name: 'Smiles' } },
+        { user_id: 'u2', display_name: 'Leo', metadata: {} },
+        { user_id: 'u3', display_name: 'Lisa', metadata: { team_name: 'Gherardini' } },
+      ];
+    }
+    if (path === '/league/999/rosters') {
+      return [
+        { roster_id: 1, owner_id: 'u1', players: ['QB1', 'RB1', 'WR1', 'TE1', 'K1', 'KC'] },
+        { roster_id: 2, owner_id: 'u2', players: ['QB2', 'RB2'] },
+        { roster_id: 3, owner_id: 'u3', players: [] },
+      ];
+    }
+    const stats = /^\/stats\/nfl\/(regular|post)\/2026\/(\d+)$/.exec(path);
+    if (stats) {
+      // Everyone's QB1 throws for 250 and 2 TDs; RB1 runs 100 yards every week.
+      return { QB1: { pass_yd: 250, pass_td: 2 }, RB1: { rush_yd: 100 }, WR2: { rec: 5, rec_yd: 50 } };
+    }
+    return null;
+  };
+  return { fetchJson, calls };
+}
+
+function setup(nowIso = '2026-12-17T12:00:00Z') {
+  const db = openDatabase(':memory:');
+  const fake = fakeSleeper();
+  let now = new Date(nowIso);
+  const sleeper = new SleeperClient(db, 'https://api.sleeper.app/v1', fake.fetchJson, () => now.getTime());
+  const app = createApp({ db, sleeper, now: () => now });
+  return { app, db, fake, setNow: (iso: string) => (now = new Date(iso)) };
+}
+
+const commish = { name: 'Leonardo', managerName: 'Da Vinci', pin: '1503' };
+
+describe('Mona Lisa API', () => {
+  it('serves league rules in /meta', async () => {
+    const { app } = setup();
+    const res = await request(app).get('/api/meta').expect(200);
+    expect(res.body.defaultStartWeek).toBe(16);
+    expect(res.body.maxTeams).toBe(8);
+    expect(res.body.defaultBenchByTeams[8]).toBe(2);
+    expect(res.body.starterSlots.map((s: { label: string }) => s.label)).toEqual([
+      'QB/RB/WR/TE',
+      'RB/WR/TE/K/DEF',
+      'RB/WR/TE/K/DEF',
+      'RB/WR/TE/K/DEF',
+    ]);
+    expect(res.body.currentSeason).toBe(2026);
+  });
+
+  it('creates a league with the defaults and signs the creator in', async () => {
+    const { app } = setup();
+    const agent = request.agent(app);
+    const created = await agent
+      .post('/api/leagues')
+      .send({ name: 'Mona Lisa', season: 2026, team: commish })
+      .expect(201);
+    const league = await agent.get(`/api/leagues/${created.body.leagueId}`).expect(200);
+    expect(league.body).toMatchObject({
+      startWeek: 16,
+      maxTeams: 8,
+      benchSlots: 2,
+      rosterSize: 6,
+      isCommissioner: true,
+      draftStatus: 'pre',
+      currentWeek: 16,
+    });
+    expect(league.body.weeks.map((w: { label: string }) => w.label)).toEqual([
+      'Week 16', 'Week 17', 'Week 18', 'Wild Card', 'Divisional', 'Conference Championships', 'Super Bowl',
+    ]);
+    expect(league.body.inviteCode).toMatch(/^[A-Z0-9]{6}$/);
+    // Strangers don't see the invite code.
+    const anon = await request(app).get(`/api/leagues/${created.body.leagueId}`).expect(200);
+    expect(anon.body.inviteCode).toBeNull();
+  });
+
+  it('rejects leagues over 8 managers', async () => {
+    const { app } = setup();
+    await request(app).post('/api/leagues').send({ name: 'Big', season: 2026, maxTeams: 10, team: commish }).expect(400);
+  });
+
+  it('runs a league end to end: join, draft, lineups, locks and scoring', async () => {
+    const { app, setNow } = setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const detail = (await c.get(`/api/leagues/${leagueId}`)).body;
+    expect(detail.benchSlots).toBe(8); // 2-team league → bigger bench
+
+    // Shrink the bench so the draft is quick.
+    await c.patch(`/api/leagues/${leagueId}`).send({ benchSlots: 0 }).expect(200);
+
+    const m = request.agent(app);
+    await m.post(`/api/join/${detail.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    // League is full now.
+    await request(app).post(`/api/join/${detail.inviteCode}`).send({ teamName: 'X', managerName: 'Y', pin: '1111' }).expect(409);
+
+    const teams = (await c.get(`/api/leagues/${leagueId}`)).body.teams as { id: number; isCommissioner: boolean }[];
+    const cTeam = teams.find((t) => t.isCommissioner)!.id;
+    const mTeam = teams.find((t) => !t.isCommissioner)!.id;
+
+    await m.post(`/api/leagues/${leagueId}/draft/start`).expect(403);
+    await c.post(`/api/leagues/${leagueId}/draft/order`).send({ order: [cTeam, mTeam] }).expect(200);
+    const started = (await c.post(`/api/leagues/${leagueId}/draft/start`).expect(200)).body;
+    expect(started.status).toBe('drafting');
+    expect(started.rounds).toBe(4);
+    expect(started.onClock.teamId).toBe(cTeam);
+
+    // Snake: C, M, M, C, C, M, M, C
+    await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'QB1' }).expect(403);
+    const picks: [request.Agent, string][] = [
+      [c, 'QB1'], [m, 'QB2'], [m, 'RB2'], [c, 'RB1'], [c, 'K1'], [m, 'WR2'], [m, 'TE2'], [c, 'KC'],
+    ];
+    for (const [agent, playerId] of picks) {
+      await agent.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId }).expect(200);
+    }
+    const done = (await c.get(`/api/leagues/${leagueId}/draft`)).body;
+    expect(done.status).toBe('complete');
+    expect(done.picks).toHaveLength(8);
+
+    // Lineup rules are enforced.
+    await c.put(`/api/leagues/${leagueId}/teams/${cTeam}/lineup/16`).send({ slots: ['RB1', 'QB1', 'K1', 'KC'] }).expect(400);
+    await m.put(`/api/leagues/${leagueId}/teams/${cTeam}/lineup/16`).send({ slots: ['QB1', 'RB1', 'K1', 'KC'] }).expect(403);
+    await c.put(`/api/leagues/${leagueId}/teams/${cTeam}/lineup/16`).send({ slots: ['QB1', 'RB1', 'K1', 'KC'] }).expect(200);
+    await m.put(`/api/leagues/${leagueId}/teams/${mTeam}/lineup/16`).send({ slots: ['QB2', 'WR2', 'RB2', 'TE2'] }).expect(200);
+
+    // Before week 16 locks, nothing scores.
+    let scores = (await c.get(`/api/leagues/${leagueId}/scores`).expect(200)).body;
+    expect(scores.standings.every((s: { total: number }) => s.total === 0)).toBe(true);
+
+    // After week 16 kicks off (Thu Dec 24, 2026 8:15pm ET), week 16 is locked and scored.
+    setNow('2026-12-26T12:00:00Z');
+    await c.put(`/api/leagues/${leagueId}/teams/${cTeam}/lineup/16`).send({ slots: ['QB1', 'RB1', 'K1', 'KC'] }).expect(409);
+    scores = (await c.get(`/api/leagues/${leagueId}/scores`).expect(200)).body;
+    const cRow = scores.standings.find((s: { teamId: number }) => s.teamId === cTeam);
+    const mRow = scores.standings.find((s: { teamId: number }) => s.teamId === mTeam);
+    // Imported preset is PPR: QB1 250 yds (10) + 2 TD (8) = 18; RB1 100 rush yds = 10.
+    expect(cRow.weeks[16]).toBe(28);
+    // WR2: 5 rec + 50 yds = 10 in PPR.
+    expect(mRow.weeks[16]).toBe(10);
+    expect(cRow.rank).toBe(1);
+    expect(scores.weeks.find((w: { week: number }) => w.week === 16)).toMatchObject({ locked: true, live: true });
+
+    // Week 17 carries the week 16 lineup forward automatically.
+    const team = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`).expect(200)).body;
+    const w17 = team.weeks.find((w: { week: number }) => w.week === 17);
+    expect(w17).toMatchObject({ explicit: false, locked: false, slots: ['QB1', 'RB1', 'K1', 'KC'] });
+
+    // Free agency: drop RB1 for WR1. The locked week 16 still counts RB1.
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, addPlayerId: 'WR1' }).expect(409); // full
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, addPlayerId: 'QB2', dropPlayerId: 'RB1' }).expect(409); // owned
+    await c.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, addPlayerId: 'WR1', dropPlayerId: 'RB1' }).expect(200);
+    scores = (await c.get(`/api/leagues/${leagueId}/scores`)).body;
+    expect(scores.standings.find((s: { teamId: number }) => s.teamId === cTeam).weeks[16]).toBe(28);
+    const after = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`)).body;
+    expect(after.weeks.find((w: { week: number }) => w.week === 17).slots).toEqual(['QB1', null, 'K1', 'KC']);
+
+    const tx = (await c.get(`/api/leagues/${leagueId}/transactions`)).body;
+    expect(tx.transactions[0]).toMatchObject({ type: 'add_drop', addPlayerId: 'WR1', dropPlayerId: 'RB1' });
+
+    // Available-player search hides rostered players and retired ones.
+    const avail = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
+    expect(avail).toEqual(['QB3', 'QB4']);
+  });
+
+  it('logs in with a PIN and throttles guesses', async () => {
+    const { app } = setup();
+    const c = request.agent(app);
+    const { leagueId, teamId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, team: commish })).body;
+    const other = request.agent(app);
+    await other.post(`/api/leagues/${leagueId}/login`).send({ teamId, pin: '9999' }).expect(401);
+    await other.post(`/api/leagues/${leagueId}/login`).send({ teamId, pin: '1503' }).expect(200);
+    expect((await other.get(`/api/leagues/${leagueId}`)).body.myTeamId).toBe(teamId);
+    for (let i = 0; i < 8; i++) await request(app).post(`/api/leagues/${leagueId}/login`).send({ teamId, pin: '0000' });
+    await request(app).post(`/api/leagues/${leagueId}/login`).send({ teamId, pin: '1503' }).expect(429);
+  });
+
+  it('imports settings, members and rosters from a Sleeper league', async () => {
+    const { app } = setup();
+    const found = (await request(app).get('/api/sleeper/leagues?username=BornClutch&season=2026').expect(200)).body;
+    expect(found.leagues).toEqual([expect.objectContaining({ leagueId: '999', name: 'Mona Lisa' })]);
+
+    const preview = (await request(app).get('/api/sleeper/league/999').expect(200)).body;
+    expect(preview.scoring).toEqual({ rec: 0.5, rec_yd: 0.1, rush_yd: 0.1, pass_yd: 0.04, pass_td: 6, rec_td: 6, rush_td: 6 });
+    expect(preview.members).toHaveLength(3);
+
+    const c = request.agent(app);
+    const { leagueId } = (
+      await c
+        .post('/api/leagues')
+        .send({
+          name: 'Mona Lisa', season: 2026, maxTeams: 3, sleeperLeagueId: '999', importMembers: true, importRosters: true,
+          mySleeperUserId: 'u1', team: { name: 'Smiles', managerName: 'BornClutch', pin: '1234' },
+        })
+        .expect(201)
+    ).body;
+    const league = (await c.get(`/api/leagues/${leagueId}`)).body;
+    expect(league.scoringSource).toBe('sleeper:999');
+    expect(league.scoring.pass_td).toBe(6);
+    expect(league.draftStatus).toBe('complete');
+    expect(league.teams.map((t: { name: string; claimed: boolean }) => [t.name, t.claimed])).toEqual([
+      ['Smiles', true],
+      ['Team Leo', false],
+      ['Gherardini', false],
+    ]);
+    // 3-team league → 7 bench + 4 starters = 11 roster spots, so all 6 players fit.
+    const mine = (await c.get(`/api/leagues/${leagueId}/teams/${league.myTeamId}`)).body;
+    expect(mine.roster.map((p: { id: string }) => p.id).sort()).toEqual(['K1', 'KC', 'QB1', 'RB1', 'TE1', 'WR1']);
+
+    // Another manager claims their imported team through the invite link.
+    const leo = league.teams.find((t: { name: string }) => t.name === 'Team Leo');
+    const l = request.agent(app);
+    await l.post(`/api/join/${league.inviteCode}`).send({ claimTeamId: leo.id, teamName: 'Vitruvian', pin: '4321' }).expect(201);
+    await request(app).post(`/api/join/${league.inviteCode}`).send({ claimTeamId: leo.id, pin: '1111' }).expect(409);
+    expect((await l.get(`/api/leagues/${leagueId}`)).body.myTeamId).toBe(leo.id);
+  });
+
+  it('uses Sleeper post weeks for the postseason and caches final weeks', async () => {
+    const { app, fake, setNow } = setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, startWeek: 19, team: commish })).body;
+    setNow('2027-03-01T00:00:00Z'); // everything locked and final
+    await c.get(`/api/leagues/${leagueId}/scores`).expect(200);
+    const statCalls = fake.calls.filter((p) => p.startsWith('/stats/'));
+    expect(statCalls.sort()).toEqual([
+      '/stats/nfl/post/2026/1',
+      '/stats/nfl/post/2026/2',
+      '/stats/nfl/post/2026/3',
+      '/stats/nfl/post/2026/4',
+    ]);
+    await c.get(`/api/leagues/${leagueId}/scores`).expect(200);
+    expect(fake.calls.filter((p) => p.startsWith('/stats/'))).toHaveLength(4);
+  });
+});

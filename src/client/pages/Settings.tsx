@@ -1,0 +1,287 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { useAction, useApi } from '../hooks';
+import { useLeague } from './LeagueLayout';
+import { Card, ErrorNote, Field, TeamAvatar } from '../components/ui';
+import type { Meta } from './CreateLeague';
+import { FINAL_WEEK, defaultLockTime, weekLabel } from '../../shared/weeks';
+import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_COUNT, defaultBenchSlots } from '../../shared/rules';
+import { toLocalInput } from '../format';
+
+export function SettingsPage() {
+  const { league, reload } = useLeague();
+  const meta = useApi<Meta>('/meta');
+
+  if (!league.isCommissioner) return <p className="muted">Only the commissioner can change settings.</p>;
+  return (
+    <div className="stack">
+      <LeagueSettings />
+      <LockTimes />
+      <ScoringSettings presets={meta.data?.scoringPresets ?? []} />
+      <TeamsAdmin />
+      <p className="muted small">
+        Changes apply immediately for everyone. <button className="btn btn-link btn-small" onClick={() => void reload()}>Refresh</button>
+      </p>
+    </div>
+  );
+}
+
+function LeagueSettings() {
+  const { league, reload } = useLeague();
+  const anyLocked = league.weeks.some((w) => w.locked);
+  const preDraft = league.draftStatus === 'pre';
+  const [name, setName] = useState(league.name);
+  const [startWeek, setStartWeek] = useState(league.startWeek);
+  const [maxTeams, setMaxTeams] = useState(league.maxTeams);
+  const [benchAuto, setBenchAuto] = useState(league.benchAuto);
+  const [bench, setBench] = useState(league.benchSlots);
+  const [fa, setFa] = useState(league.allowFreeAgency);
+  const action = useAction();
+  const [saved, setSaved] = useState(false);
+  const effectiveBench = benchAuto ? defaultBenchSlots(maxTeams) : bench;
+
+  return (
+    <Card title="League">
+      <form
+        className="stack-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action.run(async () => {
+            await api(`/leagues/${league.id}`, {
+              method: 'PATCH',
+              body: {
+                name,
+                allowFreeAgency: fa,
+                ...(anyLocked ? {} : { startWeek }),
+                ...(preDraft ? { maxTeams, benchSlots: benchAuto ? null : bench } : {}),
+              },
+            });
+            await reload();
+            setSaved(true);
+            window.setTimeout(() => setSaved(false), 2000);
+          });
+        }}
+      >
+        <div className="form-grid">
+          <Field label="League name">
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
+          </Field>
+          <Field label="Start week" hint={anyLocked ? 'Locked once the first week kicks off.' : undefined}>
+            <select value={startWeek} disabled={anyLocked} onChange={(e) => setStartWeek(Number(e.target.value))}>
+              {Array.from({ length: FINAL_WEEK }, (_, i) => i + 1).map((w) => (
+                <option key={w} value={w}>
+                  {weekLabel(w)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Managers" hint={preDraft ? `Max ${MAX_TEAMS}. ${league.teams.length} joined.` : 'Set when the draft started.'}>
+            <select value={maxTeams} disabled={!preDraft} onChange={(e) => setMaxTeams(Number(e.target.value))}>
+              {Array.from({ length: MAX_TEAMS - MIN_TEAMS + 1 }, (_, i) => i + MIN_TEAMS).map((n) => (
+                <option key={n} value={n} disabled={n < league.teams.length}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Bench spots" hint={`${STARTER_COUNT} starters + ${effectiveBench} bench = ${STARTER_COUNT + effectiveBench} per team.`}>
+            <div className="row">
+              <select value={benchAuto ? 'auto' : 'custom'} disabled={!preDraft} onChange={(e) => setBenchAuto(e.target.value === 'auto')}>
+                <option value="auto">Automatic ({defaultBenchSlots(maxTeams)})</option>
+                <option value="custom">Custom</option>
+              </select>
+              {!benchAuto && (
+                <input type="number" className="w-sm" min={0} max={MAX_BENCH_SLOTS} value={bench} disabled={!preDraft} onChange={(e) => setBench(Number(e.target.value))} />
+              )}
+            </div>
+          </Field>
+        </div>
+        <label className="toggle">
+          <input type="checkbox" checked={fa} onChange={(e) => setFa(e.target.checked)} />
+          Allow free-agent pickups after the draft
+        </label>
+        <ErrorNote error={action.error} />
+        <div className="row end">
+          {saved && <span className="muted small">Saved</span>}
+          <button className="btn btn-gold" disabled={action.busy}>
+            Save league settings
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function LockTimes() {
+  const { league, reload } = useLeague();
+  const [values, setValues] = useState<Record<number, string>>({});
+  const action = useAction();
+
+  useEffect(() => {
+    setValues(Object.fromEntries(league.weeks.map((w) => [w.week, toLocalInput(w.lockAt)])));
+  }, [league.weeks]);
+
+  const save = (locks: { week: number; lockAt: string | null }[]) =>
+    action.run(async () => {
+      await api(`/leagues/${league.id}/locks`, { method: 'PUT', body: { locks } });
+      await reload();
+    });
+
+  return (
+    <Card title="Lineup locks" actions={<span className="muted small">Times are in your time zone</span>}>
+      <p className="muted small">
+        Each week locks at its first kickoff. Defaults are estimates of the NFL schedule — adjust them when the schedule is final.
+        Locked weeks are scored; lineups for them can’t change.
+      </p>
+      <ul className="slot-list">
+        {league.weeks.map((w) => (
+          <li key={w.week} className="slot-row wrap">
+            <span className="slot-label">{w.label}</span>
+            <input
+              type="datetime-local"
+              value={values[w.week] ?? ''}
+              onChange={(e) => setValues({ ...values, [w.week]: e.target.value })}
+            />
+            <span className="row">
+              <button
+                className="btn btn-small btn-ghost"
+                disabled={action.busy}
+                onClick={() => void save([{ week: w.week, lockAt: values[w.week] ? new Date(values[w.week]).toISOString() : null }])}
+              >
+                Save
+              </button>
+              <button
+                className="btn btn-small btn-link"
+                disabled={action.busy}
+                onClick={() => void save([{ week: w.week, lockAt: defaultLockTime(league.season, w.week).toISOString() }])}
+              >
+                Default
+              </button>
+              {!w.locked && (
+                <button className="btn btn-small btn-link" disabled={action.busy} onClick={() => void save([{ week: w.week, lockAt: new Date().toISOString() }])}>
+                  Lock now
+                </button>
+              )}
+              {w.locked && <span className="badge">Locked</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+function ScoringSettings({ presets }: { presets: { key: string; label: string }[] }) {
+  const { league, reload } = useLeague();
+  const [sleeperId, setSleeperId] = useState(league.sleeperLeagueId ?? '');
+  const [preset, setPreset] = useState('ppr');
+  const action = useAction();
+  const run = (body: object) =>
+    action.run(async () => {
+      await api(`/leagues/${league.id}/scoring`, { body });
+      await reload();
+    });
+
+  return (
+    <Card title="Scoring & Sleeper">
+      <p>
+        Current scoring: <strong>{league.scoringSource.startsWith('sleeper:') ? `Sleeper league ${league.scoringSource.slice(8)}` : league.scoringSource.replace('preset:', '').replace('_', ' ').toUpperCase()}</strong> ·{' '}
+        {Object.keys(league.scoring).length} rules (see the Rules tab).
+      </p>
+      <div className="row wrap">
+        <input placeholder="Sleeper league ID" value={sleeperId} onChange={(e) => setSleeperId(e.target.value.trim())} />
+        <button className="btn" disabled={action.busy || !sleeperId} onClick={() => void run({ sleeperLeagueId: sleeperId })}>
+          {league.sleeperLeagueId === sleeperId ? 'Re-sync scoring from Sleeper' : 'Use this Sleeper league’s scoring'}
+        </button>
+      </div>
+      <div className="row wrap">
+        <select value={preset} onChange={(e) => setPreset(e.target.value)}>
+          {presets.map((p) => (
+            <option key={p.key} value={p.key}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        <button className="btn btn-ghost" disabled={action.busy} onClick={() => void run({ preset })}>
+          Use preset instead
+        </button>
+      </div>
+      {league.sleeperLeagueId && league.draftStatus !== 'drafting' && (
+        <div className="row wrap">
+          <button
+            className="btn btn-ghost"
+            disabled={action.busy}
+            onClick={() => {
+              if (!window.confirm('Replace every roster with the players from the linked Sleeper league? Teams are matched by Sleeper manager.')) return;
+              void action.run(async () => {
+                const res = await api<{ imported: number; skipped: string[] }>(`/leagues/${league.id}/rosters/import-sleeper`, { body: {} });
+                window.alert(`Imported ${res.imported} players.${res.skipped.length ? `\nSkipped: ${res.skipped.join(', ')}` : ''}`);
+                await reload();
+              });
+            }}
+          >
+            Import rosters from Sleeper
+          </button>
+          <span className="muted small">Skips the draft; teams are matched to Sleeper managers.</span>
+        </div>
+      )}
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+function TeamsAdmin() {
+  const { league, reload } = useLeague();
+  const action = useAction();
+  const run = (fn: () => Promise<unknown>) =>
+    action.run(async () => {
+      await fn();
+      await reload();
+    });
+  return (
+    <Card title="Teams">
+      <ul className="list">
+        {league.teams.map((t) => (
+          <li key={t.id} className="list-row">
+            <TeamAvatar team={t} />
+            <div className="grow">
+              <strong>{t.name}</strong>
+              <div className="muted small">
+                {t.managerName} · {t.claimed ? 'claimed' : 'waiting to be claimed'}
+                {t.isCommissioner ? ' · commissioner' : ''}
+              </div>
+            </div>
+            {!t.isCommissioner && t.claimed && (
+              <button
+                className="btn btn-small btn-ghost"
+                disabled={action.busy}
+                onClick={() => {
+                  if (window.confirm(`Reset ${t.name}’s PIN? They’ll re-claim the team from the invite link.`)) {
+                    void run(() => api(`/leagues/${league.id}/teams/${t.id}/release`, { body: {} }));
+                  }
+                }}
+              >
+                Reset PIN
+              </button>
+            )}
+            {!t.isCommissioner && league.draftStatus === 'pre' && (
+              <button
+                className="btn btn-small btn-link danger"
+                disabled={action.busy}
+                onClick={() => {
+                  if (window.confirm(`Remove ${t.name} from the league?`)) {
+                    void run(() => api(`/leagues/${league.id}/teams/${t.id}`, { method: 'DELETE' }));
+                  }
+                }}
+              >
+                Remove
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}

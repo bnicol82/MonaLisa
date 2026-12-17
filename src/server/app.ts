@@ -1,0 +1,357 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import path from 'node:path';
+import fs from 'node:fs';
+import { z } from 'zod';
+import type { DB } from './db';
+import { SleeperClient, SleeperError } from './sleeper';
+import { LeagueService } from './service';
+import { HttpError, badRequest, notFound, unauthorized } from './errors';
+import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeague } from './auth';
+import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots } from '../shared/rules';
+import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks';
+import { SCORING_PRESETS } from '../shared/scoring';
+
+export interface AppOptions {
+  db: DB;
+  sleeper: SleeperClient;
+  now?: () => Date;
+  secureCookies?: boolean;
+  clientDir?: string | null;
+}
+
+const pin = z.string().trim().min(4, 'PIN must be at least 4 characters.').max(64);
+const shortText = (label: string) => z.string().trim().min(1, `${label} is required.`).max(60);
+const week = z.number().int().min(FIRST_WEEK).max(FINAL_WEEK);
+const presetKey = z.enum(Object.keys(SCORING_PRESETS) as [keyof typeof SCORING_PRESETS, ...(keyof typeof SCORING_PRESETS)[]]);
+
+const createLeagueBody = z.object({
+  name: shortText('League name'),
+  season: z.number().int().min(2018).max(2100),
+  startWeek: week.default(DEFAULT_START_WEEK),
+  maxTeams: z.number().int().min(MIN_TEAMS).max(MAX_TEAMS).default(MAX_TEAMS),
+  benchSlots: z.number().int().min(0).max(MAX_BENCH_SLOTS).nullable().optional(),
+  allowFreeAgency: z.boolean().default(true),
+  scoringPreset: presetKey.optional(),
+  sleeperLeagueId: z.string().trim().regex(/^\d+$/, 'Sleeper league IDs are numbers.').nullable().optional(),
+  importMembers: z.boolean().optional(),
+  importRosters: z.boolean().optional(),
+  mySleeperUserId: z.string().nullable().optional(),
+  team: z.object({ name: shortText('Team name'), managerName: shortText('Your name'), pin }),
+});
+
+function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
+  const result = schema.safeParse(data);
+  if (!result.success) {
+    const msg = result.error.issues.map((i) => i.message).join(' ');
+    throw badRequest(msg || 'Invalid request.');
+  }
+  return result.data;
+}
+
+function intParam(value: string | undefined, label: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n)) throw badRequest(`Invalid ${label}.`);
+  return n;
+}
+
+export function createApp(opts: AppOptions) {
+  const { db, sleeper } = opts;
+  const now = opts.now ?? (() => new Date());
+  const service = new LeagueService(db, sleeper, now);
+  const throttle = new LoginThrottle();
+  const secure = opts.secureCookies ?? false;
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '100kb' }));
+  app.use(cookieParser());
+
+  const api = express.Router();
+
+  const actorFor = (req: Request, leagueId: string) => service.actor(leagueId, sessionTeamId(db, req, leagueId));
+  const requireMember = (req: Request, leagueId: string) => {
+    const actor = actorFor(req, leagueId);
+    if (actor.teamId == null) throw unauthorized();
+    return actor;
+  };
+
+  // ------------------------------------------------------------------ meta
+
+  api.get('/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  api.get('/meta', (_req, res) => {
+    const bench: Record<number, number> = {};
+    for (let n = MIN_TEAMS; n <= MAX_TEAMS; n++) bench[n] = defaultBenchSlots(n);
+    res.json({
+      starterSlots: STARTER_SLOTS,
+      startWeeks: startWeekOptions(),
+      defaultStartWeek: DEFAULT_START_WEEK,
+      minTeams: MIN_TEAMS,
+      maxTeams: MAX_TEAMS,
+      maxBenchSlots: MAX_BENCH_SLOTS,
+      defaultBenchByTeams: bench,
+      scoringPresets: Object.entries(SCORING_PRESETS).map(([key, p]) => ({ key, label: p.label })),
+      currentSeason: currentSeason(now()),
+    });
+  });
+
+  // --------------------------------------------------------------- sleeper
+
+  api.get('/sleeper/leagues', async (req, res) => {
+    const username = String(req.query.username ?? '').trim();
+    if (!username) throw badRequest('Enter a Sleeper username.');
+    const season = req.query.season ? intParam(String(req.query.season), 'season') : currentSeason(now());
+    const user = await sleeper.getUser(username);
+    if (!user) throw notFound(`No Sleeper user named “${username}”.`);
+    const leagues = await sleeper.getUserLeagues(user.user_id, season);
+    res.json({
+      user: { userId: user.user_id, username: user.username, displayName: user.display_name, avatar: user.avatar },
+      season,
+      leagues,
+    });
+  });
+
+  api.get('/sleeper/league/:leagueId', async (req, res) => {
+    const id = String(req.params.leagueId);
+    if (!/^\d+$/.test(id)) throw badRequest('Sleeper league IDs are numbers.');
+    res.json(await sleeper.getLeaguePreview(id));
+  });
+
+  // --------------------------------------------------------------- leagues
+
+  api.post('/leagues', async (req, res) => {
+    const body = parse(createLeagueBody, req.body);
+    const { leagueId, teamId } = await service.createLeague(body);
+    signInTeam(db, req, res, teamId, secure);
+    res.status(201).json({ leagueId, teamId });
+  });
+
+  api.get('/leagues/mine', (req, res) => {
+    const leagues = sessionLeagueIds(db, req).map((id) => {
+      const l = service.league(id);
+      const teamId = sessionTeamId(db, req, id);
+      const team = teamId != null ? service.team(id, teamId) : null;
+      return { id: l.id, name: l.name, season: l.season, startWeek: l.start_week, teamName: team?.name ?? null };
+    });
+    res.json({ leagues });
+  });
+
+  api.get('/leagues/:id', (req, res) => {
+    res.json(service.leagueDetail(req.params.id, sessionTeamId(db, req, req.params.id)));
+  });
+
+  api.patch('/leagues/:id', (req, res) => {
+    const body = parse(
+      z.object({
+        name: shortText('League name').optional(),
+        startWeek: week.optional(),
+        maxTeams: z.number().int().min(MIN_TEAMS).max(MAX_TEAMS).optional(),
+        benchSlots: z.number().int().min(0).max(MAX_BENCH_SLOTS).nullable().optional(),
+        allowFreeAgency: z.boolean().optional(),
+      }),
+      req.body,
+    );
+    service.updateSettings(req.params.id, actorFor(req, req.params.id), body);
+    res.json(service.leagueDetail(req.params.id, sessionTeamId(db, req, req.params.id)));
+  });
+
+  api.put('/leagues/:id/locks', async (req, res) => {
+    const body = parse(
+      z.object({ locks: z.array(z.object({ week, lockAt: z.string().nullable() })).min(1) }),
+      req.body,
+    );
+    await service.setLockTimes(req.params.id, actorFor(req, req.params.id), body.locks);
+    res.json(service.leagueDetail(req.params.id, sessionTeamId(db, req, req.params.id)));
+  });
+
+  api.post('/leagues/:id/scoring', async (req, res) => {
+    const body = parse(
+      z.object({ preset: presetKey.optional(), sleeperLeagueId: z.string().regex(/^\d+$/).optional() }),
+      req.body,
+    );
+    const actor = actorFor(req, req.params.id);
+    if (body.preset) service.setScoringPreset(req.params.id, actor, body.preset);
+    else await service.syncScoringFromSleeper(req.params.id, actor, body.sleeperLeagueId);
+    res.json(service.leagueDetail(req.params.id, sessionTeamId(db, req, req.params.id)));
+  });
+
+  api.post('/leagues/:id/rosters/import-sleeper', async (req, res) => {
+    const actor = actorFor(req, req.params.id);
+    if (!actor.isCommissioner) throw new HttpError(403, 'Only the commissioner can do that.');
+    res.json(await service.importSleeperRosters(req.params.id));
+  });
+
+  // ------------------------------------------------------- joining & login
+
+  api.get('/join/:code', (req, res) => {
+    res.json(service.joinInfo(req.params.code));
+  });
+
+  api.post('/join/:code', (req, res) => {
+    const body = parse(
+      z.object({
+        claimTeamId: z.number().int().nullable().optional(),
+        teamName: z.string().trim().max(60).optional(),
+        managerName: z.string().trim().max(60).optional(),
+        pin,
+      }),
+      req.body,
+    );
+    const { leagueId, teamId } = service.join(req.params.code, body);
+    signInTeam(db, req, res, teamId, secure);
+    res.status(201).json({ leagueId, teamId });
+  });
+
+  api.post('/leagues/:id/login', (req, res) => {
+    const body = parse(z.object({ teamId: z.number().int(), pin }), req.body);
+    const key = `${req.params.id}:${body.teamId}`;
+    if (throttle.blocked(key)) throw new HttpError(429, 'Too many wrong PINs. Try again in a few minutes.');
+    if (!service.checkPin(req.params.id, body.teamId, body.pin)) {
+      throttle.fail(key);
+      throw unauthorized('Wrong PIN.');
+    }
+    throttle.reset(key);
+    signInTeam(db, req, res, body.teamId, secure);
+    res.json({ teamId: body.teamId });
+  });
+
+  api.post('/leagues/:id/logout', (req, res) => {
+    signOutLeague(db, req, req.params.id);
+    res.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------------ teams
+
+  api.get('/leagues/:id/teams/:teamId', async (req, res) => {
+    const teamId = intParam(req.params.teamId, 'team');
+    res.json(await service.teamDetail(req.params.id, teamId, actorFor(req, req.params.id)));
+  });
+
+  api.patch('/leagues/:id/teams/:teamId', (req, res) => {
+    const body = parse(
+      z.object({ name: shortText('Team name').optional(), managerName: shortText('Your name').optional(), pin: pin.optional() }),
+      req.body,
+    );
+    service.updateTeam(req.params.id, requireMember(req, req.params.id), intParam(req.params.teamId, 'team'), body);
+    res.json({ ok: true });
+  });
+
+  api.post('/leagues/:id/teams/:teamId/release', (req, res) => {
+    service.releaseTeam(req.params.id, requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
+    res.json({ ok: true });
+  });
+
+  api.delete('/leagues/:id/teams/:teamId', (req, res) => {
+    service.removeTeam(req.params.id, requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
+    res.json({ ok: true });
+  });
+
+  api.put('/leagues/:id/teams/:teamId/lineup/:week', async (req, res) => {
+    const body = parse(z.object({ slots: z.array(z.string().nullable()) }), req.body);
+    const teamId = intParam(req.params.teamId, 'team');
+    await service.setLineup(req.params.id, requireMember(req, req.params.id), teamId, intParam(req.params.week, 'week'), body.slots);
+    res.json(await service.teamDetail(req.params.id, teamId, actorFor(req, req.params.id)));
+  });
+
+  // ------------------------------------------------------------------ draft
+
+  api.get('/leagues/:id/draft', async (req, res) => {
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/order', (req, res) => {
+    const body = parse(z.object({ order: z.array(z.number().int()).optional(), randomize: z.boolean().optional() }), req.body);
+    if (!body.randomize && !body.order) throw badRequest('Send an order or randomize: true.');
+    service.setDraftOrder(req.params.id, requireMember(req, req.params.id), body.randomize ? 'random' : body.order!);
+    res.json({ ok: true });
+  });
+
+  api.post('/leagues/:id/draft/start', async (req, res) => {
+    service.startDraft(req.params.id, requireMember(req, req.params.id));
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/pick', async (req, res) => {
+    const body = parse(z.object({ playerId: z.string().min(1) }), req.body);
+    await service.makePick(req.params.id, requireMember(req, req.params.id), body.playerId);
+    res.json(await service.draftState(req.params.id));
+  });
+
+  api.post('/leagues/:id/draft/undo', async (req, res) => {
+    service.undoPick(req.params.id, requireMember(req, req.params.id));
+    res.json(await service.draftState(req.params.id));
+  });
+
+  // --------------------------------------------------- players & moves
+
+  api.get('/leagues/:id/players', async (req, res) => {
+    const position = typeof req.query.pos === 'string' && req.query.pos ? req.query.pos : undefined;
+    const players = await service.searchPlayers(req.params.id, {
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      position,
+      available: req.query.available === '1' || req.query.available === 'true',
+      limit: req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined,
+    });
+    res.json({ players });
+  });
+
+  api.post('/leagues/:id/transactions', async (req, res) => {
+    const body = parse(
+      z.object({
+        teamId: z.number().int(),
+        addPlayerId: z.string().min(1).nullable().optional(),
+        dropPlayerId: z.string().min(1).nullable().optional(),
+      }),
+      req.body,
+    );
+    await service.transact(
+      req.params.id,
+      requireMember(req, req.params.id),
+      body.teamId,
+      body.addPlayerId ?? null,
+      body.dropPlayerId ?? null,
+    );
+    res.json({ ok: true });
+  });
+
+  api.get('/leagues/:id/transactions', async (req, res) => {
+    res.json(await service.transactions(req.params.id));
+  });
+
+  // ---------------------------------------------------------------- scores
+
+  api.get('/leagues/:id/scores', async (req, res) => {
+    res.json(await service.scores(req.params.id));
+  });
+
+  api.use((_req, _res, next) => next(notFound('Unknown API route.')));
+
+  app.use('/api', api);
+
+  // --------------------------------------------------------- web client
+  const clientDir = opts.clientDir;
+  if (clientDir && fs.existsSync(clientDir)) {
+    app.use(express.static(clientDir, { index: false, maxAge: '1h' }));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(clientDir, 'index.html'));
+    });
+  }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof HttpError || err instanceof SleeperError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON body.' });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong.' });
+  });
+
+  return app;
+}
