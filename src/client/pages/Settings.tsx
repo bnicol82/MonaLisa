@@ -7,6 +7,8 @@ import type { Meta } from './CreateLeague';
 import { FINAL_WEEK, defaultLockTime, weekLabel } from '../../shared/weeks';
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_COUNT, defaultBenchSlots } from '../../shared/rules';
 import { toLocalInput } from '../format';
+import { DEFAULT_WAIVERS, WAIVER_TIME_ZONES, WEEKDAYS, fmtHour, type WaiverSettings } from '../../shared/waivers';
+import type { WaiverState } from '../../shared/types';
 
 export function SettingsPage() {
   const { league, reload } = useLeague();
@@ -16,6 +18,7 @@ export function SettingsPage() {
   return (
     <div className="stack">
       <LeagueSettings />
+      {league.allowFreeAgency && <WaiverSettingsCard />}
       <LockTimes />
       <ScoringSettings presets={meta.data?.scoringPresets ?? []} defaultPreset={meta.data?.defaultScoringPreset ?? 'mona_lisa'} />
       <TeamsAdmin />
@@ -105,6 +108,127 @@ function LeagueSettings() {
           {saved && <span className="muted small">Saved</span>}
           <button className="btn btn-gold" disabled={action.busy}>
             Save league settings
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function WaiverSettingsCard() {
+  const { league, reload } = useLeague();
+  const state = useApi<WaiverState>(`/leagues/${league.id}/waivers`);
+  const [form, setForm] = useState<WaiverSettings>(DEFAULT_WAIVERS);
+  const action = useAction();
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (state.data) setForm(state.data.settings);
+  }, [state.data]);
+
+  const set = <K extends keyof WaiverSettings>(key: K, value: WaiverSettings[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const hours = Array.from({ length: 25 }, (_, h) => h);
+  const weekly = form.mode === 'waivers';
+
+  return (
+    <Card title="Waivers">
+      <form
+        className="stack-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action.run(async () => {
+            await api(`/leagues/${league.id}`, { method: 'PATCH', body: { waivers: form } });
+            await Promise.all([reload(), state.reload()]);
+            setSaved(true);
+            window.setTimeout(() => setSaved(false), 2000);
+          });
+        }}
+      >
+        <p className="muted small" style={{ margin: 0 }}>
+          With weekly waivers, rosters lock after the draft. Once a week’s games are done, teams take turns picking up players,
+          lowest season points first. The commissioner can always add or drop for any team.
+        </p>
+        <div className="form-grid">
+          <Field label="Pickups">
+            <select value={form.mode} onChange={(e) => set('mode', e.target.value as WaiverSettings['mode'])}>
+              <option value="waivers">Weekly waivers (take turns)</option>
+              <option value="open">Open (first come, first served)</option>
+            </select>
+          </Field>
+          {weekly && (
+            <>
+              <Field label="Time per team">
+                <select value={form.hoursPerTurn} onChange={(e) => set('hoursPerTurn', Number(e.target.value))}>
+                  {[1, 2, 3, 4, 6, 8, 12, 24].map((h) => (
+                    <option key={h} value={h}>
+                      {h} hour{h === 1 ? '' : 's'}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Clock runs from" hint="Outside these hours the clock waits for the morning.">
+                <div className="row">
+                  <select aria-label="Clock starts" value={form.dayStartHour} onChange={(e) => set('dayStartHour', Number(e.target.value))}>
+                    {hours.slice(0, 24).map((h) => (
+                      <option key={h} value={h} disabled={h >= form.dayEndHour}>
+                        {fmtHour(h)}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="muted small">to</span>
+                  <select aria-label="Clock stops" value={form.dayEndHour} onChange={(e) => set('dayEndHour', Number(e.target.value))}>
+                    {hours.slice(1).map((h) => (
+                      <option key={h} value={h} disabled={h <= form.dayStartHour}>
+                        {fmtHour(h)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </Field>
+              <Field label="Time zone">
+                <select value={form.timeZone} onChange={(e) => set('timeZone', e.target.value)}>
+                  {WAIVER_TIME_ZONES.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.label} ({z.abbr})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Waivers open" hint="Each week, after that week’s games.">
+                <div className="row">
+                  <select aria-label="Day waivers open" value={form.openDay} onChange={(e) => set('openDay', Number(e.target.value))}>
+                    {WEEKDAYS.map((d, i) => (
+                      <option key={d} value={i}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                  <select aria-label="Hour waivers open" value={form.openHour} onChange={(e) => set('openHour', Number(e.target.value))}>
+                    {hours.slice(0, 24).map((h) => (
+                      <option key={h} value={h}>
+                        {fmtHour(h)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </Field>
+              <Field label="Turns per team">
+                <select value={form.rounds} onChange={(e) => set('rounds', Number(e.target.value))}>
+                  {[1, 2, 3].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 1 ? 'One pickup a week' : `${n} times through the order`}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          )}
+        </div>
+        <ErrorNote error={action.error ?? state.error} />
+        <div className="row end">
+          {saved && <span className="muted small">Saved</span>}
+          <button className="btn btn-gold" disabled={action.busy || !state.data}>
+            Save waiver settings
           </button>
         </div>
       </form>

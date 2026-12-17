@@ -162,8 +162,8 @@ describe('Mona Lisa API', () => {
     const detail = (await c.get(`/api/leagues/${leagueId}`)).body;
     expect(detail.benchSlots).toBe(8); // 2-team league → bigger bench
 
-    // Shrink the bench so the draft is quick.
-    await c.patch(`/api/leagues/${leagueId}`).send({ benchSlots: 0 }).expect(200);
+    // Shrink the bench so the draft is quick, and use open pickups (weekly waivers are tested below).
+    await c.patch(`/api/leagues/${leagueId}`).send({ benchSlots: 0, waivers: { mode: 'open' } }).expect(200);
 
     const m = request.agent(app);
     await m.post(`/api/join/${detail.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
@@ -250,6 +250,124 @@ describe('Mona Lisa API', () => {
     // Available-player search hides rostered players and retired ones.
     const avail = (await c.get(`/api/leagues/${leagueId}/players?available=1&pos=QB`)).body.players.map((p: { id: string }) => p.id);
     expect(avail).toEqual(['QB3', 'QB4']);
+  });
+
+  it('runs weekly waivers: worst team first, 4-hour turns from 8am to 10pm', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    const code = (await c.get(base)).body.inviteCode;
+    const m1 = request.agent(app);
+    const m2 = request.agent(app);
+    await m1.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    await m2.post(`/api/join/${code}`).send({ teamName: 'Chiaroscuro', managerName: 'Gian', pin: '1111' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; name: string; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M1 = teams.find((t) => t.name === 'Sfumato')!.id;
+    const M2 = teams.find((t) => t.name === 'Chiaroscuro')!.id;
+    const agentFor = new Map([[C, c], [M1, m1], [M2, m2]]);
+
+    // Settings are validated.
+    await c.patch(base).send({ waivers: { dayStartHour: 22, dayEndHour: 8 } }).expect(400);
+    await c.patch(base).send({ waivers: { timeZone: 'Mars/Olympus' } }).expect(400);
+    await m1.patch(base).send({ waivers: { mode: 'open' } }).expect(403);
+
+    // Draft: C ends week 16 with 32 points, M1 with 10, M2 with 0.
+    await c.post(`${base}/draft/order`).send({ order: [C, M1, M2] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    const picks: [number, string][] = [
+      [C, 'QB1'], [M1, 'WR2'], [M2, 'QB2'], [M2, 'RB2'], [M1, 'RB3'], [C, 'RB1'],
+      [C, 'K1'], [M1, 'TE2'], [M2, 'TE3'], [M2, 'KC'], [M1, 'BUF'], [C, 'PHI'],
+    ];
+    for (const [team, playerId] of picks) await agentFor.get(team)!.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+
+    // Before week 16 is played, waivers are closed; they open the Tuesday after (8 AM Eastern).
+    let state = (await c.get(`${base}/waivers`).expect(200)).body;
+    expect(state).toMatchObject({ mode: 'waivers', period: null, settings: { hoursPerTurn: 4, dayStartHour: 8, dayEndHour: 22 } });
+    setNow('2026-12-26T12:00:00Z');
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.nextOpenAt).toBe('2026-12-29T13:00:00.000Z');
+    const closed = await m2.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' }).expect(409);
+    expect(closed.body.error).toBe('Waivers are closed. They open Tue 8:00 AM ET.');
+    // The commissioner can still fix another team's roster at any time.
+    await c.post(`${base}/transactions`).send({ teamId: M2, dropPlayerId: 'KC' }).expect(200);
+    await c.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'DET' }).expect(200);
+
+    // Tuesday 8:30 AM ET: waivers are open, lowest score first.
+    setNow('2026-12-29T13:30:00Z');
+    const detail = (await m1.get(base)).body;
+    expect(detail.waivers).toMatchObject({ mode: 'waivers', open: true, week: 17, onClockTeamId: M2 });
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({
+      week: 17,
+      label: 'Week 17',
+      order: [M2, M1, C],
+      turn: 0,
+      onClockTeamId: M2,
+      openedAt: '2026-12-29T13:00:00.000Z',
+      deadline: '2026-12-29T17:00:00.000Z',
+      leftMs: 3.5 * 3_600_000,
+      clockRunning: true,
+    });
+
+    // Only the team on the clock can move.
+    const notYet = await m1.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'WR1', dropPlayerId: 'RB3' }).expect(409);
+    expect(notYet.body.error).toBe('It’s Chiaroscuro’s turn on waivers. You’re up next.');
+    await m1.post(`${base}/waivers/pass`).expect(403);
+    await m2.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' }).expect(200);
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-29T13:30:00.000Z' });
+    expect(state.period.results).toEqual([{ teamId: M2, outcome: 'pick', playerId: 'WR1', at: '2026-12-29T13:30:00.000Z' }]);
+    expect(state.players.WR1.name).toBeTruthy();
+    const feed = (await c.get(`${base}/transactions`)).body.transactions;
+    expect(feed[0]).toMatchObject({ type: 'waiver_add_drop', teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' });
+    const done = await m2.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'WR3', dropPlayerId: 'QB2' }).expect(409);
+    expect(done.body.error).toBe('It’s Sfumato’s turn on waivers. Your turn this week is done.');
+
+    // M1 passes; C is up. A commissioner move on a team that isn't up doesn't use a turn.
+    await m1.post(`${base}/waivers/pass`).expect(200);
+    await c.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'WR3', dropPlayerId: 'BUF' }).expect(200);
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ turn: 2, onClockTeamId: C });
+    expect(state.period.results[1]).toMatchObject({ teamId: M1, outcome: 'pass' });
+
+    // C lets the clock run out: waivers close when the last turn ends.
+    setNow('2026-12-29T18:00:00Z');
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ onClockTeamId: null, closedAt: '2026-12-29T17:30:00.000Z', deadline: null });
+    expect(state.period.results[2]).toEqual({ teamId: C, outcome: 'timeout', at: '2026-12-29T17:30:00.000Z' });
+    const next = new Date(state.nextOpenAt);
+    expect([next.getUTCDay(), next.getUTCHours()]).toEqual([2, 13]); // a Tuesday, 8 AM ET
+    await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(409);
+
+    // The commissioner can run waivers again tonight at 8 PM ET. The clock stops at 10 PM and
+    // picks up at 8 AM, so the first 4-hour turn ends at 10 AM.
+    setNow('2026-12-30T01:00:00Z');
+    await m1.post(`${base}/waivers/open`).expect(403);
+    state = (await c.post(`${base}/waivers/open`).expect(200)).body;
+    expect(state.period).toMatchObject({ week: 17, turn: 0, results: [], onClockTeamId: M2, deadline: '2026-12-30T15:00:00.000Z' });
+    setNow('2026-12-30T04:00:00Z'); // 11 PM ET
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ onClockTeamId: M2, clockRunning: false, resumesAt: '2026-12-30T13:00:00.000Z', leftMs: 2 * 3_600_000 });
+    setNow('2026-12-30T15:00:00Z'); // 10 AM ET: M2 timed out, M1 is up
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-30T15:00:00.000Z' });
+
+    // The commissioner can skip a team, or make their claim for them (which uses their turn).
+    await c.post(`${base}/waivers/pass`).expect(200);
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period.results.map((r: { outcome: string }) => r.outcome)).toEqual(['timeout', 'skip']);
+    await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(200);
+    state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period.closedAt).toBe('2026-12-30T15:00:00.000Z');
+    expect((await c.get(base)).body.waivers).toMatchObject({ open: false, onClockTeamId: null });
+
+    // Open pickups: anyone can move at any time.
+    await c.patch(base).send({ waivers: { mode: 'open' } }).expect(200);
+    await m1.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'QB4', dropPlayerId: 'WR3' }).expect(200);
+    expect((await c.get(`${base}/waivers`)).body.mode).toBe('open');
   });
 
   it('runs a timed draft: clock, autopick, pause, and reset', async () => {

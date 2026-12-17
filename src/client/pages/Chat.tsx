@@ -110,7 +110,7 @@ export function ChatPage() {
                   <span className="small">
                     <strong>{team?.name ?? 'A team'}</strong>{' '}
                     <span className="muted">
-                      · {item.tx.type.startsWith('commish_') ? 'by the commissioner · ' : ''}
+                      · {item.tx.type.startsWith('commish_') ? 'by the commissioner · ' : item.tx.type.startsWith('waiver_') ? 'waiver claim · ' : ''}
                       {fmtTime(item.tx.createdAt)}
                     </span>
                   </span>

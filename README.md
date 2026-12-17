@@ -38,8 +38,19 @@ When the bench is on "automatic", it follows the number of teams that are actual
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
 4. **Set lineups** each week. Lineups lock for everyone at the week's first kickoff; if you don't set one, last
    week's carries over. Lock times default to estimates of the NFL schedule and the commissioner can change them.
-5. **Free agency** (optional): after the draft, players not on a roster can be added (with a drop if your roster
-   is full). Locked weeks keep the lineup that was set, so moves never rewrite past scores.
+5. **Weekly waivers** (the default): after the draft, rosters are locked until each week's waivers open, on the
+   Tuesday after that week's games (8 AM Eastern). Teams then take turns, **lowest season points first** (ties: the
+   later draft slot goes first). The team on the clock picks up one player (dropping one if full) or passes; each
+   team gets **4 hours on the clock, counted only between 8 AM and 10 PM** — a turn that starts at 8 PM gets two
+   hours that night and the rest from 8 AM the next day. When a turn ends, the next team's clock starts right away.
+   There's no background job, so timeouts are recorded the next time anyone looks.
+   - The commissioner can add or drop for any team at any time (labeled in the feed); doing it for the team on the
+     clock counts as that team's claim. The commissioner can also skip the team on the clock, open waivers now (or
+     restart them with a fresh order), and close them.
+   - Settings → Waivers changes the hours per team, the daily clock window, the time zone, the day and hour waivers
+     open, and how many times through the order. Or switch to **open pickups** (anyone, any time, first come first
+     served), or turn free agency off.
+   Locked weeks keep the lineup that was set, so moves never rewrite past scores.
 6. **Scores** come from Sleeper's weekly stats with the league's scoring settings. Live weeks refresh every few
    minutes; a week is treated as final (stat corrections included) seven days after it locks.
 
@@ -61,7 +72,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - Tap any player for a sheet with their weekly points and projections, who rosters them, their injury and
   practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, and links to
   their ESPN profile and the latest news.
-- **Players** shows Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours).
+- **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
+  Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
 - Every team page shows its open bench spots, and a team switcher.

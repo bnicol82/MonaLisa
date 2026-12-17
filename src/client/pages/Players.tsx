@@ -9,12 +9,14 @@ import { PlayerSheet } from '../components/PlayerSheet';
 import { Headshot, PlayerRow } from '../components/PlayerRow';
 import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
-import type { PlayerInfo, TeamDetail, TrendingResponse } from '../../shared/types';
+import type { PlayerInfo, TeamDetail, TrendingResponse, WaiverState } from '../../shared/types';
+import { WaiverCard } from '../components/Waivers';
+import { canMovePlayers } from '../waivers';
 import { celebrate } from '../fun';
 import { fmtCount } from '../format';
 
 export function PlayersPage() {
-  const { league } = useLeague();
+  const { league, reload } = useLeague();
   const [filter, setFilter] = useState<'available' | 'all'>('available');
   const [pending, setPending] = useState<PlayerInfo | null>(null);
   const [dropId, setDropId] = useState<string | null>(null);
@@ -25,7 +27,8 @@ export function PlayersPage() {
   const toast = useToast();
   const teamName = (id: number) => league.teams.find((t) => t.id === id)?.name ?? '';
 
-  const faOpen = league.draftStatus === 'complete' && (league.allowFreeAgency || league.isCommissioner) && league.myTeamId != null;
+  const waivers = useApi<WaiverState>(league.waivers.mode === 'waivers' ? `/leagues/${league.id}/waivers` : null, 30_000);
+  const faOpen = canMovePlayers(league);
   const roster = mine.data?.roster ?? [];
   const full = roster.length >= league.rosterSize;
   const nextWeek = mine.data?.weeks.find((w) => w.projected != null);
@@ -45,7 +48,7 @@ export function PlayersPage() {
       setPending(null);
       setDropId(null);
       setRefresh((n) => n + 1);
-      await mine.reload();
+      await Promise.all([mine.reload(), waivers.reload(), reload()]);
       celebrate('small');
       toast(`${player.name} joins the gallery`, '🖼️');
     });
@@ -54,6 +57,9 @@ export function PlayersPage() {
   if (league.myTeamId == null) note = 'Sign in to your team to pick up players.';
   else if (league.draftStatus !== 'complete') note = 'Free agency opens once the draft is complete.';
   else if (!league.allowFreeAgency && !league.isCommissioner) note = 'Free agency is turned off in this league.';
+  else if (league.waivers.mode === 'waivers' && !faOpen) {
+    note = league.waivers.open ? 'You can pick up a player when it’s your waiver turn.' : 'Rosters are locked until waivers open.';
+  }
 
   return (
     <div className="stack">
@@ -69,7 +75,16 @@ export function PlayersPage() {
           ]}
         />
       </div>
-      {note && <div className="callout small">{note}</div>}
+      {waivers.data && (
+        <WaiverCard
+          league={league}
+          state={waivers.data}
+          reload={async () => {
+            await Promise.all([waivers.reload(), reload()]);
+          }}
+        />
+      )}
+      {note && !waivers.data && <div className="callout small">{note}</div>}
       <Trending leagueId={league.id} teamName={teamName} onPlayer={setSheetPlayer} />
       <Card>
         <PlayerSearch

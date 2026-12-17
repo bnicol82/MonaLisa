@@ -22,7 +22,14 @@ export function RulesPage() {
             Starters: one <strong>{STARTER_SLOTS[0].label}</strong> slot, then three <strong>{STARTER_SLOTS[1].label}</strong> slots.
             Quarterbacks can only start in the first slot; kickers and defenses only in the other three.
           </li>
-          <li>Rosters are filled by a snake draft. {league.allowFreeAgency ? 'After the draft, anyone not on a roster can be picked up.' : 'There are no free-agent pickups.'}</li>
+          <li>
+            Rosters are filled by a snake draft.{' '}
+            {league.waivers.mode === 'waivers'
+              ? 'After that, rosters are locked except during weekly waivers: once each week’s games are done, teams take turns picking up one player (dropping one if full), lowest season points first. Each team gets a few hours on the clock, and the clock only runs during the day. The commissioner can add or drop for any team.'
+              : league.allowFreeAgency
+                ? 'After the draft, anyone not on a roster can be picked up.'
+                : 'There are no free-agent pickups.'}
+          </li>
           <li>
             Lineups lock for everyone at each week’s first kickoff. If you don’t set a lineup, last week’s carries over. Players whose
             teams are eliminated simply stop scoring — plan for the playoff bracket.

@@ -33,6 +33,7 @@ export function StandingsPage() {
   return (
     <div className="stack">
       {league.draftStatus !== 'complete' && <DraftCallout league={league} />}
+      {league.waivers.open && <WaiverCallout league={league} teamById={teamById} />}
       {data.warnings.map((w) => (
         <p key={w} className="warn">
           {w}
@@ -327,4 +328,20 @@ export function weekAwards(data: ScoresResponse, week: number, teamById: Map<num
   out.push({ emoji: '🎨', title: 'Starving artist', winner: name(low.teamId), value: `${fmtPts1(low.total)} pts. There’s always next week.`, glow: 'rgba(79, 184, 255, 0.25)' });
   if (dud && dud !== mvp) out.push({ emoji: '🫠', title: 'Forgery', winner: player(dud.playerId), value: `${fmtPts1(dud.points)} pts for ${name(dud.teamId)}`, glow: 'rgba(255, 93, 115, 0.28)' });
   return out;
+}
+
+function WaiverCallout({ league, teamById }: { league: LeagueDetail; teamById: Map<number, TeamSummary> }) {
+  const team = league.waivers.onClockTeamId != null ? teamById.get(league.waivers.onClockTeamId) : undefined;
+  const mine = team != null && team.id === league.myTeamId;
+  const label = league.weeks.find((w) => w.week === league.waivers.week)?.label ?? 'This week';
+  return (
+    <Link to="players" className={`callout ${mine ? 'callout-gold' : ''}`} style={{ color: 'var(--text)' }}>
+      {team && <TeamAvatar team={team} size={36} />}
+      <div className="grow">
+        <strong>{mine ? 'It’s your waiver turn 🎯' : `${label} waivers are open`}</strong>
+        <div className="small muted">{mine ? 'Pick up a player or pass.' : team ? `${team.name} is on the clock.` : ''}</div>
+      </div>
+      <span className="btn btn-small btn-ghost">{mine ? 'Pick up' : 'View'}</span>
+    </Link>
+  );
 }

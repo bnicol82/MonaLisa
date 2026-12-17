@@ -11,6 +11,7 @@ import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeag
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots } from '../shared/rules.js';
 import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks.js';
 import { DEFAULT_SCORING_PRESET, SCORING_PRESETS } from '../shared/scoring.js';
+import { WAIVER_TIME_ZONES } from '../shared/waivers.js';
 
 export interface AppOptions {
   db: DB;
@@ -24,6 +25,20 @@ const pin = z.string().trim().min(4, 'PIN must be at least 4 characters.').max(6
 const shortText = (label: string) => z.string().trim().min(1, `${label} is required.`).max(60);
 const week = z.number().int().min(FIRST_WEEK).max(FINAL_WEEK);
 const presetKey = z.enum(Object.keys(SCORING_PRESETS) as [keyof typeof SCORING_PRESETS, ...(keyof typeof SCORING_PRESETS)[]]);
+
+const hour = z.number().int().min(0).max(23);
+const waiverPatch = z
+  .object({
+    mode: z.enum(['waivers', 'open']),
+    hoursPerTurn: z.number().int().min(1).max(48),
+    dayStartHour: hour,
+    dayEndHour: z.number().int().min(1).max(24),
+    timeZone: z.enum(WAIVER_TIME_ZONES.map((z) => z.id) as [string, ...string[]]),
+    openDay: z.number().int().min(0).max(6),
+    openHour: hour,
+    rounds: z.number().int().min(1).max(5),
+  })
+  .partial();
 
 const createLeagueBody = z.object({
   name: shortText('League name'),
@@ -157,6 +172,7 @@ export function createApp(opts: AppOptions) {
         maxTeams: z.number().int().min(MIN_TEAMS).max(MAX_TEAMS).optional(),
         benchSlots: z.number().int().min(0).max(MAX_BENCH_SLOTS).nullable().optional(),
         allowFreeAgency: z.boolean().optional(),
+        waivers: waiverPatch.optional(),
       }),
       req.body,
     );
@@ -349,6 +365,27 @@ export function createApp(opts: AppOptions) {
   api.get('/leagues/:id/trending', async (req, res) => {
     await service.league(req.params.id);
     res.json(await service.trending(req.params.id));
+  });
+
+  // ------------------------------------------------------------------ waivers
+
+  api.get('/leagues/:id/waivers', async (req, res) => {
+    res.json(await service.waiverState(req.params.id));
+  });
+
+  api.post('/leagues/:id/waivers/pass', async (req, res) => {
+    await service.waiverPass(req.params.id, await requireMember(req, req.params.id));
+    res.json(await service.waiverState(req.params.id));
+  });
+
+  api.post('/leagues/:id/waivers/open', async (req, res) => {
+    await service.openWaivers(req.params.id, await requireMember(req, req.params.id));
+    res.json(await service.waiverState(req.params.id));
+  });
+
+  api.post('/leagues/:id/waivers/close', async (req, res) => {
+    await service.closeWaivers(req.params.id, await requireMember(req, req.params.id));
+    res.json(await service.waiverState(req.params.id));
   });
 
   api.get('/leagues/:id/transactions', async (req, res) => {

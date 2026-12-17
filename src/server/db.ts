@@ -137,6 +137,21 @@ ALTER TABLE leagues ADD COLUMN IF NOT EXISTS pick_seconds INTEGER;
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS pick_started_at TEXT;
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_paused_at TEXT;
 ALTER TABLE draft_picks ADD COLUMN IF NOT EXISTS auto SMALLINT NOT NULL DEFAULT 0;
+-- Waiver settings as JSON (NULL = defaults: 4-hour turns, 8 AM–10 PM Eastern, Tuesdays).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS waiver_json TEXT;
+
+-- One row per week of waivers: the turn order, whose turn it is and how each turn went.
+CREATE TABLE IF NOT EXISTS waiver_periods (
+  league_id       TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  week            INTEGER NOT NULL,
+  order_json      TEXT NOT NULL,
+  turn            INTEGER NOT NULL DEFAULT 0,
+  turn_started_at TEXT NOT NULL,
+  results_json    TEXT NOT NULL DEFAULT '[]',
+  opened_at       TEXT NOT NULL,
+  closed_at       TEXT,
+  PRIMARY KEY (league_id, week)
+);
 `;
 
 // COUNT(*) and other int8 values come back as strings by default; they are small here.

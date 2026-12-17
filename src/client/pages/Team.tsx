@@ -4,6 +4,7 @@ import { ArrowLeftRight, Info, Lock, Pencil, Plus, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
+import { canMovePlayers } from '../waivers';
 import { Card, ErrorNote, Loading, TeamAvatar } from '../components/ui';
 import { PlayerRow, type StatCell } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
@@ -72,7 +73,7 @@ export function TeamPage() {
   const bench = data.roster.filter((p) => !starters.has(p.id));
   const lookup = (id: string | null) => (id ? (data.roster.find((p) => p.id === id) ?? data.players[id] ?? null) : null);
   const lockAt = league.weeks.find((w) => w.week === view.week)?.lockAt ?? null;
-  const canDrop = data.canEdit && league.draftStatus === 'complete' && (league.allowFreeAgency || league.isCommissioner);
+  const canDrop = data.canEdit && canMovePlayers(league, teamId);
   const row = scores.data?.standings.find((s) => s.teamId === teamId);
   const projectedTotal = view.projected ? slots.reduce((s, id) => s + (id ? (view.projected![id] ?? 0) : 0), 0) : null;
   const [hueA] = nameHues(data.team.name);
@@ -177,7 +178,7 @@ export function TeamPage() {
   );
 
   // The commissioner manages any roster once the draft is done.
-  const canManage = league.isCommissioner && league.draftStatus === 'complete';
+  const canManage = league.isCommissioner && canMovePlayers(league, teamId);
   const managingOther = league.isCommissioner && teamId !== league.myTeamId;
   const full = data.roster.length >= league.rosterSize;
   const emptyBench = Math.max(0, league.benchSlots - bench.length);

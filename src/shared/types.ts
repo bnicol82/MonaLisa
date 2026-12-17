@@ -1,6 +1,8 @@
 /** Shapes shared by the API and the web client. */
 import type { ScoringSettings } from './scoring.js';
 
+import type { WaiverSettings } from './waivers.js';
+
 export interface PlayerInfo {
   id: string;
   name: string;
@@ -53,6 +55,50 @@ export interface LeagueDetail {
   currentWeek: number | null; // first unlocked week, or null after the Super Bowl locks
   myTeamId: number | null;
   isCommissioner: boolean;
+  waivers: WaiverSummary;
+}
+
+/** Enough about waivers for badges and callouts on every page. */
+export interface WaiverSummary {
+  mode: 'waivers' | 'open' | 'off';
+  open: boolean;
+  week: number | null;
+  onClockTeamId: number | null;
+  nextOpenAt: string | null;
+}
+
+export interface WaiverTurnResult {
+  teamId: number;
+  outcome: 'pick' | 'pass' | 'skip' | 'timeout';
+  at: string;
+  playerId?: string | null;
+}
+
+export interface WaiverPeriodView {
+  /** The week these pickups are for (they happen after the previous week's games). */
+  week: number;
+  label: string;
+  /** Turn order (team ids), worst season total first; repeated for each round. */
+  order: number[];
+  turn: number;
+  onClockTeamId: number | null;
+  turnStartedAt: string;
+  deadline: string | null;
+  /** Clock time left on the current turn; the clock only runs during the day. */
+  leftMs: number | null;
+  clockRunning: boolean;
+  resumesAt: string | null;
+  results: WaiverTurnResult[];
+  openedAt: string;
+  closedAt: string | null;
+}
+
+export interface WaiverState {
+  mode: 'waivers' | 'open' | 'off';
+  settings: WaiverSettings;
+  period: WaiverPeriodView | null;
+  nextOpenAt: string | null;
+  players: Record<string, PlayerInfo>;
 }
 
 export interface StarterScore {

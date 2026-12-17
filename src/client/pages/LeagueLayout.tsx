@@ -10,6 +10,7 @@ import { useToast } from '../components/Toast';
 import type { LeagueDetail } from '../../shared/types';
 import { fmtCountdown, fmtDateTime } from '../format';
 import { useUnreadChat } from '../chat-state';
+import { myWaiverTurn } from '../waivers';
 
 export interface LeagueContext {
   league: LeagueDetail;
@@ -72,6 +73,14 @@ export function LeagueLayout() {
         <NavLink to="players" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <UserSearch size={22} />
           <span>Players</span>
+          {myWaiverTurn(league) && (
+            <>
+              <span className="nav-badge" aria-hidden="true">
+                !
+              </span>
+              <span className="sr-only"> (your waiver turn)</span>
+            </>
+          )}
         </NavLink>
         <NavLink to="chat" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <MessageCircle size={22} />

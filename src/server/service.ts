@@ -19,6 +19,16 @@ import {
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { MAX_PICK_SECONDS, MIN_PICK_SECONDS, chooseAutopick, shuffle, snakeOrder } from '../shared/draft.js';
+import {
+  addClockTime,
+  clockRunning,
+  clockTimeBetween,
+  fmtWaiverTime,
+  nextOpenTime,
+  nextRunning,
+  readWaiverSettings,
+  type WaiverSettings,
+} from '../shared/waivers.js';
 import type {
   ChatResponse,
   DraftState,
@@ -34,6 +44,9 @@ import type {
   TeamWeekScore,
   TeamWeekView,
   TrendingResponse,
+  WaiverState,
+  WaiverSummary,
+  WaiverTurnResult,
   WeekInfo,
 } from '../shared/types.js';
 
@@ -58,6 +71,18 @@ export interface LeagueRow {
   pick_seconds: number | null;
   pick_started_at: string | null;
   draft_paused_at: string | null;
+  waiver_json: string | null;
+}
+
+interface WaiverRow {
+  league_id: string;
+  week: number;
+  order_json: string;
+  turn: number;
+  turn_started_at: string;
+  results_json: string;
+  opened_at: string;
+  closed_at: string | null;
 }
 
 export interface TeamRow {
@@ -203,6 +228,7 @@ export class LeagueService {
       currentWeek: weeks.find((w) => !w.locked)?.week ?? null,
       myTeamId: actor.teamId,
       isCommissioner: actor.isCommissioner,
+      waivers: await this.waiverSummary(league, weeks),
     };
   }
 
@@ -301,7 +327,14 @@ export class LeagueService {
   async updateSettings(
     leagueId: string,
     actor: Actor,
-    patch: { name?: string; startWeek?: number; maxTeams?: number; benchSlots?: number | null; allowFreeAgency?: boolean },
+    patch: {
+      name?: string;
+      startWeek?: number;
+      maxTeams?: number;
+      benchSlots?: number | null;
+      allowFreeAgency?: boolean;
+      waivers?: Partial<WaiverSettings>;
+    },
   ): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const league = await this.league(leagueId);
@@ -312,6 +345,11 @@ export class LeagueService {
     const next = { ...league };
     if (patch.name !== undefined) next.name = patch.name.trim();
     if (patch.allowFreeAgency !== undefined) next.allow_free_agency = patch.allowFreeAgency ? 1 : 0;
+    if (patch.waivers) {
+      const merged = { ...this.waiverSettings(league), ...patch.waivers };
+      if (merged.dayStartHour >= merged.dayEndHour) throw badRequest('The waiver clock has to start before it stops each day.');
+      next.waiver_json = JSON.stringify(readWaiverSettings(merged));
+    }
     if (patch.startWeek !== undefined && patch.startWeek !== league.start_week) {
       if (weeks.some((w) => w.locked)) throw conflict('The start week can’t change once a week has locked.');
       next.start_week = patch.startWeek;
@@ -334,9 +372,10 @@ export class LeagueService {
 
     await this.db.tx(async (q) => {
       await q.query(
-        `UPDATE leagues SET name = $1, start_week = $2, max_teams = $3, bench_slots = $4, bench_auto = $5, allow_free_agency = $6
-         WHERE id = $7`,
-        [next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, leagueId],
+        `UPDATE leagues SET name = $1, start_week = $2, max_teams = $3, bench_slots = $4, bench_auto = $5, allow_free_agency = $6,
+           waiver_json = $7
+         WHERE id = $8`,
+        [next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, next.waiver_json, leagueId],
       );
       if (next.start_week !== league.start_week) await this.seedWeekLocks(q, leagueId, league.season, next.start_week);
     });
@@ -968,6 +1007,7 @@ export class LeagueService {
       await q.query('DELETE FROM roster_players WHERE league_id = $1', [leagueId]);
       await q.query('DELETE FROM lineups WHERE team_id IN (SELECT id FROM teams WHERE league_id = $1)', [leagueId]);
       await q.query('DELETE FROM transactions WHERE league_id = $1', [leagueId]);
+      await q.query('DELETE FROM waiver_periods WHERE league_id = $1', [leagueId]);
       await q.query(`UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL WHERE id = $1`, [leagueId]);
     });
   }
@@ -988,6 +1028,13 @@ export class LeagueService {
     if (league.draft_status !== 'complete') throw conflict('Free agency opens after the draft.');
     if (league.allow_free_agency !== 1 && !actor.isCommissioner) throw conflict('Free agency is turned off in this league.');
 
+    // Weekly waivers: managers move players only on their turn. The commissioner can always
+    // step in for another team (and doing so on that team's turn counts as their claim).
+    const settings = this.waiverSettings(league);
+    const onWaivers = league.allow_free_agency === 1 && settings.mode === 'waivers';
+    const override = actor.isCommissioner && actor.teamId !== teamId;
+    if (onWaivers && !override) await this.requireWaiverTurn(league, teamId);
+
     const players = await this.players();
     if (addPlayerId && !players.has(addPlayerId)) throw badRequest('Unknown player.');
 
@@ -995,6 +1042,11 @@ export class LeagueService {
     await this.snapshotLockedWeeks(league, players);
     try {
       await this.db.tx(async (q) => {
+        // On waivers, lock the league first (the same order every waiver action uses) and make
+        // sure this team is still on the clock.
+        const period = onWaivers && addPlayerId ? await this.lockedOpenPeriod(q, league.id) : null;
+        const onClock = period ? waiverTurnTeam(period) : null;
+        if (onWaivers && addPlayerId && !override && onClock !== teamId) throw conflict('Your waiver turn has ended.');
         // Lock this team's roster rows so two moves by the same team can't overfill it.
         await q.query('SELECT id FROM teams WHERE id = $1 FOR UPDATE', [teamId]);
         const roster = (await this.teamRoster(teamId, q)).map((r) => r.player_id);
@@ -1005,17 +1057,20 @@ export class LeagueService {
           const after = roster.length + 1 - (dropPlayerId ? 1 : 0);
           if (after > rosterSize(league.bench_slots)) throw conflict('Your roster is full — choose a player to drop.');
         }
-        const at = nowIso();
+        // A claim by the team on the clock ends its turn.
+        const claim = period != null && addPlayerId != null && onClock === teamId;
+        if (claim) await this.finishWaiverTurn(q, period, { teamId, outcome: 'pick', playerId: addPlayerId });
+        const at = this.now().toISOString();
         if (dropPlayerId) await q.query('DELETE FROM roster_players WHERE league_id = $1 AND player_id = $2', [leagueId, dropPlayerId]);
         if (addPlayerId) {
           await q.query(
-            `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, 'free_agent', $4)`,
-            [leagueId, teamId, addPlayerId, at],
+            `INSERT INTO roster_players (league_id, team_id, player_id, acquired_via, acquired_at) VALUES ($1, $2, $3, $4, $5)`,
+            [leagueId, teamId, addPlayerId, claim ? 'waivers' : 'free_agent', at],
           );
         }
         const kind = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
         // Moves the commissioner makes on someone else's roster are labeled in the league feed.
-        const type = actor.isCommissioner && actor.teamId !== teamId ? `commish_${kind}` : kind;
+        const type = override ? `commish_${kind}` : claim ? `waiver_${kind}` : kind;
         await q.query(
           'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
           [leagueId, teamId, type, addPlayerId, dropPlayerId, at],
@@ -1025,6 +1080,290 @@ export class LeagueService {
       if (isUniqueViolation(err)) throw conflict('That player was just picked up by someone else.');
       throw err;
     }
+  }
+
+  // ------------------------------------------------------------------ waivers
+
+  waiverSettings(league: LeagueRow): WaiverSettings {
+    let raw: unknown = null;
+    try {
+      raw = league.waiver_json ? JSON.parse(league.waiver_json) : null;
+    } catch {
+      raw = null;
+    }
+    return readWaiverSettings(raw);
+  }
+
+  private waiverMode(league: LeagueRow): WaiverSummary['mode'] {
+    return league.allow_free_agency !== 1 ? 'off' : this.waiverSettings(league).mode;
+  }
+
+  /**
+   * When waivers for each week open: the week after `week`'s lock (so its games are done),
+   * on the league's waiver day. Pickups are for the next week that hasn't locked.
+   */
+  private waiverOpenAt(lockAt: string | null, s: WaiverSettings): number | null {
+    return lockAt ? nextOpenTime(Date.parse(lockAt) + 86_400_000, s) : null;
+  }
+
+  /** Teams from the lowest season total to the highest (ties: later draft slot first). */
+  private async waiverOrder(league: LeagueRow, rounds: number): Promise<number[]> {
+    const [teams, scores] = await Promise.all([this.teams(league.id), this.scores(league.id).catch(() => null)]);
+    const total = new Map((scores?.standings ?? []).map((r) => [r.teamId, r.total]));
+    const order = [...teams]
+      .sort((a, b) => (total.get(a.id) ?? 0) - (total.get(b.id) ?? 0) || (b.draft_slot ?? 0) - (a.draft_slot ?? 0) || b.id - a.id)
+      .map((t) => t.id);
+    return Array.from({ length: rounds }, () => order).flat();
+  }
+
+  /**
+   * Bring waivers up to date: open this week's waivers once their time comes, and move past
+   * turns whose clock ran out (the next team's clock starts right when the last one ended).
+   * There's no background job, so this runs whenever someone looks.
+   */
+  private async syncWaivers(league: LeagueRow, weeks?: WeekInfo[]): Promise<WaiverRow | null> {
+    const s = this.waiverSettings(league);
+    const latest = await one<WaiverRow>(this.db, 'SELECT * FROM waiver_periods WHERE league_id = $1 ORDER BY week DESC LIMIT 1', [league.id]);
+    if (this.waiverMode(league) !== 'waivers' || league.draft_status !== 'complete') return latest ?? null;
+    const now = this.now().getTime();
+    weeks ??= await this.weeks(league);
+
+    // Is a new week's waivers due?
+    const upcoming = weeks.findIndex((w) => !w.locked);
+    const prev = upcoming > 0 ? weeks[upcoming - 1] : undefined;
+    const openAt = prev ? this.waiverOpenAt(prev.lockAt, s) : null;
+    const due =
+      prev != null &&
+      openAt != null &&
+      now >= openAt &&
+      Date.parse(prev.lockAt!) >= Date.parse(league.created_at) &&
+      (!latest || latest.week < weeks[upcoming]!.week);
+    const expired = latest != null && latest.closed_at == null && now >= this.waiverDeadline(latest, s);
+    if (!due && !expired) return latest ?? null;
+
+    const order = due ? await this.waiverOrder(league, s.rounds) : [];
+    return this.db.tx(async (q) => {
+      await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [league.id]);
+      let row = await one<WaiverRow>(q, 'SELECT * FROM waiver_periods WHERE league_id = $1 ORDER BY week DESC LIMIT 1', [league.id]);
+      if (due && (!row || row.week < weeks![upcoming]!.week)) {
+        if (row && row.closed_at == null) {
+          await this.advanceWaivers(q, row, s, openAt!);
+          await q.query('UPDATE waiver_periods SET closed_at = $1 WHERE league_id = $2 AND week = $3 AND closed_at IS NULL', [
+            new Date(openAt!).toISOString(),
+            row.league_id,
+            row.week,
+          ]);
+        }
+        const opened = new Date(openAt!).toISOString();
+        await q.query(
+          `INSERT INTO waiver_periods (league_id, week, order_json, turn, turn_started_at, opened_at) VALUES ($1, $2, $3, 0, $4, $4)
+           ON CONFLICT (league_id, week) DO NOTHING`,
+          [league.id, weeks![upcoming]!.week, JSON.stringify(order), opened],
+        );
+        row = await one<WaiverRow>(q, 'SELECT * FROM waiver_periods WHERE league_id = $1 ORDER BY week DESC LIMIT 1', [league.id]);
+      }
+      if (row && row.closed_at == null) row = await this.advanceWaivers(q, row, s, now);
+      return row ?? null;
+    });
+  }
+
+  private waiverDeadline(row: WaiverRow, s: WaiverSettings): number {
+    return addClockTime(Date.parse(row.turn_started_at), s.hoursPerTurn * 3_600_000, s);
+  }
+
+  /** Time out every turn whose clock ran out by `until`. */
+  private async advanceWaivers(q: Queryable, row: WaiverRow, s: WaiverSettings, until: number): Promise<WaiverRow> {
+    const order = JSON.parse(row.order_json) as number[];
+    const results = JSON.parse(row.results_json) as WaiverTurnResult[];
+    let turn = row.turn;
+    let started = Date.parse(row.turn_started_at);
+    let closed: string | null = row.closed_at;
+    let changed = false;
+    while (closed == null && turn < order.length) {
+      const deadline = addClockTime(started, s.hoursPerTurn * 3_600_000, s);
+      if (until < deadline) break;
+      results.push({ teamId: order[turn]!, outcome: 'timeout', at: new Date(deadline).toISOString() });
+      turn++;
+      started = deadline;
+      changed = true;
+    }
+    if (closed == null && turn >= order.length) {
+      closed = new Date(started).toISOString();
+      changed = true;
+    }
+    if (!changed) return row;
+    const next = { ...row, turn, turn_started_at: new Date(started).toISOString(), results_json: JSON.stringify(results), closed_at: closed };
+    await q.query('UPDATE waiver_periods SET turn = $1, turn_started_at = $2, results_json = $3, closed_at = $4 WHERE league_id = $5 AND week = $6', [
+      next.turn,
+      next.turn_started_at,
+      next.results_json,
+      next.closed_at,
+      row.league_id,
+      row.week,
+    ]);
+    return next;
+  }
+
+  /** End the current turn (a claim, a pass or a skip); the next team's clock starts now. */
+  private async finishWaiverTurn(q: Queryable, row: WaiverRow, result: Omit<WaiverTurnResult, 'at'>): Promise<void> {
+    const order = JSON.parse(row.order_json) as number[];
+    const results = JSON.parse(row.results_json) as WaiverTurnResult[];
+    const at = this.now().toISOString();
+    results.push({ ...result, at });
+    const turn = row.turn + 1;
+    await q.query('UPDATE waiver_periods SET turn = $1, turn_started_at = $2, results_json = $3, closed_at = $4 WHERE league_id = $5 AND week = $6', [
+      turn,
+      at,
+      JSON.stringify(results),
+      turn >= order.length ? at : null,
+      row.league_id,
+      row.week,
+    ]);
+  }
+
+  /** The open waiver period, locked for this transaction, with expired turns moved past. */
+  private async lockedOpenPeriod(q: Queryable, leagueId: string): Promise<WaiverRow | null> {
+    await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [leagueId]);
+    const league = await this.league(leagueId, q);
+    const row = await one<WaiverRow>(q, 'SELECT * FROM waiver_periods WHERE league_id = $1 AND closed_at IS NULL ORDER BY week DESC LIMIT 1', [leagueId]);
+    if (!row) return null;
+    const next = await this.advanceWaivers(q, row, this.waiverSettings(league), this.now().getTime());
+    return next.closed_at == null ? next : null;
+  }
+
+  private async requireWaiverTurn(league: LeagueRow, teamId: number): Promise<void> {
+    const s = this.waiverSettings(league);
+    const row = await this.syncWaivers(league);
+    if (!row || row.closed_at != null) {
+      const next = await this.nextWaiverOpen(league, row, s);
+      throw conflict(next ? `Waivers are closed. They open ${fmtWaiverTime(next, s)}.` : 'Waivers are closed.');
+    }
+    const onClock = waiverTurnTeam(row);
+    if (onClock !== teamId) {
+      const team = onClock != null ? await one<TeamRow>(this.db, 'SELECT * FROM teams WHERE id = $1', [onClock]) : undefined;
+      const order = JSON.parse(row.order_json) as number[];
+      const mine = order.indexOf(teamId, row.turn);
+      throw conflict(
+        `It’s ${team?.name ?? 'another team'}’s turn on waivers.${
+          mine === -1 ? ' Your turn this week is done.' : mine === row.turn + 1 ? ' You’re up next.' : ' Your turn is coming up.'
+        }`,
+      );
+    }
+  }
+
+  /** When the next waivers open, if any are scheduled. */
+  private async nextWaiverOpen(league: LeagueRow, latest: WaiverRow | null, s: WaiverSettings, weeks?: WeekInfo[]): Promise<number | null> {
+    if (this.waiverMode(league) !== 'waivers') return null;
+    weeks ??= await this.weeks(league);
+    const now = this.now().getTime();
+    // Waivers for week i open after week i-1 locks; find the first one that hasn't happened.
+    for (let i = 1; i < weeks.length; i++) {
+      const w = weeks[i]!;
+      if (w.locked || (latest && latest.week >= w.week)) continue;
+      const at = this.waiverOpenAt(weeks[i - 1]!.lockAt, s);
+      if (at != null && at > now) return at;
+    }
+    return null;
+  }
+
+  async waiverSummary(league: LeagueRow, weeks?: WeekInfo[]): Promise<WaiverSummary> {
+    const mode = this.waiverMode(league);
+    if (mode !== 'waivers') return { mode, open: false, week: null, onClockTeamId: null, nextOpenAt: null };
+    const row = await this.syncWaivers(league, weeks);
+    const open = row != null && row.closed_at == null;
+    const next = open ? null : await this.nextWaiverOpen(league, row, this.waiverSettings(league), weeks);
+    return {
+      mode,
+      open,
+      week: row?.week ?? null,
+      onClockTeamId: open ? waiverTurnTeam(row!) : null,
+      nextOpenAt: next != null ? new Date(next).toISOString() : null,
+    };
+  }
+
+  async waiverState(leagueId: string): Promise<WaiverState> {
+    const league = await this.league(leagueId);
+    const s = this.waiverSettings(league);
+    const mode = this.waiverMode(league);
+    const weeks = await this.weeks(league);
+    const row = await this.syncWaivers(league, weeks);
+    const now = this.now().getTime();
+    const open = row != null && row.closed_at == null;
+    const next = open ? null : await this.nextWaiverOpen(league, row, s, weeks);
+    const results = row ? (JSON.parse(row.results_json) as WaiverTurnResult[]) : [];
+    const all = await this.playersOrEmpty();
+    const players: Record<string, PlayerInfo> = {};
+    for (const r of results) if (r.playerId && all.has(r.playerId)) players[r.playerId] = all.get(r.playerId)!;
+    const deadline = open ? this.waiverDeadline(row!, s) : null;
+    return {
+      mode,
+      settings: s,
+      period: row
+        ? {
+            week: row.week,
+            label: weeks.find((w) => w.week === row.week)?.label ?? `Week ${row.week}`,
+            order: JSON.parse(row.order_json) as number[],
+            turn: row.turn,
+            onClockTeamId: open ? waiverTurnTeam(row) : null,
+            turnStartedAt: row.turn_started_at,
+            deadline: deadline != null ? new Date(deadline).toISOString() : null,
+            leftMs: deadline != null ? clockTimeBetween(now, deadline, s) : null,
+            clockRunning: open && clockRunning(now, s),
+            resumesAt: open && !clockRunning(now, s) ? new Date(nextRunning(now, s)).toISOString() : null,
+            results,
+            openedAt: row.opened_at,
+            closedAt: row.closed_at,
+          }
+        : null,
+      nextOpenAt: next != null ? new Date(next).toISOString() : null,
+      players,
+    };
+  }
+
+  /** The team on the clock passes (or the commissioner skips them). */
+  async waiverPass(leagueId: string, actor: Actor): Promise<void> {
+    const league = await this.league(leagueId);
+    await this.syncWaivers(league);
+    await this.db.tx(async (q) => {
+      const row = await this.lockedOpenPeriod(q, leagueId);
+      if (!row) throw conflict('Waivers aren’t open.');
+      const onClock = waiverTurnTeam(row)!;
+      if (onClock !== actor.teamId && !actor.isCommissioner) throw forbidden('It’s not your turn.');
+      await this.finishWaiverTurn(q, row, { teamId: onClock, outcome: onClock === actor.teamId ? 'pass' : 'skip' });
+    });
+  }
+
+  /**
+   * Open waivers now for the next week that hasn't locked (the commissioner's button), or
+   * start that week's waivers over. The order is the current standings, worst first.
+   */
+  async openWaivers(leagueId: string, actor: Actor): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const league = await this.league(leagueId);
+    if (this.waiverMode(league) !== 'waivers') throw conflict('Turn on weekly waivers in the league settings first.');
+    if (league.draft_status !== 'complete') throw conflict('Waivers start after the draft.');
+    const weeks = await this.weeks(league);
+    const week = weeks.find((w) => !w.locked)?.week;
+    if (week == null) throw conflict('The season is over.');
+    const s = this.waiverSettings(league);
+    const order = await this.waiverOrder(league, s.rounds);
+    const now = this.now().toISOString();
+    await this.db.tx(async (q) => {
+      await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [leagueId]);
+      await q.query('UPDATE waiver_periods SET closed_at = $1 WHERE league_id = $2 AND closed_at IS NULL AND week <> $3', [now, leagueId, week]);
+      await q.query(
+        `INSERT INTO waiver_periods (league_id, week, order_json, turn, turn_started_at, results_json, opened_at, closed_at)
+         VALUES ($1, $2, $3, 0, $4, '[]', $4, NULL)
+         ON CONFLICT (league_id, week) DO UPDATE SET order_json = $3, turn = 0, turn_started_at = $4, results_json = '[]', opened_at = $4, closed_at = NULL`,
+        [leagueId, week, JSON.stringify(order), now],
+      );
+    });
+  }
+
+  async closeWaivers(leagueId: string, actor: Actor): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    await this.league(leagueId);
+    await this.db.query('UPDATE waiver_periods SET closed_at = $1 WHERE league_id = $2 AND closed_at IS NULL', [this.now().toISOString(), leagueId]);
   }
 
   async transactions(leagueId: string) {
@@ -1418,6 +1757,12 @@ export class LeagueService {
 }
 
 /** The next week whose lineups haven't locked yet (null once the Super Bowl locks). */
+/** The team whose waiver turn it is, or null once everyone has gone. */
+function waiverTurnTeam(row: WaiverRow): number | null {
+  if (row.closed_at != null) return null;
+  return (JSON.parse(row.order_json) as number[])[row.turn] ?? null;
+}
+
 /** Sleeper injury statuses that mean a player won't play; autopick skips them. */
 const UNAVAILABLE = new Set(['IR', 'Out', 'PUP', 'Sus', 'NA', 'DNR']);
 
