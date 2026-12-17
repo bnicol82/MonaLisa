@@ -25,7 +25,7 @@ export function RulesPage() {
           <li>
             Rosters are filled by a snake draft.{' '}
             {league.waivers.mode === 'waivers'
-              ? 'After that, rosters are locked except during weekly waivers: once each week’s games are done, teams take turns picking up one player (dropping one if full), lowest season points first. Each team gets a few hours on the clock, and the clock only runs during the day. The commissioner can add or drop for any team.'
+              ? 'After that, rosters are locked except during weekly waivers: once each week’s games are done, teams take turns picking up one player (dropping one if full), lowest season points first. Each team gets a turn of a few hours during the day; once the day is full, the next teams go the following morning. The commissioner can add or drop for any team.'
               : league.allowFreeAgency
                 ? 'After the draft, anyone not on a roster can be picked up.'
                 : 'There are no free-agent pickups.'}

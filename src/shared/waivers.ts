@@ -1,7 +1,8 @@
 /**
  * Weekly waivers: once a week's games are done, teams take turns picking up players, worst
- * record first. Each team gets a few hours on the clock, and the clock only runs during the
- * day (8 AM–10 PM in the league's time zone by default); overnight it waits for the morning.
+ * record first. Each team gets a whole turn of a few hours during the day (8 AM–10 PM in the
+ * league's time zone by default): as many turns as fit run back to back, and the next group of
+ * teams starts the following morning.
  */
 
 export type WaiverMode = 'waivers' | 'open';
@@ -172,6 +173,33 @@ export function addClockTime(start: number, durMs: number, s: WaiverSettings): n
   return t;
 }
 
+/**
+ * Every turn's time slot, set when waivers open. Turns run back to back inside the daily hours;
+ * a turn that wouldn't finish before the clock stops starts the next morning instead (with
+ * 4-hour turns from 8 AM to 10 PM: 8–12, 12–4, 4–8, then the next team at 8 AM tomorrow).
+ * Turns longer than a whole day's hours keep counting across nights.
+ */
+export function turnSlots(openedAt: number, count: number, s: WaiverSettings): { start: number; end: number }[] {
+  const dur = s.hoursPerTurn * 3_600_000;
+  const spansNights = s.hoursPerTurn > s.dayEndHour - s.dayStartHour;
+  const slots: { start: number; end: number }[] = [];
+  let t = openedAt;
+  for (let i = 0; i < count; i++) {
+    let start = nextRunning(t, s);
+    let end: number;
+    if (spansNights) {
+      end = addClockTime(start, dur, s);
+    } else {
+      const [, dayEnd] = dayWindow(start, s);
+      if (start + dur > dayEnd) start = nextRunning(dayEnd, s);
+      end = start + dur;
+    }
+    slots.push({ start, end });
+    t = end;
+  }
+  return slots;
+}
+
 /** Clock time (daytime only) between two instants. */
 export function clockTimeBetween(from: number, to: number, s: WaiverSettings): number {
   let total = 0;
@@ -213,6 +241,17 @@ export function fmtWaiverDate(ms: number, s: WaiverSettings): string {
   const time = d.toLocaleTimeString('en-US', { timeZone: s.timeZone, hour: 'numeric', minute: '2-digit' });
   const zone = WAIVER_TIME_ZONES.find((z) => z.id === s.timeZone)?.abbr;
   return `${day} · ${time}${zone ? ` ${zone}` : ''}`;
+}
+
+/** "Wed 8 AM–12 PM" for a turn's time slot. */
+export function fmtSlot(start: number, end: number, s: WaiverSettings): string {
+  const time = (ms: number) => {
+    const p = localParts(ms, s.timeZone);
+    const h = p.hour % 12 || 12;
+    return `${h}${p.minute ? `:${String(p.minute).padStart(2, '0')}` : ''} ${p.hour < 12 ? 'AM' : 'PM'}`;
+  };
+  const day = (ms: number) => new Date(ms).toLocaleDateString('en-US', { timeZone: s.timeZone, weekday: 'short' });
+  return day(start) === day(end) ? `${day(start)} ${time(start)}–${time(end)}` : `${day(start)} ${time(start)}–${day(end)} ${time(end)}`;
 }
 
 /** "8 AM", "10 PM", "Midnight". */

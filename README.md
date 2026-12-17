@@ -41,10 +41,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
 5. **Weekly waivers** (the default): after the draft, rosters are locked until each week's waivers open, on the
    Tuesday after that week's games (8 AM Eastern). Teams then take turns, **lowest season points first** (ties: the
    later draft slot goes first). The team on the clock picks up one player (dropping one if full) or passes; each
-   team gets **4 hours on the clock, counted only between 8 AM and 10 PM** — a turn that starts at 8 PM gets two
-   hours that night and the rest from 8 AM the next day. Every team's deadline is set when waivers open (the first
-   team has the first 4 clock hours, the second the next 4, …). A team that picks early or **passes** (doesn't want
-   anyone) hands the clock to the next team right away, and that team keeps its original deadline — it just gets
+   team gets a **4-hour turn between 8 AM and 10 PM**: turns run back to back (8–noon, noon–4, 4–8 PM) and a turn
+   that wouldn't finish by 10 PM starts at 8 AM the next day, so the next group of teams goes the following
+   morning. Every team's time slot is set when waivers open. A team that picks early or **passes** (doesn't want
+   anyone) hands the turn to the next team right away, and that team keeps its original deadline — it just gets
    to start sooner. There's no background job, so timeouts are recorded the next time anyone looks.
    - The commissioner can add or drop for any team at any time (labeled in the feed); doing it for the team on the
      clock counts as that team's claim. The commissioner can also skip the team on the clock, open waivers now (or
@@ -72,15 +72,17 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
   can be deleted by their author or the commissioner.
 - Tap any player for a sheet with their weekly points and projections, who rosters them, their injury and
-  practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, and links to
-  their ESPN profile and the latest news.
+  practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, **ESPN news**
+  (the latest ESPN Fantasy note on top: what happened plus RotoWire's analysis, tap to read it all; then ESPN
+  stories), and links to their ESPN profile and more news.
 - **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
   Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
 - **Playoffs**: the NFL playoff picture for each conference in seed order (division leaders, wild cards, in the
   hunt, eliminated) with W-L-T, win %, division and conference records, points for and against, point
   differential and streak, plus clinch marks (`*` #1 seed, `z` division, `x` playoff spot, `e` eliminated). In the
   postseason it shows who's still alive and the playoff games. Tap a team for its schedule and results, depth chart,
-  season stats (passing, rushing, receiving, kicking), injuries and a news link; tap a player there for their sheet.
+  season stats (passing, rushing, receiving, kicking), injuries and ESPN news (stories, videos and game previews about
+  that team); tap a player there for their sheet.
 - **Playoff badge**: a small gold medal next to the team of any player on a team in playoff position (or still alive
   in the postseason), everywhere players are listed. Player search has a **Playoff teams** filter and a **Seed**
   sort (both #1 seeds' players first, then the #2s, and so on).
@@ -159,6 +161,7 @@ npm start            # serves the API and the built web app on $PORT (default 30
 | `PGLITE_DIR` | `./data/pglite` | Embedded database folder, used when `DATABASE_URL` is not set |
 | `PORT` | `3001` | Local/self-hosted only |
 | `SLEEPER_BASE_URL` | `https://api.sleeper.app/v1` | |
+| `ESPN_BASE_URL` | `https://site.api.espn.com/apis` | ESPN's public news feeds |
 | `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS (always on for Vercel) |
 
 Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
@@ -192,6 +195,16 @@ scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-
 | NFL game scores and team stats | `/stats/nfl/<season>/<week>?season_type=regular&position[]=DEF` (also `K`/`P` and `QB`/`RB`/`WR`/`TE`) |
 | Season stats for team pages (cached 3 h) | `/stats/nfl/<season>?season_type=regular&position[]=QB…K` |
 | Player photos, team logos, avatars | `sleepercdn.com` (loaded by the browser) |
+
+ESPN news comes from ESPN's public feeds on `site.api.espn.com` (no key, but unofficial, so they could change; if
+ESPN can't be reached the last copy is shown, or the app just says news isn't available). Each is cached for 30
+minutes:
+
+| Purpose | Endpoint |
+| --- | --- |
+| A player's ESPN Fantasy notes and stories | `/fantasy/v2/games/ffl/news/players?playerId=<espn id>` |
+| A team's stories, videos and previews | `/site/v2/sports/football/nfl/news?team=<espn team id>` |
+| Finding ESPN ids Sleeper doesn't have, by name (cached daily) | `/site/v2/sports/football/nfl/teams/<espn team id>/roster` |
 
 Mona Lisa numbers postseason weeks 19 (Wild Card) to 22 (Super Bowl); `src/shared/weeks.ts` maps them to Sleeper's
 postseason weeks 1–4.

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import type { DB } from './db.js';
 import { SleeperClient, SleeperError } from './sleeper.js';
+import type { EspnClient } from './espn.js';
 import { LeagueService } from './service.js';
 import { HttpError, badRequest, notFound, unauthorized } from './errors.js';
 import { LoginThrottle, sessionLeagueIds, sessionTeamId, signInTeam, signOutLeague } from './auth.js';
@@ -16,6 +17,8 @@ import { WAIVER_TIME_ZONES } from '../shared/waivers.js';
 export interface AppOptions {
   db: DB;
   sleeper: SleeperClient;
+  /** ESPN headlines; defaults to ESPN's public feeds. */
+  espn?: EspnClient;
   now?: () => Date;
   secureCookies?: boolean;
   clientDir?: string | null;
@@ -73,7 +76,7 @@ function intParam(value: string | undefined, label: string): number {
 export function createApp(opts: AppOptions) {
   const { db, sleeper } = opts;
   const now = opts.now ?? (() => new Date());
-  const service = new LeagueService(db, sleeper, now);
+  const service = new LeagueService(db, sleeper, now, opts.espn);
   const throttle = new LoginThrottle(db);
   const secure = opts.secureCookies ?? false;
 
@@ -344,6 +347,10 @@ export function createApp(opts: AppOptions) {
     res.json(await service.playerDetail(req.params.id, req.params.playerId));
   });
 
+  api.get('/leagues/:id/players/:playerId/news', async (req, res) => {
+    res.json(await service.playerNews(req.params.id, req.params.playerId));
+  });
+
   api.post('/leagues/:id/transactions', async (req, res) => {
     const body = parse(
       z.object({
@@ -377,6 +384,10 @@ export function createApp(opts: AppOptions) {
 
   api.get('/leagues/:id/nfl/teams/:team', async (req, res) => {
     res.json(await service.nflTeam(req.params.id, req.params.team.toUpperCase()));
+  });
+
+  api.get('/leagues/:id/nfl/teams/:team/news', async (req, res) => {
+    res.json(await service.nflTeamNews(req.params.id, req.params.team.toUpperCase()));
   });
 
   // ------------------------------------------------------------------ waivers

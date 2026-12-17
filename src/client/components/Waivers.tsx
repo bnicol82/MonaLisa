@@ -5,14 +5,15 @@ import { useAction } from '../hooks';
 import { ErrorNote, TeamAvatar } from './ui';
 import { ClockRing, clockTone, fmtClock, useCountdown } from './PickClock';
 import { useToast } from './Toast';
-import { fmtHour, fmtWaiverDate, fmtWaiverTime, type WaiverSettings } from '../../shared/waivers';
+import { fmtHour, fmtSlot, fmtWaiverDate, fmtWaiverTime, type WaiverSettings } from '../../shared/waivers';
 import type { LeagueDetail, WaiverState, WaiverTurnResult } from '../../shared/types';
 
-/** "4 hours on the clock, 8 AM–10 PM ET" */
+/** "4 hours per team, between 8 AM and 10 PM ET" */
 export function waiverRules(s: WaiverSettings): string {
   const zone = fmtWaiverTime(0, s).split(' ').pop();
-  const day = s.dayStartHour === 0 && s.dayEndHour === 24 ? 'around the clock' : `${fmtHour(s.dayStartHour)}–${fmtHour(s.dayEndHour)} ${zone}`;
-  return `${s.hoursPerTurn} hour${s.hoursPerTurn === 1 ? '' : 's'} per team, clock runs ${day}`;
+  const day =
+    s.dayStartHour === 0 && s.dayEndHour === 24 ? 'around the clock' : `between ${fmtHour(s.dayStartHour)} and ${fmtHour(s.dayEndHour)} ${zone}`;
+  return `${s.hoursPerTurn} hour${s.hoursPerTurn === 1 ? '' : 's'} per team, ${day}`;
 }
 
 /**
@@ -36,7 +37,8 @@ export function WaiverCard({
   const onClock = open ? league.teams.find((t) => t.id === period.onClockTeamId) : undefined;
   const mine = onClock != null && onClock.id === league.myTeamId;
   const left = useCountdown(open ? period.leftMs : null, open ? !period.clockRunning : true);
-  const totalMs = s.hoursPerTurn * 3_600_000;
+  // A team that starts early (the team before passed) can have more than one turn's time.
+  const totalMs = Math.max(s.hoursPerTurn * 3_600_000, open ? (period.leftMs ?? 0) : 0);
   const tone = left != null ? clockTone(left, totalMs) : 'calm';
 
   // When the clock runs out, ask the server who's up next.
@@ -75,7 +77,7 @@ export function WaiverCard({
             <span className="small muted">
               {period.clockRunning
                 ? `Turn ends ${period.deadline ? fmtWaiverTime(Date.parse(period.deadline), s) : ''}`
-                : `Clock paused overnight · resumes ${period.resumesAt ? fmtWaiverTime(Date.parse(period.resumesAt), s) : ''}`}
+                : `Paused overnight · turn ends ${period.deadline ? fmtWaiverTime(Date.parse(period.deadline), s) : ''}`}
             </span>
           </div>
           {left != null && (
@@ -129,7 +131,7 @@ export function WaiverCard({
                   result={result}
                   current={current}
                   upNext={open && i === period.turn + 1}
-                  deadline={open && i > period.turn ? (period.deadlines?.[i] ?? null) : null}
+                  slot={open && i > period.turn ? (period.slots?.[i] ?? null) : null}
                   state={state}
                 />
               </li>
@@ -139,8 +141,9 @@ export function WaiverCard({
       )}
 
       <p className="tiny faint" style={{ margin: 0 }}>
-        Lowest season points picks first · {waiverRules(s)}. Each team’s deadline is set when waivers open; when a team
-        passes or picks early, the next team can start sooner.
+        Lowest season points picks first · {waiverRules(s)}. Turns that don’t fit before {fmtHour(s.dayEndHour)} start
+        the next morning. Time slots are set when waivers open; when a team passes or picks early, the next team can
+        start sooner.
       </p>
 
       <ErrorNote error={action.error} />
@@ -192,20 +195,20 @@ function TurnStatus({
   result,
   current,
   upNext,
-  deadline,
+  slot,
   state,
 }: {
   result: WaiverTurnResult | undefined;
   current: boolean;
   upNext: boolean;
-  deadline: string | null;
+  slot: { start: string; end: string } | null;
   state: WaiverState;
 }) {
   if (current) return <span className="turn-tag now">On the clock</span>;
   if (!result) {
     if (state.period?.closedAt) return <span className="turn-tag">Closed</span>;
-    const by = deadline ? ` · by ${fmtWaiverTime(Date.parse(deadline), state.settings)}` : '';
-    return <span className="turn-tag ellipsis">{(upNext ? 'Up next' : 'Waiting') + by}</span>;
+    const when = slot ? ` · ${fmtSlot(Date.parse(slot.start), Date.parse(slot.end), state.settings)}` : '';
+    return <span className="turn-tag ellipsis">{(upNext ? 'Up next' : 'Waiting') + when}</span>;
   }
   switch (result.outcome) {
     case 'pick': {

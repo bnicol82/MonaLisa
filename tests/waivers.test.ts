@@ -8,6 +8,8 @@ import {
   nextOpenTime,
   nextRunning,
   readWaiverSettings,
+  turnSlots,
+  fmtSlot,
   zonedTime,
 } from '../src/shared/waivers';
 
@@ -43,6 +45,27 @@ describe('waiver clock', () => {
     expect(iso(addClockTime(at('2026-11-01T00:00:00Z'), 4 * H, s))).toBe('2026-11-01T15:00:00.000Z');
     expect(clockTimeBetween(at('2026-12-30T01:00:00Z'), at('2026-12-30T15:00:00Z'), s)).toBe(4 * H);
     expect(clockTimeBetween(at('2026-12-30T04:00:00Z'), at('2026-12-30T05:00:00Z'), s)).toBe(0);
+  });
+
+  it('fits whole turns into each day and starts the next group the following morning', () => {
+    const slots = (openIso: string, n: number, settings = s) =>
+      turnSlots(at(openIso), n, settings).map((x) => `${iso(x.start).slice(5, 16)}→${iso(x.end).slice(11, 16)}`);
+    // Tuesday 8 AM ET: 8–12, 12–4, 4–8; 8–10 PM can't hold a 4-hour turn, so team 4 goes Wednesday at 8.
+    expect(slots('2026-12-29T13:00:00Z', 5)).toEqual([
+      '12-29T13:00→17:00',
+      '12-29T17:00→21:00',
+      '12-29T21:00→01:00',
+      '12-30T13:00→17:00',
+      '12-30T17:00→21:00',
+    ]);
+    // Opened at 2 PM: 2–6, 6–10, then 8 AM tomorrow. Opened at 9 PM or overnight: 8 AM tomorrow.
+    expect(slots('2026-12-29T19:00:00Z', 3)).toEqual(['12-29T19:00→23:00', '12-29T23:00→03:00', '12-30T13:00→17:00']);
+    expect(slots('2026-12-30T02:00:00Z', 1)).toEqual(['12-30T13:00→17:00']);
+    expect(slots('2026-12-30T08:00:00Z', 1)).toEqual(['12-30T13:00→17:00']);
+    // Turns longer than the day's hours count daytime across nights: 24 h from Tue 8 AM → Wed 6 PM.
+    expect(slots('2026-12-29T13:00:00Z', 1, { ...s, hoursPerTurn: 24 })).toEqual(['12-29T13:00→23:00']);
+    expect(fmtSlot(at('2026-12-30T13:00:00Z'), at('2026-12-30T17:00:00Z'), s)).toBe('Wed 8 AM–12 PM');
+    expect(fmtSlot(at('2026-12-29T19:30:00Z'), at('2026-12-29T23:30:00Z'), s)).toBe('Tue 2:30 PM–6:30 PM');
   });
 
   it('opens on the next Tuesday at 8 AM', () => {

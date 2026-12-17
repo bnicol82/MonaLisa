@@ -3,14 +3,15 @@ import { ExternalLink } from 'lucide-react';
 import { useApi } from '../hooks';
 import { Sheet } from './Sheet';
 import { Empty, ErrorNote, Loading, Segmented } from './ui';
+import { NewsList } from './News';
 import { Headshot, InjuryTag } from './PlayerRow';
 import { NflLogo, nflTeamName } from '../nfl';
-import { NFL_TEAMS } from '../../shared/nfl';
+import { NFL_TEAMS, espnTeam } from '../../shared/nfl';
 import { fmtRecord } from '../../shared/standings';
 import { weekShortLabel } from '../../shared/weeks';
 import type { LeagueDetail, NflScheduleItem, NflTeamDetail, PlayerInfo } from '../../shared/types';
 
-type Tab = 'schedule' | 'roster' | 'stats' | 'injuries';
+type Tab = 'schedule' | 'roster' | 'stats' | 'injuries' | 'news';
 
 const ordinal = (n: number) => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 
@@ -69,17 +70,15 @@ export function NflTeamSheet({
                 <span className="small muted">Loading…</span>
               )}
             </div>
-            <a
-              className="btn btn-small btn-ghost"
-              href={`https://news.google.com/search?q=${encodeURIComponent(info ? `${info.city} ${info.name}` : team)}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              News <ExternalLink size={13} />
-            </a>
+            {espnTeam(team) && (
+              <a className="btn btn-small btn-ghost" href={espnTeam(team)!.url} target="_blank" rel="noreferrer">
+                ESPN <ExternalLink size={13} />
+              </a>
+            )}
           </div>
           <Segmented
             label="Team details"
+            fill
             value={tab}
             onChange={setTab}
             options={[
@@ -87,10 +86,13 @@ export function NflTeamSheet({
               { value: 'roster', label: 'Roster' },
               { value: 'stats', label: 'Stats' },
               { value: 'injuries', label: 'Injuries' },
+              { value: 'news', label: 'News' },
             ]}
           />
           <ErrorNote error={detail.error} />
-          {!d ? (
+          {tab === 'news' ? (
+            <NewsList path={`/leagues/${league.id}/nfl/teams/${team}/news`} />
+          ) : !d ? (
             !detail.error && <Loading label="Scouting the team…" />
           ) : tab === 'schedule' ? (
             <Schedule items={d.schedule} />

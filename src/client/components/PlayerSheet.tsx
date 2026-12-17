@@ -7,6 +7,7 @@ import { fmtAgo, fmtCount, fmtHeight, fmtPts1, fmtSeason } from '../format';
 import { Sheet } from './Sheet';
 import { Headshot, InjuryTag } from './PlayerRow';
 import { ErrorNote, Loading, PosBadge, TeamAvatar } from './ui';
+import { NewsList } from './News';
 
 /** Tap-a-player details: photo, status, who owns them, and points week by week. */
 export function PlayerSheet({
@@ -78,6 +79,10 @@ export function PlayerSheet({
                   {fmtPts1(total)} points in {scored.length} scored week{scored.length === 1 ? '' : 's'} · avg {fmtPts1(total / scored.length)}
                 </p>
               )}
+              <section className="stack-sm" aria-label="News">
+                <h3 className="ps-subhead">News</h3>
+                <NewsList path={`/leagues/${league.id}/players/${encodeURIComponent(player.id)}/news`} limit={5} />
+              </section>
               <div className="ps-links">
                 {detail.data.profile?.newsUpdated != null && <span className="faint">Status from Sleeper · updated {fmtAgo(detail.data.profile.newsUpdated)}</span>}
                 <span className="row wrap">

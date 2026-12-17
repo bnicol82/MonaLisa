@@ -166,7 +166,7 @@ function WaiverSettingsCard() {
                   ))}
                 </select>
               </Field>
-              <Field label="Clock runs from" hint="Outside these hours the clock waits for the morning.">
+              <Field label="Clock runs from" hint="Turns run back to back in these hours. A turn that won’t finish before the clock stops starts the next morning.">
                 <div className="row">
                   <select aria-label="Clock starts" value={form.dayStartHour} onChange={(e) => set('dayStartHour', Number(e.target.value))}>
                     {hours.slice(0, 24).map((h) => (

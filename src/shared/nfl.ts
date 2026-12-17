@@ -67,3 +67,17 @@ export function nflTeamName(abbr: string | null | undefined, full = false): stri
   if (!team) return abbr ?? '';
   return full ? `${team.city} ${team.name}` : team.name;
 }
+
+/** ESPN's id and URL slug for each team (ESPN writes Washington as WSH). */
+const ESPN_IDS: Record<string, number> = {
+  ARI: 22, ATL: 1, BAL: 33, BUF: 2, CAR: 29, CHI: 3, CIN: 4, CLE: 5, DAL: 6, DEN: 7, DET: 8, GB: 9, HOU: 34, IND: 11,
+  JAX: 30, KC: 12, LV: 13, LAC: 24, LAR: 14, MIA: 15, MIN: 16, NE: 17, NO: 18, NYG: 19, NYJ: 20, PHI: 21, PIT: 23,
+  SF: 25, SEA: 26, TB: 27, TEN: 10, WAS: 28,
+};
+
+export function espnTeam(abbr: string): { id: number; url: string } | null {
+  const id = ESPN_IDS[abbr];
+  if (id == null) return null;
+  const slug = abbr === 'WAS' ? 'wsh' : abbr.toLowerCase();
+  return { id, url: `https://www.espn.com/nfl/team/_/name/${slug}` };
+}

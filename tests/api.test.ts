@@ -2,6 +2,7 @@ import request from 'supertest';
 import pg from 'pg';
 import { createPgDatabase, createPgliteDatabase, type DB } from '../src/server/db';
 import { SleeperClient, type FetchJson } from '../src/server/sleeper';
+import { EspnClient } from '../src/server/espn';
 import { createApp } from '../src/server/app';
 
 /** A tiny fake of the Sleeper API: 24 players, a Sleeper league, and week stats. */
@@ -118,14 +119,53 @@ async function freshDatabase(): Promise<DB> {
   return createPgDatabase(url.toString());
 }
 
+/** A stand-in for ESPN's news feeds. */
+function fakeEspn() {
+  const calls: string[] = [];
+  let down = false;
+  const fetchJson = async (url: string) => {
+    calls.push(url);
+    if (down) throw new Error('ESPN is down');
+    const u = new URL(url);
+    if (u.pathname.endsWith('/fantasy/v2/games/ffl/news/players') && u.searchParams.get('playerId') === '4040715') {
+      return {
+        feed: [
+          { id: 1, type: 'Story', playerId: 4040715, headline: 'Rankings: who&#39;s rising', description: 'Our weekly ranks.', published: '2026-12-16T10:00:00Z', links: { web: { href: 'http://www.espn.com/story/1' } }, images: [{ url: 'https://a.espncdn.com/big.jpg', width: 1296 }, { url: 'https://a.espncdn.com/small.jpg', width: 576 }] },
+          { id: 2, type: 'Rotowire', playerId: 4040715, headline: 'Mahomes threw three TDs.', description: 'Mahomes threw three TDs.', story: '<p>He&nbsp;was sharp &amp; efficient.</p>', published: '2026-12-14T03:00:00Z' },
+          { id: 3, type: 'Story', playerId: 4040715, premium: true, headline: 'ESPN+ only', published: '2026-12-17T10:00:00Z' },
+          { id: 4, type: 'Story', playerId: 999, headline: 'Someone else', published: '2026-12-17T10:00:00Z' },
+        ],
+      };
+    }
+    if (u.pathname.endsWith('/site/v2/sports/football/nfl/teams/12/roster')) {
+      return { athletes: [{ position: 'offense', items: [{ id: '777', fullName: 'RB Player1 Jr.' }, { id: '778', fullName: 'Someone Else' }] }] };
+    }
+    if (u.pathname.endsWith('/site/v2/sports/football/nfl/news') && u.searchParams.get('team') === '12') {
+      const teams = (ids: number[]) => ids.map((teamId) => ({ type: 'team', teamId }));
+      return {
+        articles: [
+          { id: 10, type: 'Story', headline: 'Odds for every game', published: '2026-12-17T09:00:00Z', categories: teams([1, 2, 12, 25]) },
+          { id: 11, type: 'Media', headline: 'Chiefs film study', published: '2026-12-16T09:00:00Z', categories: teams([12]) },
+          { id: 12, type: 'Preview', headline: 'Lions at Chiefs preview', published: '2026-12-15T09:00:00Z', categories: teams([8, 12]) },
+          { id: 13, type: 'Story', headline: 'Bills notebook', published: '2026-12-17T11:00:00Z', categories: teams([2]) },
+        ],
+      };
+    }
+    return null;
+  };
+  return { fetchJson, calls, setDown: (v: boolean) => (down = v) };
+}
+
 async function setup(nowIso = '2026-12-17T12:00:00Z') {
   const db = await freshDatabase();
   open.push(db);
   const fake = fakeSleeper();
+  const espnFake = fakeEspn();
   let now = new Date(nowIso);
   const sleeper = new SleeperClient(db, 'https://api.sleeper.app/v1', fake.fetchJson, () => now.getTime());
-  const app = createApp({ db, sleeper, now: () => now });
-  return { app, db, fake, setNow: (iso: string) => (now = new Date(iso)) };
+  const espn = new EspnClient(db, 'https://site.api.espn.com/apis', espnFake.fetchJson, () => now.getTime());
+  const app = createApp({ db, sleeper, espn, now: () => now });
+  return { app, db, fake, espnFake, setNow: (iso: string) => (now = new Date(iso)) };
 }
 
 const commish = { name: 'Leonardo', managerName: 'Da Vinci', pin: '1503' };
@@ -277,6 +317,48 @@ describe('Mona Lisa API', () => {
     expect(avail).toEqual(['QB3', 'QB4']);
   });
 
+  it('shows ESPN headlines for players and NFL teams', async () => {
+    const { app, espnFake, setNow } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+
+    // QB3 has an ESPN id. A player's latest fantasy note comes first, then stories; paywalled and other players' items are left out.
+    const player = (await c.get(`${base}/players/QB3/news`).expect(200)).body;
+    expect(player.moreUrl).toBe('https://www.espn.com/nfl/player/_/id/4040715');
+    expect(player.items).toEqual([
+      { id: '2', kind: 'note', label: 'Fantasy note', headline: 'Mahomes threw three TDs.', summary: 'He was sharp & efficient.', published: '2026-12-14T03:00:00.000Z', url: null, image: null },
+      { id: '1', kind: 'story', label: 'Story', headline: "Rankings: who's rising", summary: 'Our weekly ranks.', published: '2026-12-16T10:00:00.000Z', url: 'https://www.espn.com/story/1', image: 'https://a.espncdn.com/small.jpg' },
+    ]);
+
+    // A team's own stories come before league-wide ones; stories about other teams are left out.
+    const team = (await c.get(`${base}/nfl/teams/kc/news`).expect(200)).body;
+    expect(team.moreUrl).toBe('https://www.espn.com/nfl/team/_/name/kc');
+    expect(team.items.map((i: { headline: string; label: string }) => `${i.label}: ${i.headline}`)).toEqual([
+      'Video: Chiefs film study',
+      'Preview: Lions at Chiefs preview',
+      'Story: Odds for every game',
+    ]);
+    // A team defense gets its team's news.
+    expect((await c.get(`${base}/players/KC/news`).expect(200)).body.items).toHaveLength(3);
+    await c.get(`${base}/nfl/teams/XYZ/news`).expect(404);
+    // Sleeper has no ESPN id for RB1, so it's found by name on ESPN's Chiefs roster.
+    expect((await c.get(`${base}/players/RB1/news`).expect(200)).body).toEqual({ items: [], moreUrl: 'https://www.espn.com/nfl/player/_/id/777' });
+    // Players ESPN doesn't know have no news.
+    expect((await c.get(`${base}/players/RB2/news`).expect(200)).body).toEqual({ items: [], moreUrl: null });
+
+    // Cached for half an hour; after that, if ESPN is down, the last copy is used.
+    const calls = espnFake.calls.length;
+    await c.get(`${base}/players/QB3/news`).expect(200);
+    expect(espnFake.calls.length).toBe(calls);
+    espnFake.setDown(true);
+    setNow('2026-12-17T13:00:00Z');
+    expect((await c.get(`${base}/players/QB3/news`).expect(200)).body.items).toHaveLength(2);
+    expect(espnFake.calls.length).toBe(calls + 1);
+    const down = await c.get(`${base}/nfl/teams/SF/news`).expect(502);
+    expect(down.body.error).toBe('Couldn’t reach ESPN for news right now.');
+  });
+
   it('shows the NFL playoff picture, team pages, and players on playoff teams', async () => {
     const { app } = await setup();
     const c = request.agent(app);
@@ -374,8 +456,13 @@ describe('Mona Lisa API', () => {
       leftMs: 3.5 * 3_600_000,
       clockRunning: true,
     });
-    // Every team's deadline is set when waivers open: noon, 4 PM and 8 PM Eastern.
-    expect(state.period.deadlines).toEqual(['2026-12-29T17:00:00.000Z', '2026-12-29T21:00:00.000Z', '2026-12-30T01:00:00.000Z']);
+    // Every team's slot is set when waivers open: 8–noon, noon–4 PM and 4–8 PM Eastern.
+    expect(state.period.slots.map((x: { end: string }) => x.end)).toEqual([
+      '2026-12-29T17:00:00.000Z',
+      '2026-12-29T21:00:00.000Z',
+      '2026-12-30T01:00:00.000Z',
+    ]);
+    expect(state.period.slots[1].start).toBe('2026-12-29T17:00:00.000Z');
 
     // Only the team on the clock can move.
     const notYet = await m1.post(`${base}/transactions`).send({ teamId: M1, addPlayerId: 'WR1', dropPlayerId: 'RB3' }).expect(409);
@@ -410,18 +497,22 @@ describe('Mona Lisa API', () => {
     expect([next.getUTCDay(), next.getUTCHours()]).toEqual([2, 13]); // a Tuesday, 8 AM ET
     await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(409);
 
-    // The commissioner can run waivers again tonight at 9 PM ET. The clock stops at 10 PM and
-    // picks up at 8 AM, so the first 4-hour turn ends at 11 AM, the next at 3 PM, the last at 7 PM.
+    // The commissioner can run waivers again tonight at 9 PM ET. A 4-hour turn doesn't fit before
+    // 10 PM, so the slots are tomorrow 8–noon, noon–4 and 4–8; the first team may still go tonight.
     await m1.post(`${base}/waivers/open`).expect(403);
     state = (await c.post(`${base}/waivers/open`).expect(200)).body;
-    expect(state.period).toMatchObject({ week: 17, turn: 0, results: [], onClockTeamId: M2, deadline: '2026-12-30T16:00:00.000Z' });
-    expect(state.period.deadlines).toEqual(['2026-12-30T16:00:00.000Z', '2026-12-30T20:00:00.000Z', '2026-12-31T00:00:00.000Z']);
+    expect(state.period).toMatchObject({ week: 17, turn: 0, results: [], onClockTeamId: M2, deadline: '2026-12-30T17:00:00.000Z' });
+    expect(state.period.slots).toEqual([
+      { start: '2026-12-30T13:00:00.000Z', end: '2026-12-30T17:00:00.000Z' },
+      { start: '2026-12-30T17:00:00.000Z', end: '2026-12-30T21:00:00.000Z' },
+      { start: '2026-12-30T21:00:00.000Z', end: '2026-12-31T01:00:00.000Z' },
+    ]);
     setNow('2026-12-30T04:00:00Z'); // 11 PM ET
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ onClockTeamId: M2, clockRunning: false, resumesAt: '2026-12-30T13:00:00.000Z', leftMs: 3 * 3_600_000 });
-    setNow('2026-12-30T16:00:00Z'); // 11 AM ET: M2 timed out, M1 is up until 3 PM
+    expect(state.period).toMatchObject({ onClockTeamId: M2, clockRunning: false, resumesAt: '2026-12-30T13:00:00.000Z', leftMs: 4 * 3_600_000 });
+    setNow('2026-12-30T17:30:00Z'); // 12:30 PM ET: M2 timed out at noon, M1 is up until 4 PM
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-30T16:00:00.000Z', deadline: '2026-12-30T20:00:00.000Z' });
+    expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-30T17:00:00.000Z', deadline: '2026-12-30T21:00:00.000Z' });
 
     // The commissioner can skip a team, or make their claim for them (which uses their turn).
     await c.post(`${base}/waivers/pass`).expect(200);
@@ -429,7 +520,7 @@ describe('Mona Lisa API', () => {
     expect(state.period.results.map((r: { outcome: string }) => r.outcome)).toEqual(['timeout', 'skip']);
     await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(200);
     state = (await c.get(`${base}/waivers`)).body;
-    expect(state.period.closedAt).toBe('2026-12-30T16:00:00.000Z');
+    expect(state.period.closedAt).toBe('2026-12-30T17:30:00.000Z');
     expect((await c.get(base)).body.waivers).toMatchObject({ open: false, onClockTeamId: null });
 
     // Open pickups: anyone can move at any time.

@@ -82,13 +82,16 @@ export interface WaiverPeriodView {
   label: string;
   /** Turn order (team ids), worst season total first; repeated for each round. */
   order: number[];
-  /** Each turn's fixed deadline (same index as `order`). Passing early doesn't move them. */
-  deadlines: string[];
+  /**
+   * Each turn's time slot, fixed when waivers open (same index as `order`): whole turns during
+   * the day, the next group starting the following morning. Passing early doesn't move them.
+   */
+  slots: { start: string; end: string }[];
   turn: number;
   onClockTeamId: number | null;
   turnStartedAt: string;
   deadline: string | null;
-  /** Clock time left on the current turn; the clock only runs during the day. */
+  /** Time left on the current turn, counting only the daily hours. */
   leftMs: number | null;
   clockRunning: boolean;
   resumesAt: string | null;
@@ -318,4 +321,25 @@ export interface NflTeamDetail {
   injuries: NflInjury[];
   /** Player id → fantasy team id, for players rostered in this league. */
   owners: Record<string, number>;
+}
+
+/** A headline from ESPN's public news feeds. */
+export interface NewsItem {
+  id: string;
+  /** 'note': a short fantasy update with analysis (ESPN Fantasy, from RotoWire); 'video'; 'story'. */
+  kind: 'note' | 'story' | 'video';
+  /** "Fantasy note", "Video", "Preview", "Recap", "Story" … */
+  label: string;
+  headline: string;
+  /** The analysis for a note, or the story's summary. */
+  summary: string | null;
+  published: string;
+  url: string | null;
+  image: string | null;
+}
+
+export interface NewsFeed {
+  items: NewsItem[];
+  /** Where to read more on ESPN. */
+  moreUrl: string | null;
 }

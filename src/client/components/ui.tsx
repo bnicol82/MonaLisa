@@ -130,14 +130,17 @@ export function Segmented<T extends string>({
   options,
   onChange,
   label,
+  fill = false,
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
   label: string;
+  /** Stretch across the row, sharing the width (for many tabs on a phone). */
+  fill?: boolean;
 }) {
   return (
-    <div className="segmented" role="group" aria-label={label}>
+    <div className={`segmented ${fill ? 'fill' : ''}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o.value} type="button" className={o.value === value ? 'on' : ''} aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
           {o.label}

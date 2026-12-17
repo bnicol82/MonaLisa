@@ -4,6 +4,7 @@
  */
 import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js';
 import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.js';
+import { EspnClient } from './espn.js';
 import { isNflTeam } from '../shared/nfl.js';
 import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsResult, type PlayoffMark } from '../shared/standings.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
@@ -22,12 +23,12 @@ import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shar
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { MAX_PICK_SECONDS, MIN_PICK_SECONDS, chooseAutopick, shuffle, snakeOrder } from '../shared/draft.js';
 import {
-  addClockTime,
   clockRunning,
   clockTimeBetween,
   fmtWaiverTime,
   nextOpenTime,
   nextRunning,
+  turnSlots,
   readWaiverSettings,
   type WaiverSettings,
 } from '../shared/waivers.js';
@@ -52,6 +53,7 @@ import type {
   NflStandings,
   NflStatTable,
   NflTeamDetail,
+  NewsFeed,
   WaiverState,
   WaiverSummary,
   WaiverTurnResult,
@@ -136,11 +138,16 @@ export interface CreateLeagueInput {
 type SavedLineups = Map<number, LineupSlots>; // week → slots
 
 export class LeagueService {
+  readonly espn: EspnClient;
+
   constructor(
     readonly db: DB,
     readonly sleeper: SleeperClient,
     readonly now: () => Date = () => new Date(),
-  ) {}
+    espn?: EspnClient,
+  ) {
+    this.espn = espn ?? new EspnClient(db, process.env.ESPN_BASE_URL ?? undefined);
+  }
 
   // ------------------------------------------------------------------ reads
 
@@ -1176,12 +1183,16 @@ export class LeagueService {
   }
 
   /**
-   * Each turn's deadline is fixed when waivers open: the k-th team has until k × hoursPerTurn
-   * of daytime clock after the opening. A pass or an early pickup lets the next team start
-   * sooner, but doesn't move anyone's deadline.
+   * Each turn's time slot is fixed when waivers open (see turnSlots): whole turns inside the
+   * daily hours, the next group of teams starting the following morning. A pass or an early
+   * pickup lets the next team start sooner, but doesn't move anyone's deadline.
    */
+  private waiverSlots(row: WaiverRow, s: WaiverSettings): { start: number; end: number }[] {
+    return turnSlots(Date.parse(row.opened_at), (JSON.parse(row.order_json) as number[]).length, s);
+  }
+
   private turnDeadline(row: WaiverRow, s: WaiverSettings, turn: number): number {
-    return addClockTime(Date.parse(row.opened_at), (turn + 1) * s.hoursPerTurn * 3_600_000, s);
+    return turnSlots(Date.parse(row.opened_at), turn + 1, s)[turn]!.end;
   }
 
   private waiverDeadline(row: WaiverRow, s: WaiverSettings): number {
@@ -1320,7 +1331,7 @@ export class LeagueService {
             week: row.week,
             label: weeks.find((w) => w.week === row.week)?.label ?? `Week ${row.week}`,
             order: JSON.parse(row.order_json) as number[],
-            deadlines: (JSON.parse(row.order_json) as number[]).map((_, i) => new Date(this.turnDeadline(row, s, i)).toISOString()),
+            slots: this.waiverSlots(row, s).map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
             turn: row.turn,
             onClockTeamId: open ? waiverTurnTeam(row) : null,
             turnStartedAt: row.turn_started_at,
@@ -1846,6 +1857,24 @@ export class LeagueService {
     } catch {
       return {};
     }
+  }
+
+  /** ESPN headlines about a player (a team defense gets its team's news). */
+  async playerNews(leagueId: string, playerId: string): Promise<NewsFeed> {
+    await this.league(leagueId);
+    if (isNflTeam(playerId)) return this.espn.teamNews(playerId);
+    const [profile, players] = await Promise.all([this.sleeper.getPlayerProfile(playerId).catch(() => null), this.playersOrEmpty()]);
+    const player = players.get(playerId);
+    // Sleeper only knows ESPN's id for some players; otherwise look the player up on ESPN's roster.
+    const espnId = profile?.espnId ?? (player?.team ? await this.espn.findPlayerId(player.team, player.name) : null);
+    return espnId ? this.espn.playerNews(espnId) : { items: [], moreUrl: null };
+  }
+
+  /** ESPN headlines about an NFL team. */
+  async nflTeamNews(leagueId: string, abbr: string): Promise<NewsFeed> {
+    await this.league(leagueId);
+    if (!isNflTeam(abbr)) throw notFound('Unknown NFL team.');
+    return this.espn.teamNews(abbr);
   }
 
   async nflStandings(leagueId: string, myTeamId: number | null): Promise<NflStandings> {
