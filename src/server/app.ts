@@ -512,6 +512,19 @@ export function createApp(opts: AppOptions) {
     res.end(photo.bytes);
   });
 
+  api.post('/leagues/:id/teams', async (req, res) => {
+    const body = parse(
+      z.object({
+        name: z.string().trim().max(60).optional(),
+        managerName: z.string().trim().max(60).optional(),
+        fill: z.boolean().optional(),
+      }),
+      req.body,
+    );
+    const teamIds = await service.addTeams(req.params.id, await requireMember(req, req.params.id), body);
+    res.status(201).json({ teamIds });
+  });
+
   api.post('/leagues/:id/teams/:teamId/release', async (req, res) => {
     await service.releaseTeam(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
     res.json({ ok: true });

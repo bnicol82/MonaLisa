@@ -173,6 +173,18 @@ type SavedLineups = Map<number, LineupSlots>; // week → slots
 
 const MAX_PHOTO_BYTES = 300_000;
 
+/** Names for practice teams the commissioner adds to fill a league for a test draft. */
+const PRACTICE_TEAMS = [
+  'The Smiling Sfumatos',
+  'Vitruvian Men',
+  'Starry Night Raiders',
+  'Girl with a Pearl Helmet',
+  'The Persistence of Defense',
+  'Water Lily Wranglers',
+  'The Scream Team',
+  'American Gothic Blitz',
+];
+
 /** The image in a data URL, if it really is a JPEG, PNG or WebP (checked by its first bytes). */
 function decodeImage(dataUrl: string): { mime: string; bytes: Buffer } | null {
   const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl.trim());
@@ -739,6 +751,53 @@ export class LeagueService {
     await this.db.tx(async (q) => {
       await q.query('UPDATE teams SET pin_hash = NULL, account_id = NULL WHERE id = $1', [teamId]);
       await q.query('DELETE FROM session_teams WHERE team_id = $1', [teamId]);
+    });
+  }
+
+  /**
+   * Commissioner, before the draft: add teams nobody has claimed yet (a manager who isn't on the
+   * app, or practice teams for a test draft). `fill` adds practice teams to every open spot. A
+   * real manager can later claim any of them from the invite link (This is me).
+   */
+  async addTeams(
+    leagueId: string,
+    actor: Actor,
+    input: { name?: string; managerName?: string; fill?: boolean },
+  ): Promise<number[]> {
+    if (!actor.isCommissioner) throw forbidden();
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'pre') throw conflict('Teams can only be added before the draft starts.');
+    return this.db.tx(async (q) => {
+      await q.query('SELECT id FROM leagues WHERE id = $1 FOR UPDATE', [leagueId]);
+      const existing = await this.teams(leagueId, q);
+      const open = league.max_teams - existing.length;
+      if (open <= 0) throw conflict(`This league is full (${league.max_teams} teams).`);
+      const names = new Set(existing.map((t) => t.name.toLowerCase()));
+      const wanted: { name: string; manager: string }[] = [];
+      if (input.fill) {
+        for (const name of PRACTICE_TEAMS) {
+          if (wanted.length >= open) break;
+          if (!names.has(name.toLowerCase())) wanted.push({ name, manager: 'Practice' });
+        }
+        for (let n = 2; wanted.length < open; n++) {
+          const name = `Practice Team ${n}`;
+          if (!names.has(name.toLowerCase())) wanted.push({ name, manager: 'Practice' });
+        }
+      } else {
+        const name = input.name?.trim();
+        if (!name) throw badRequest('Team name is required.');
+        wanted.push({ name, manager: input.managerName?.trim() || 'TBD' });
+      }
+      const ids: number[] = [];
+      for (const t of wanted) {
+        const row = await one<{ id: number }>(
+          q,
+          `INSERT INTO teams (league_id, name, manager_name, is_commissioner, created_at) VALUES ($1, $2, $3, 0, $4) RETURNING id`,
+          [leagueId, t.name, t.manager, nowIso()],
+        );
+        ids.push(row!.id);
+      }
+      return ids;
     });
   }
 

@@ -22,19 +22,25 @@ export function PlayersPage() {
   const [dropId, setDropId] = useState<string | null>(null);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const mine = useApi<TeamDetail>(league.myTeamId != null ? `/leagues/${league.id}/teams/${league.myTeamId}` : null);
+  // Who gets the player: your team, or (commissioner) any team.
+  const [targetId, setTargetId] = useState<number | null>(league.myTeamId);
+  const mine = useApi<TeamDetail>(targetId != null ? `/leagues/${league.id}/teams/${targetId}` : null);
   const action = useAction();
   const toast = useToast();
   const teamName = (id: number) => league.teams.find((t) => t.id === id)?.name ?? '';
 
   const waivers = useApi<WaiverState>(league.waivers.mode === 'waivers' ? `/leagues/${league.id}/waivers` : null, 30_000);
-  const faOpen = canMovePlayers(league);
+  // The commissioner can add free agents to any team once the draft is done.
+  const addTargets = league.teams.filter((t) => canMovePlayers(league, t.id));
+  const faOpen = addTargets.length > 0;
+  const forOther = targetId != null && targetId !== league.myTeamId;
   const roster = mine.data?.roster ?? [];
   const full = roster.length >= league.rosterSize;
   const nextWeek = mine.data?.weeks.find((w) => w.projected != null);
 
   const startAdd = (p: PlayerInfo) => {
     setSheetPlayer(null);
+    if (targetId == null || !addTargets.some((t) => t.id === targetId)) setTargetId(addTargets[0]?.id ?? null);
     setPending(p);
     setDropId(null);
     action.setError(null);
@@ -43,14 +49,17 @@ export function PlayersPage() {
   const add = (player: PlayerInfo, drop: string | null) =>
     action.run(async () => {
       await api(`/leagues/${league.id}/transactions`, {
-        body: { teamId: league.myTeamId, addPlayerId: player.id, dropPlayerId: drop },
+        body: { teamId: targetId, addPlayerId: player.id, dropPlayerId: drop },
       });
       setPending(null);
       setDropId(null);
       setRefresh((n) => n + 1);
       await Promise.all([mine.reload(), waivers.reload(), reload()]);
-      celebrate('small');
-      toast(`${player.name} joins the gallery`, '🖼️');
+      if (forOther) toast(`${player.name} added to ${teamName(targetId!)}`, '🎩');
+      else {
+        celebrate('small');
+        toast(`${player.name} joins the gallery`, '🖼️');
+      }
     });
 
   let note: string | null = null;
@@ -120,9 +129,29 @@ export function PlayersPage() {
         {pending && (
           <div className="stack">
             <PlayerRow player={pending} />
-            {full ? (
+            {league.isCommissioner && addTargets.length > 1 && (
+              <label className="field">
+                <span className="field-label">Add to</span>
+                <select
+                  value={targetId ?? ''}
+                  onChange={(e) => {
+                    setTargetId(Number(e.target.value));
+                    setDropId(null);
+                  }}
+                >
+                  {addTargets.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.id === league.myTeamId ? `${t.name} (you)` : t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {mine.loading ? null : full ? (
               <div className="stack-sm">
-                <p className="small muted">Your roster is full ({league.rosterSize}). Tap a player to drop:</p>
+                <p className="small muted">
+                  {forOther ? `${teamName(targetId!)}’s` : 'Your'} roster is full ({league.rosterSize}). Tap a player to drop:
+                </p>
                 <div>
                   {roster.map((p) => (
                     <PlayerRow
@@ -136,7 +165,9 @@ export function PlayersPage() {
                 </div>
               </div>
             ) : (
-              <p className="small muted">There’s room on your roster. They’ll start on your bench.</p>
+              <p className="small muted">
+                {forOther ? `There’s room on ${teamName(targetId!)}’s roster.` : 'There’s room on your roster.'} They’ll start on the bench.
+              </p>
             )}
             <ErrorNote error={action.error} />
             <div className="row end">

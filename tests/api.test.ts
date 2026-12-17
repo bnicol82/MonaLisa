@@ -1155,6 +1155,39 @@ describe('Mona Lisa API', () => {
     expect((await laptop.get('/api/leagues/mine')).body.leagues).toEqual([]);
   });
 
+  it('lets the commissioner add teams and fill open spots with practice teams before the draft', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Test', season: 2026, maxTeams: 4, team: commish }).expect(201)).body;
+    const invite = (await c.get(`/api/leagues/${leagueId}`)).body.inviteCode;
+    const stranger = request.agent(app);
+    await stranger.post(`/api/join/${invite}`).send({ teamName: 'Mine', managerName: 'Me', pin: '4321' }).expect(201);
+    await stranger.post(`/api/leagues/${leagueId}/teams`).send({ fill: true }).expect(403);
+    await c.post(`/api/leagues/${leagueId}/teams`).send({ name: '' }).expect(400);
+    const added = (await c.post(`/api/leagues/${leagueId}/teams`).send({ name: 'Uncle Sal', managerName: 'Sal' }).expect(201)).body;
+    expect(added.teamIds).toHaveLength(1);
+    const filled = (await c.post(`/api/leagues/${leagueId}/teams`).send({ fill: true }).expect(201)).body;
+    expect(filled.teamIds).toHaveLength(1);
+    await c.post(`/api/leagues/${leagueId}/teams`).send({ fill: true }).expect(409);
+    const teams = (await c.get(`/api/leagues/${leagueId}`)).body.teams;
+    expect(teams.map((t: { name: string; claimed: boolean }) => [t.name, t.claimed])).toEqual(
+      expect.arrayContaining([
+        ['Uncle Sal', false],
+        ['The Smiling Sfumatos', false],
+      ]),
+    );
+    // A real manager claims an added team with their account.
+    const sal = request.agent(app);
+    await sal.post('/api/account/signup').send({ username: 'sal', pin: '1111' }).expect(201);
+    await sal.post(`/api/join/${invite}`).send({ claimTeamId: added.teamIds[0] }).expect(201);
+    expect((await sal.get(`/api/leagues/${leagueId}`)).body.myTeamId).toBe(added.teamIds[0]);
+    // Not once the draft has started (even with a spot free).
+    await c.delete(`/api/leagues/${leagueId}/teams/${filled.teamIds[0]}`).expect(200);
+    await c.post(`/api/leagues/${leagueId}/draft/start`).send({}).expect(200);
+    const late = await c.post(`/api/leagues/${leagueId}/teams`).send({ name: 'Late' }).expect(409);
+    expect(late.body.error).toMatch(/before the draft/);
+  });
+
   it('resets a forgotten PIN with a code texted to the account phone', async () => {
     const { sms, sent } = fakeSms();
     const { app } = await setup(undefined, { sms });

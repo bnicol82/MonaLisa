@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeftRight, Info, Lock, Pencil, Plus, Wand2 } from 'lucide-react';
+import { ArrowLeftRight, Info, Lock, Minus, Pencil, Plus, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -37,6 +37,7 @@ export function TeamPage() {
   const addAction = useAction();
   const toast = useToast();
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [pending, setPending] = useState<SearchPlayer | null>(null);
   const [dropId, setDropId] = useState<string | null>(null);
   const [searchKey, setSearchKey] = useState(0);
@@ -199,15 +200,52 @@ export function TeamPage() {
       toast(`${view.label} lineup saved`, '🔒');
     });
 
-  const info = (p: PlayerInfo) => (
-    <button className="icon-btn sm" aria-label={`About ${p.name}`} onClick={() => setSheetPlayer(p)}>
-      <Info size={16} />
-    </button>
-  );
-
   // The commissioner manages any roster once the draft is done.
   const canManage = league.isCommissioner && canMovePlayers(league, teamId);
   const managingOther = league.isCommissioner && teamId !== league.myTeamId;
+  const quickRemove = canDrop && managingOther && removing;
+
+  const removePlayer = (p: PlayerInfo) => {
+    const starting = slots.includes(p.id);
+    const question = managingOther ? `Remove ${p.name} from ${data.team.name}?` : `Drop ${p.name}?`;
+    if (!window.confirm(`${question}${starting ? ' They’ll leave the lineup too.' : ''}`)) return;
+    void drop.run(async () => {
+      await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: p.id } });
+      setSheetPlayer(null);
+      await detail.reload();
+      toast(managingOther ? `${p.name} removed from ${data.team.name}` : `${p.name} dropped`, '👋');
+    });
+  };
+
+  const info = (p: PlayerInfo) => (
+    <>
+      {quickRemove && (
+        <button
+          className="icon-btn sm danger"
+          aria-label={`Remove ${p.name} from ${data.team.name}`}
+          disabled={drop.busy}
+          onClick={(e) => {
+            e.stopPropagation();
+            removePlayer(p);
+          }}
+        >
+          <Minus size={16} />
+        </button>
+      )}
+      {!quickRemove && (
+        <button
+          className="icon-btn sm"
+          aria-label={`About ${p.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSheetPlayer(p);
+          }}
+        >
+          <Info size={16} />
+        </button>
+      )}
+    </>
+  );
   const full = data.roster.length >= league.rosterSize;
   const emptyBench = Math.max(0, league.benchSlots - bench.length);
   const closeAdd = () => {
@@ -282,6 +320,35 @@ export function TeamPage() {
           </div>
         </div>
       </section>
+
+      {canManage && managingOther && (
+        <div className="callout small row" style={{ gap: 10 }}>
+          <span className="grow">
+            🎩 <strong>Commissioner:</strong>{' '}
+            {removing ? (
+              <>
+                tap <Minus size={12} style={{ verticalAlign: '-1px' }} /> next to a player to remove him.
+              </>
+            ) : (
+              'add or remove players on this team. Moves show in the league feed.'
+            )}
+          </span>
+          {!removing && (
+            <button className="btn btn-small btn-gold" onClick={() => setAdding(true)}>
+              <Plus size={15} /> Add
+            </button>
+          )}
+          {canDrop && (
+            <button className={`btn btn-small ${removing ? '' : 'btn-ghost'}`} onClick={() => setRemoving((r) => !r)}>
+              {removing ? 'Done' : (
+                <>
+                  <Minus size={15} /> Remove
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="week-strip" role="tablist" aria-label="Week">
         {data.weeks.map((w: TeamWeekView) => (
@@ -360,7 +427,7 @@ export function TeamPage() {
                 state={slotState(i)}
                 onClick={() => tapSlot(i)}
                 label={editable ? `${slot.label} starter: ${p.name}` : p.name}
-                trailing={editable ? info(p) : undefined}
+                trailing={editable || quickRemove ? info(p) : undefined}
               />
             ) : (
               <div key={i} className={`player-row has-hit ${slotState(i) ?? ''}`}>
@@ -401,7 +468,7 @@ export function TeamPage() {
                 state={benchState(p.id)}
                 onClick={() => tapBench(p)}
                 label={editable ? `Bench: ${p.name}` : p.name}
-                trailing={editable ? info(p) : undefined}
+                trailing={editable || quickRemove ? info(p) : undefined}
               />
             ))}
             {Array.from({ length: emptyBench }, (_, i) => (
@@ -444,21 +511,7 @@ export function TeamPage() {
         onClose={() => setSheetPlayer(null)}
         actions={(d) =>
           canDrop && d.teamId === teamId ? (
-            <button
-              className="btn danger"
-              disabled={drop.busy}
-              onClick={() => {
-                const starting = slots.includes(d.player.id);
-                const question = managingOther ? `Remove ${d.player.name} from ${data.team.name}?` : `Drop ${d.player.name}?`;
-                if (!window.confirm(`${question}${starting ? ' They’ll leave the lineup too.' : ''}`)) return;
-                void drop.run(async () => {
-                  await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: d.player.id } });
-                  setSheetPlayer(null);
-                  await detail.reload();
-                  toast(managingOther ? `${d.player.name} removed from ${data.team.name}` : `${d.player.name} dropped`, '👋');
-                });
-              }}
-            >
+            <button className="btn danger" disabled={drop.busy} onClick={() => removePlayer(d.player)}>
               {managingOther ? `Remove from ${data.team.name}` : `Drop ${d.player.name}`}
             </button>
           ) : null

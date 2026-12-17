@@ -382,6 +382,10 @@ function ScoringSettings({ presets, defaultPreset }: { presets: { key: string; l
 function TeamsAdmin() {
   const { league, reload } = useLeague();
   const action = useAction();
+  const [newName, setNewName] = useState('');
+  const [newManager, setNewManager] = useState('');
+  const open = league.maxTeams - league.teams.length;
+  const canAdd = league.draftStatus === 'pre' && open > 0;
   const run = (fn: () => Promise<unknown>) =>
     action.run(async () => {
       await fn();
@@ -433,6 +437,44 @@ function TeamsAdmin() {
           </li>
         ))}
       </ul>
+      {canAdd && (
+        <div className="stack-sm" style={{ borderTop: '1px solid var(--line)', paddingTop: 14 }}>
+          <strong>Add a team ({open} open spot{open === 1 ? '' : 's'})</strong>
+          <p className="small muted">
+            For a manager who isn’t on the app yet, or practice teams for a test draft. You can draft for them, and a real
+            manager can claim one later from the invite link with <em>This is me</em>.
+          </p>
+          <form
+            className="form-grid"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newName.trim()) return;
+              void run(async () => {
+                await api(`/leagues/${league.id}/teams`, { body: { name: newName, managerName: newManager || undefined } });
+                setNewName('');
+                setNewManager('');
+              });
+            }}
+          >
+            <input aria-label="New team name" placeholder="Team name" value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={60} />
+            <input aria-label="Manager name" placeholder="Manager (optional)" value={newManager} onChange={(e) => setNewManager(e.target.value)} maxLength={60} />
+            <button className="btn btn-small" disabled={action.busy || !newName.trim()}>
+              Add team
+            </button>
+          </form>
+          <button
+            className="btn btn-gold btn-block"
+            disabled={action.busy}
+            onClick={() => {
+              if (window.confirm(`Fill all ${open} open spot${open === 1 ? '' : 's'} with practice teams?`)) {
+                void run(() => api(`/leagues/${league.id}/teams`, { body: { fill: true } }));
+              }
+            }}
+          >
+            Fill open spots with practice teams
+          </button>
+        </div>
+      )}
       <ErrorNote error={action.error} />
     </Card>
   );

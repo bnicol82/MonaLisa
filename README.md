@@ -107,6 +107,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
   sort (both #1 seeds' players first, then the #2s, and so on).
 - **Commissioner roster tools**: once the draft is done, the commissioner can add a free agent to any team (choosing
   who leaves if the roster is full) or remove a player from any team; those moves are labeled in the league feed.
+  On another team's page a commissioner banner has **Add** (search free agents) and **Remove** (shows a − next to
+  every player; **Done** hides them). On the Players page, tapping + on a free agent lets the commissioner pick
+  which team gets him (**Add to**). The commissioner's own team follows the league's waiver rules like everyone's.
+- **Adding teams** (Commissioner settings → Teams, before the draft): add a team for a manager who isn't on the app
+  yet, or **Fill open spots with practice teams** to run a test draft. The commissioner can draft for them; a real
+  manager can later claim any of them from the invite link with **This is me**.
 - Every team page shows its open bench spots, and a team switcher.
 - **Accounts**: one username and a 4–8 digit PIN open every team you own, in every league, on any device (sign in
   once per browser; it's remembered for a year). Usernames ignore capitals. Starting or joining a league needs an
