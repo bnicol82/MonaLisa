@@ -99,6 +99,8 @@ function fakeSleeper() {
     if (path === '/projections/nfl/regular/2026/16') {
       return { QB3: { pass_yd: 200, pass_td: 3 }, QB1: { pass_yd: 100 }, RB1: { rush_yd: 50 } };
     }
+    // Sleeper projects a week or two ahead; nothing yet for the playoffs.
+    if (path === '/projections/nfl/regular/2026/17') return { QB3: { pass_td: 1 } };
     const stats = /^\/stats\/nfl\/(regular|post)\/2026\/(\d+)$/.exec(path);
     if (stats) {
       // Everyone's QB1 throws for 250 and 2 TDs; RB1 runs 100 yards every week.
@@ -973,7 +975,9 @@ describe('Mona Lisa API', () => {
     const qb3 = (await c.get(`/api/leagues/${leagueId}/players/QB3`).expect(200)).body;
     expect(qb3.teamId).toBeNull();
     expect(qb3.weeks[0]).toMatchObject({ week: 16, locked: false, points: null, projected: 26 });
-    expect(qb3.weeks[1]).toMatchObject({ week: 17, projected: null });
+    // Every week still to come shows Sleeper's projection, where it has one.
+    expect(qb3.weeks[1]).toMatchObject({ week: 17, projected: 6 });
+    expect(qb3.weeks[2]).toMatchObject({ week: 18, projected: null });
     // Status and bio details from Sleeper, plus today's trend.
     expect(qb3.player.injury).toBe('Questionable');
     expect(qb3.profile).toMatchObject({

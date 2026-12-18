@@ -2802,16 +2802,21 @@ export class LeagueService {
     return out;
   }
 
-  /** One player's points in each league week so far, and their projection for the next week. */
+  /** One player's points in each league week so far, and Sleeper's projection for every week still to come. */
   async playerDetail(leagueId: string, playerId: string): Promise<PlayerDetail> {
     const league = await this.league(leagueId);
     const player = (await this.players()).get(playerId);
     if (!player) throw notFound('Player not found.');
     const weeks = await this.weeks(league);
     const next = nextWeek(weeks);
-    const [{ stats }, proj, owner] = await Promise.all([
+    // The week under way and every week after it, as far ahead as Sleeper projects.
+    const ahead = weeks.filter((w) => w.week === next || (!w.locked && (next == null || w.week > next))).map((w) => w.week);
+    const only = new Map([[playerId, player]]);
+    const [{ stats }, projByWeek, owner] = await Promise.all([
       this.lockedWeekStats(league, weeks),
-      this.projectedPoints(league, next, new Map([[playerId, player]])),
+      Promise.all(ahead.map(async (week) => [week, (await this.projectedPoints(league, week, only)).get(playerId) ?? null] as const)).then(
+        (pairs) => new Map(pairs),
+      ),
       one<{ team_id: number }>(this.db, 'SELECT team_id FROM roster_players WHERE league_id = $1 AND player_id = $2', [
         leagueId,
         playerId,
@@ -2831,7 +2836,7 @@ export class LeagueService {
         label: w.label,
         locked: w.locked,
         points: w.locked ? computePoints(stats.get(w.week)?.[playerId], scoring, player.positions) : null,
-        projected: w.week === next ? (proj.get(playerId) ?? null) : null,
+        projected: projByWeek.get(w.week) ?? null,
       })),
       profile,
       trend: {
