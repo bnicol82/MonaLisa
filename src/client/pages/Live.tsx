@@ -194,17 +194,19 @@ function statusLine(data: LiveResponse): string {
 }
 
 function progressLine(row: LiveTeam, started: boolean): string {
-  if (!started) return `${row.toPlay} to play`;
-  const parts = [row.playing ? `${row.playing} playing` : '', row.toPlay ? `${row.toPlay} to play` : '', row.done ? `${row.done} done` : ''];
+  const unset = row.starters.filter((s) => !s.playerId).length;
+  const empty = unset ? `${unset} empty` : '';
+  if (!started) return [`${row.toPlay} to play`, empty].filter(Boolean).join(' · ');
+  const parts = [row.playing ? `${row.playing} playing` : '', row.toPlay ? `${row.toPlay} to play` : '', row.done ? `${row.done} done` : '', empty];
   return parts.filter(Boolean).join(' · ') || 'No starters';
 }
 
-/** One dot per starter: hollow = still to play, pulsing = playing, filled = done. */
+/** One dot per starter: hollow = still to play, pulsing = playing, filled = done, dashed = empty slot. */
 function ProgressDots({ row }: { row: LiveTeam }) {
   return (
     <span className="live-dots" aria-hidden="true">
       {row.starters.map((s) => (
-        <span key={s.slot} className={`dot ${s.playerId ? s.state : 'empty'}`} />
+        <span key={s.slot} className={`dot ${s.playerId ? s.state : 'unset'}`} />
       ))}
     </span>
   );

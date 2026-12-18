@@ -1864,7 +1864,7 @@ button.leader {
   border-color: var(--muted);
   background: var(--muted);
 }
-.live-dots .dot.empty {
+.live-dots .dot.unset {
   border-style: dashed;
   opacity: 0.5;
 }
