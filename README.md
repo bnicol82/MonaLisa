@@ -128,6 +128,11 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Adding teams** (Commissioner settings → Teams, before the draft): add a team for a manager who isn't on the app
   yet, or **Fill open spots with practice teams** to run a test draft. The commissioner can draft for them; a real
   manager can later claim any of them from the invite link with **This is me**.
+- **Assigning teams** (Commissioner settings → Teams → **Assign** / **Reassign**): type a manager's Mona Lisa username
+  and the team goes straight into their account, at any point in the season. Any team PIN is retired and whoever was
+  signed in to the team with it is signed out. An account holds one team per league (unlink the other first), and the
+  commissioner's own team can't be reassigned. Managers can also claim an open team themselves: from the invite link,
+  or inside the league from the sign-in menu (**Find your team → This is me**).
 - Every team page shows its open bench spots, and a team switcher.
 - **Accounts**: one username and a 4–8 digit PIN open every team you own, in every league, on any device (sign in
   once per browser; it's remembered for a year). Usernames ignore capitals. Starting or joining a league needs an

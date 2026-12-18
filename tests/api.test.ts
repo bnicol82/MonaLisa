@@ -1553,4 +1553,42 @@ describe('Mona Lisa API', () => {
     await j.post(`${base}/claim`).send({ teamId: teamIds[0] }).expect(409);
     await j.post(`${base}/claim`).send({ teamId: teamIds[1] }).expect(200);
   });
+
+  it('lets the commissioner assign a team to a member by username', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    await c.post('/api/account/signup').send({ username: 'Leo', pin: '1503' }).expect(201);
+    const { leagueId, teamId: C } = (
+      await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 4, team: { name: 'Easels', managerName: 'Leo' } }).expect(201)
+    ).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    const { teamIds } = (await c.post(`${base}/teams`).send({ fill: true }).expect(201)).body;
+    const g = request.agent(app);
+    await g.post('/api/account/signup').send({ username: 'Graham', pin: '2222' }).expect(201);
+
+    // Only the commissioner, only real usernames, never the commissioner's own team.
+    const old = request.agent(app);
+    await old.post(`/api/join/${code}`).send({ claimTeamId: teamIds[1], pin: '9999' }).expect(201);
+    await old.post(`${base}/teams/${teamIds[0]}/assign`).send({ username: 'Graham' }).expect(403);
+    expect((await c.post(`${base}/teams/${teamIds[0]}/assign`).send({ username: 'nobody' }).expect(404)).body.error).toMatch(/nobody/);
+    await c.post(`${base}/teams/${C}/assign`).send({ username: 'Graham' }).expect(409);
+
+    await c.post(`${base}/teams/${teamIds[0]}/assign`).send({ username: 'graham' }).expect(200);
+    let league = (await g.get(base)).body;
+    expect(league.myTeamId).toBe(teamIds[0]);
+    expect(league.teams.find((t: { id: number }) => t.id === teamIds[0])).toMatchObject({ managerName: 'Graham', hasAccount: true });
+    // One team per account: moving Graham means unlinking first.
+    expect((await c.post(`${base}/teams/${teamIds[1]}/assign`).send({ username: 'Graham' }).expect(409)).body.error).toMatch(/Unlink/);
+
+    // Reassigning a team-PIN team signs out whoever had it and retires the PIN.
+    const j = request.agent(app);
+    await j.post('/api/account/signup').send({ username: 'John', pin: '3333' }).expect(201);
+    expect((await old.get(base)).body.myTeamId).toBe(teamIds[1]);
+    await c.post(`${base}/teams/${teamIds[1]}/assign`).send({ username: 'John' }).expect(200);
+    expect((await old.get(base)).body.myTeamId).toBeNull();
+    await request(app).post(`${base}/login`).send({ teamId: teamIds[1], pin: '9999' }).expect(409);
+    league = (await j.get(base)).body;
+    expect(league.myTeamId).toBe(teamIds[1]);
+  });
 });

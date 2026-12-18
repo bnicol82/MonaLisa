@@ -749,6 +749,36 @@ export class LeagueService {
    * Commissioner: unlink a team from its manager (their account or team PIN) and sign it out
    * everywhere, so the manager can claim it again from the invite link.
    */
+  /**
+   * The commissioner puts a team in a member's account (by their username): it's theirs at once,
+   * any team PIN is retired and whoever was signed in to it with that PIN is signed out.
+   */
+  async assignTeam(leagueId: string, actor: Actor, teamId: number, account: { id: string; username: string }): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const team = await this.team(leagueId, teamId);
+    if (team.account_id === account.id) return;
+    if (team.is_commissioner) throw conflict('The commissioner’s own team stays with the commissioner.');
+    const other = await one<{ name: string }>(this.db, 'SELECT name FROM teams WHERE league_id = $1 AND account_id = $2', [
+      leagueId,
+      account.id,
+    ]);
+    if (other) throw conflict(`${account.username} already has ${other.name} in this league. Unlink that team first.`);
+    try {
+      await this.db.tx(async (q) => {
+        await q.query(
+          `UPDATE teams SET account_id = $1, pin_hash = NULL,
+             manager_name = CASE WHEN manager_name IN ('Practice', 'TBD') THEN $2 ELSE manager_name END
+           WHERE id = $3`,
+          [account.id, account.username, teamId],
+        );
+        await q.query('DELETE FROM session_teams WHERE team_id = $1', [teamId]);
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw conflict(`${account.username} already has a team in this league.`);
+      throw err;
+    }
+  }
+
   async releaseTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const team = await this.team(leagueId, teamId);

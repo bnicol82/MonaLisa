@@ -4380,3 +4380,19 @@ button.news-sum {
 .chat-end {
   scroll-margin-bottom: calc(var(--nav-h) + var(--safe-b) + 140px);
 }
+.list-row.wrap {
+  flex-wrap: wrap;
+}
+.assign-form {
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  padding-left: 44px;
+}
+.assign-form input {
+  min-width: 0;
+}
+/* Team name keeps room; the buttons drop below it on a narrow phone. */
+.team-admin-info {
+  flex: 1 1 170px;
+  min-width: 0;
+}

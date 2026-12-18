@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useToast } from '../components/Toast';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Card, ErrorNote, Field, Segmented, TeamAvatar } from '../components/ui';
@@ -384,6 +385,9 @@ function TeamsAdmin() {
   const action = useAction();
   const [newName, setNewName] = useState('');
   const [newManager, setNewManager] = useState('');
+  const [assigning, setAssigning] = useState<number | null>(null);
+  const [username, setUsername] = useState('');
+  const toast = useToast();
   const open = league.maxTeams - league.teams.length;
   const canAdd = league.draftStatus === 'pre' && open > 0;
   const run = (fn: () => Promise<unknown>) =>
@@ -394,20 +398,34 @@ function TeamsAdmin() {
   return (
     <Card title="Teams">
       <p className="small muted">
-        Someone locked out (forgot their PIN, or a new phone with no way in)? Unlink their team: it signs out everywhere, and they
-        claim it again from the invite link with their account. The roster and points stay put.
+        <strong>Assign</strong> puts a team straight into a manager’s Mona Lisa account: type their username (they make an
+        account first, from the invite link or the home page). Someone locked out? <strong>Unlink</strong> signs their team
+        out everywhere so it can be assigned or claimed again. Rosters and points always stay put.
       </p>
       <ul className="list">
         {league.teams.map((t) => (
-          <li key={t.id} className="list-row">
+          <li key={t.id} className="list-row wrap">
             <TeamAvatar team={t} />
-            <div className="grow">
+            <div className="grow team-admin-info">
               <strong>{t.name}</strong>
               <div className="muted small">
                 {t.managerName} · {t.hasAccount ? 'signs in with an account' : t.claimed ? 'signs in with a team PIN' : 'waiting to be claimed'}
                 {t.isCommissioner ? ' · commissioner' : ''}
               </div>
             </div>
+            {!t.isCommissioner && (
+              <button
+                className="btn btn-small"
+                disabled={action.busy}
+                onClick={() => {
+                  setAssigning(assigning === t.id ? null : t.id);
+                  setUsername('');
+                  action.setError(null);
+                }}
+              >
+                {t.claimed ? 'Reassign' : 'Assign'}
+              </button>
+            )}
             {!t.isCommissioner && t.claimed && (
               <button
                 className="btn btn-small btn-ghost"
@@ -433,6 +451,43 @@ function TeamsAdmin() {
               >
                 Remove
               </button>
+            )}
+            {assigning === t.id && (
+              <form
+                className="row assign-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const name = username.trim();
+                  if (!name) return;
+                  if (t.claimed && !window.confirm(`${t.name} belongs to someone now. Give it to ${name} instead? They’ll be signed out of it.`)) return;
+                  void run(async () => {
+                    await api(`/leagues/${league.id}/teams/${t.id}/assign`, { body: { username: name } });
+                    setAssigning(null);
+                    setUsername('');
+                    toast(`${t.name} is now ${name}’s team`, '✅');
+                  });
+                }}
+              >
+                <input
+                  className="grow"
+                  aria-label={`Username for ${t.name}`}
+                  placeholder="Their Mona Lisa username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoFocus
+                  maxLength={40}
+                />
+                <button className="btn btn-small btn-gold" disabled={action.busy || !username.trim()}>
+                  Assign
+                </button>
+                {action.error && (
+                  <div style={{ flexBasis: '100%' }}>
+                    <ErrorNote error={action.error} />
+                  </div>
+                )}
+              </form>
             )}
           </li>
         ))}
@@ -475,7 +530,7 @@ function TeamsAdmin() {
           </button>
         </div>
       )}
-      <ErrorNote error={action.error} />
+      {assigning == null && <ErrorNote error={action.error} />}
     </Card>
   );
 }

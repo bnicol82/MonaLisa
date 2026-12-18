@@ -575,6 +575,15 @@ export function createApp(opts: AppOptions) {
     res.status(201).json({ teamIds });
   });
 
+  api.post('/leagues/:id/teams/:teamId/assign', async (req, res) => {
+    const body = parse(z.object({ username: loginName }), req.body);
+    const actor = await requireMember(req, req.params.id);
+    const account = await accounts.byUsername(body.username);
+    if (!account) throw notFound(`No Mona Lisa account is named “${body.username}”. Ask them to make one first, then try again.`);
+    await service.assignTeam(req.params.id, actor, intParam(req.params.teamId, 'team'), account);
+    res.json({ ok: true });
+  });
+
   api.post('/leagues/:id/teams/:teamId/release', async (req, res) => {
     await service.releaseTeam(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
     res.json({ ok: true });
