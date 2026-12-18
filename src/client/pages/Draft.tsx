@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Dices, Moon, Pause, Play, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
@@ -11,13 +11,13 @@ import { useToast } from '../components/Toast';
 import { Sheet } from '../components/Sheet';
 import { ClockRing, clockTone, fmtClock, useCountdown } from '../components/PickClock';
 import { DraftClockSettings, DraftTimeSetting, fmtWindow } from '../components/DraftSchedule';
-import type { DraftState, PlayerInfo } from '../../shared/types';
+import type { DraftState, PlayerInfo, TeamSummary } from '../../shared/types';
 import { pickClockLabel, snakeOrder, type DraftWindow } from '../../shared/draft';
 import { fmtDateTime } from '../format';
 import { buzz, celebrate } from '../fun';
 import { sounds } from '../sound';
 import { SoundButton } from '../components/ModeToggle';
-import { PickAnnouncer, speakPick, type AnnouncedPick } from '../components/PickAnnouncer';
+import { PickCallout, speakPick, type AnnouncedPick } from '../components/PickAnnouncer';
 import { pickAnnouncement } from '../../shared/announce';
 
 type View = 'players' | 'board' | 'rosters';
@@ -32,8 +32,8 @@ export function DraftPage() {
   const [rosterTeam, setRosterTeam] = useState<number | null>(league.myTeamId);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [announcing, setAnnouncing] = useState<AnnouncedPick[]>([]);
-  const nextAnnouncement = useCallback(() => setAnnouncing((q) => q.slice(1)), []);
+  /** The pick that just landed while the draft room was open (it gets a little fanfare). */
+  const [freshPick, setFreshPick] = useState<number | null>(null);
   const d = draft.data;
   const prev = useRef<{ status?: string; onClockPick?: number | null; picks?: number; paused?: boolean }>({});
 
@@ -45,33 +45,11 @@ export function DraftPage() {
     const onClockPick = d.onClock?.pickNo ?? null;
     if (was.status !== undefined) {
       const fresh = was.picks != null && d.picks.length > was.picks ? d.picks.slice(was.picks) : [];
-      // Read each new pick out like draft night (only the latest few if many landed at once).
-      if (fresh.length > 0) {
-        const total = d.order.length * d.rounds;
-        const teams = d.order.length;
-        const items = fresh.slice(-3).map((p): AnnouncedPick => {
-          const player = d.players[p.playerId] ?? null;
-          const team = league.teams.find((t) => t.id === p.teamId);
-          const inRound = p.pickNo - (p.round - 1) * teams;
-          return {
-            pickNo: p.pickNo,
-            label: `Round ${p.round} · Pick ${p.round}.${String(inRound).padStart(2, '0')}`,
-            ann: pickAnnouncement({
-              pickNo: p.pickNo,
-              totalPicks: total,
-              season: league.season,
-              leagueName: league.name,
-              teamName: team?.name ?? `Team ${p.teamId}`,
-              player,
-              auto: p.auto,
-            }),
-            player,
-            team,
-            mine: p.teamId === league.myTeamId,
-          };
-        });
-        setAnnouncing((q) => [...q, ...items].slice(-4));
-        speakPick(items[items.length - 1]!.ann.text, 700);
+      // Read the new pick out like draft night (just the latest if several landed at once).
+      const latest = fresh[fresh.length - 1];
+      if (latest) {
+        setFreshPick(latest.pickNo);
+        speakPick(announcedPick(d, latest, league).ann.text, 700);
       }
       for (const p of fresh) {
         if (p.auto && p.teamId === league.myTeamId) {
@@ -343,12 +321,18 @@ export function DraftPage() {
   const totalMs = (d.pickSeconds ?? 0) * 1000;
   const timed = left != null && totalMs > 0 && d.status === 'drafting';
   const tone = timed ? clockTone(left!, totalMs) : 'calm';
+  const lastPick = d.picks.reduce<DraftState['picks'][number] | null>((best, p) => (!best || p.pickNo > best.pickNo ? p : best), null);
 
   return (
     <div className="stack">
-      <PickAnnouncer queue={announcing} onDone={nextAnnouncement} />
+      {d.status === 'complete' && lastPick && (
+        <section className="clock">
+          <PickCallout key={lastPick.pickNo} item={announcedPick(d, lastPick, league)} fresh={freshPick === lastPick.pickNo} />
+        </section>
+      )}
       {d.status === 'drafting' && d.onClock && (
         <section className={`clock ${mine && !d.paused ? 'mine' : ''} ${d.paused ? 'paused' : ''}`}>
+          {lastPick && <PickCallout key={lastPick.pickNo} item={announcedPick(d, lastPick, league)} fresh={freshPick === lastPick.pickNo} />}
           <div className="clock-main">
             {timed ? (
               <ClockRing fraction={left! / totalMs} tone={d.paused ? 'calm' : tone}>
@@ -709,4 +693,32 @@ function RoomStrip({
       </div>
     </div>
   );
+}
+
+/** A pick, worded the way it's read from the podium on draft night. */
+function announcedPick(
+  d: DraftState,
+  p: DraftState['picks'][number],
+  league: { teams: TeamSummary[]; season: number; name: string; myTeamId: number | null },
+): AnnouncedPick {
+  const teams = d.order.length;
+  const player = d.players[p.playerId] ?? null;
+  const team = league.teams.find((t) => t.id === p.teamId);
+  const inRound = p.pickNo - (p.round - 1) * teams;
+  return {
+    pickNo: p.pickNo,
+    label: `Round ${p.round} · Pick ${p.round}.${String(inRound).padStart(2, '0')}`,
+    ann: pickAnnouncement({
+      pickNo: p.pickNo,
+      totalPicks: teams * d.rounds,
+      season: league.season,
+      leagueName: league.name,
+      teamName: team?.name ?? `Team ${p.teamId}`,
+      player,
+      auto: p.auto,
+    }),
+    player,
+    team,
+    mine: p.teamId === league.myTeamId,
+  };
 }

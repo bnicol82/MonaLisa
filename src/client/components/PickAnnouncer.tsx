@@ -1,9 +1,9 @@
 /**
- * The draft-room "pick is in" banner: each new pick is read out NFL-style on screen (and, if
- * the manager wants, out loud with the phone's voice).
+ * "The pick is in": the latest pick, read out NFL-style at the top of the On the Clock card (and,
+ * if the manager wants, out loud with the phone's voice).
  */
-import { useEffect, useSyncExternalStore } from 'react';
-import { Megaphone, MicOff, X } from 'lucide-react';
+import { useSyncExternalStore } from 'react';
+import { Megaphone, MicOff } from 'lucide-react';
 import type { PickAnnouncement } from '../../shared/announce';
 import type { PlayerInfo, TeamSummary } from '../../shared/types';
 import { Headshot } from './PlayerRow';
@@ -66,60 +66,41 @@ export function speakPick(text: string, delayMs = 0) {
   }, delayMs);
 }
 
-// ------------------------------------------------------------------ the banner
+// ------------------------------------------------------------------ the callout
 
-export function PickAnnouncer({ queue, onDone }: { queue: AnnouncedPick[]; onDone: () => void }) {
-  const current = queue[0];
+/** The latest pick, read NFL-style at the top of the On the Clock card. `fresh` = it just landed. */
+export function PickCallout({ item, fresh }: { item: AnnouncedPick; fresh: boolean }) {
   const voice = useVoiceOn();
-  // Hurry along when more picks are waiting.
-  const ms = queue.length > 1 ? 2800 : 6500;
-  useEffect(() => {
-    if (!current) return;
-    const id = window.setTimeout(onDone, ms);
-    return () => window.clearTimeout(id);
-  }, [current, ms, onDone]);
-  if (!current) return null;
-  const { ann, player, team } = current;
+  const { ann, player, team } = item;
   return (
-    <div className="announce-wrap" role="status" aria-live="polite">
-      <div key={current.pickNo} className={`announce ${current.mine ? 'mine' : ''}`} onClick={onDone}>
-        <div className="announce-top">
-          <span className="announce-kicker">The pick is in</span>
-          <span className="tiny faint grow">{current.label}</span>
-          {'speechSynthesis' in window && (
-            <button
-              type="button"
-              className="icon-btn sm"
-              aria-label={voice ? 'Stop reading picks aloud' : 'Read picks aloud'}
-              aria-pressed={voice}
-              onClick={(e) => {
-                e.stopPropagation();
-                setVoiceOn(!voice);
-              }}
-            >
-              {voice ? <Megaphone size={15} /> : <MicOff size={15} />}
-            </button>
-          )}
-          <button type="button" className="icon-btn sm" aria-label="Close" onClick={onDone}>
-            <X size={15} />
+    <div className={`pick-callout ${fresh ? 'fresh' : ''} ${item.mine ? 'mine' : ''}`} role="status" aria-live="polite">
+      <div className="pick-callout-top">
+        <span className="announce-kicker">The pick is in</span>
+        <span className="tiny faint grow">{item.label}</span>
+        {'speechSynthesis' in window && (
+          <button
+            type="button"
+            className="icon-btn sm"
+            aria-label={voice ? 'Stop reading picks aloud' : 'Read picks aloud'}
+            aria-pressed={voice}
+            onClick={() => setVoiceOn(!voice)}
+          >
+            {voice ? <Megaphone size={15} /> : <MicOff size={15} />}
           </button>
-        </div>
-        <p className="announce-lead">{ann.lead}</p>
-        <div className="announce-team">
-          {team && <TeamAvatar team={team} size={26} />}
-          <span>
-            <strong>{ann.team}</strong> {ann.verb}
-          </span>
-        </div>
-        <div className="announce-player">
-          {player && <Headshot player={player} size={58} />}
-          <div className="grow" style={{ minWidth: 0 }}>
-            <div className="announce-name">{ann.player}</div>
-            {ann.detail && <div className="announce-detail">{ann.detail}</div>}
-            {ann.tag && <span className={`tag announce-tag ${ann.tag === 'Auto pick' ? 'tag-auto' : ''}`}>{ann.tag}</span>}
+        )}
+      </div>
+      <div className="pick-callout-body">
+        {player ? <Headshot player={player} size={46} /> : team ? <TeamAvatar team={team} size={46} /> : null}
+        <div className="grow" style={{ minWidth: 0 }}>
+          <p className="pick-callout-lead">
+            {ann.lead} <strong>{ann.team}</strong> {ann.verb}
+          </p>
+          <div className="announce-name">{ann.player}</div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {ann.detail && <span className="announce-detail">{ann.detail}</span>}
+            {ann.tag && <span className={`tag ${ann.tag === 'Auto pick' ? 'tag-auto' : 'tag-irrelevant'}`}>{ann.tag}</span>}
           </div>
         </div>
-        <span className="announce-timer" style={{ animationDuration: `${ms}ms` }} aria-hidden="true" />
       </div>
     </div>
   );

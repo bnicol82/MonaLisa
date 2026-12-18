@@ -43,7 +43,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
    - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
      **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
-   - **The pick is in**: every pick pops up in the draft room the way the NFL reads it from the podium ("With
+   - **The pick is in**: the top of the On the Clock card reads the latest pick the way the NFL reads it from the podium ("With
      the fifth pick in the 2026 Family Affairs Draft, The Smiling Sfumatos select Lamar Jackson, quarterback,
      Baltimore Ravens"), and the phone reads it out loud when sounds are on (the megaphone button turns the voice
      off). The last pick of the draft is crowned Mr. Irrelevant.
