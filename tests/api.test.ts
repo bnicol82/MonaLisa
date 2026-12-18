@@ -1591,4 +1591,30 @@ describe('Mona Lisa API', () => {
     league = (await j.get(base)).body;
     expect(league.myTeamId).toBe(teamIds[1]);
   });
+
+  it('shows who is in the draft room', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId, teamId: C } = (
+      await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 4, team: commish }).expect(201)
+    ).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    const m = request.agent(app);
+    const { teamId: M } = (await m.post(`/api/join/${code}`).send({ teamName: 'Brushes', managerName: 'Max', pin: '2222' }).expect(201)).body;
+
+    // A plain read (another screen) doesn't count; the open draft room does.
+    expect((await c.get(`${base}/draft`)).body.present).toEqual([]);
+    expect((await c.get(`${base}/draft?here=1`)).body.present).toEqual([C]);
+    expect((await m.get(`${base}/draft?here=1`)).body.present.sort()).toEqual([C, M].sort());
+    // Visitors who aren't in the league don't show up.
+    await request(app).get(`${base}/draft?here=1`);
+    expect((await c.get(`${base}/draft`)).body.present).toHaveLength(2);
+
+    // Leave the room and you drop off after a little while.
+    setNow('2026-12-17T12:00:20Z');
+    expect((await m.get(`${base}/draft?here=1`)).body.present.sort()).toEqual([C, M].sort());
+    setNow('2026-12-17T12:00:40Z');
+    expect((await c.get(`${base}/draft`)).body.present).toEqual([M]);
+  });
 });

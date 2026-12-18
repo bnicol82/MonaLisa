@@ -22,7 +22,7 @@ type View = 'players' | 'board' | 'rosters';
 
 export function DraftPage() {
   const { league, reload: reloadLeague } = useLeague();
-  const draft = useApi<DraftState>(`/leagues/${league.id}/draft`, league.draftStatus === 'complete' ? undefined : 3000);
+  const draft = useApi<DraftState>(`/leagues/${league.id}/draft?here=1`, league.draftStatus === 'complete' ? undefined : 3000);
   const action = useAction();
   const toast = useToast();
   const [order, setOrder] = useState<number[] | null>(null);
@@ -118,6 +118,7 @@ export function DraftPage() {
   if (!d) return <Loading />;
   const teamById = new Map(league.teams.map((t) => [t.id, t]));
   const teamName = (id: number) => teamById.get(id)?.name ?? `Team ${id}`;
+  const here = new Set(d.present);
   const myTurn = d.onClock != null && (d.onClock.teamId === league.myTeamId || league.isCommissioner);
 
   const run = (fn: () => Promise<unknown>) =>
@@ -193,6 +194,7 @@ export function DraftPage() {
           )}
         </Card>
 
+        <RoomCount present={d.present} total={current.length} />
         <Card className="flush" title="Draft order">
           <ol className="order-list" style={{ padding: '0 16px' }}>
             {current.map((id, i) => {
@@ -200,10 +202,17 @@ export function DraftPage() {
               return (
                 <li key={id} className="list-row">
                   <span className="rank">{i + 1}</span>
-                  {team && <TeamAvatar team={team} size={36} />}
+                  {team && (
+                    <InRoom here={here.has(id)}>
+                      <TeamAvatar team={team} size={36} />
+                    </InRoom>
+                  )}
                   <span className="grow">
                     <strong className="block ellipsis">{teamName(id)}</strong>
-                    <span className="small muted">{team?.managerName}</span>
+                    <span className="small muted">
+                      {team?.managerName}
+                      {here.has(id) && <span className="in-room-text"> · in the room</span>}
+                    </span>
                   </span>
                   {league.isCommissioner && (
                     <span className="row">
@@ -310,14 +319,25 @@ export function DraftPage() {
           <div className="clock-main">
             {timed ? (
               <ClockRing fraction={left! / totalMs} tone={d.paused ? 'calm' : tone}>
-                {onClockTeam && <TeamAvatar team={onClockTeam} size={62} />}
+                {onClockTeam && (
+                  <InRoom here={here.has(onClockTeam.id)} big>
+                    <TeamAvatar team={onClockTeam} size={62} />
+                  </InRoom>
+                )}
               </ClockRing>
             ) : (
-              <span className="clock-avatar">{onClockTeam && <TeamAvatar team={onClockTeam} size={62} />}</span>
+              <span className="clock-avatar">
+                {onClockTeam && (
+                  <InRoom here={here.has(onClockTeam.id)} big>
+                    <TeamAvatar team={onClockTeam} size={62} />
+                  </InRoom>
+                )}
+              </span>
             )}
             <div className="grow stack-sm" style={{ gap: 4, minWidth: 0 }}>
               <span className="clock-label">{d.paused ? 'Draft paused' : mine ? 'You’re on the clock 🎯' : 'On the clock'}</span>
               <span className="clock-team ellipsis">{teamName(d.onClock.teamId)}</span>
+              {!mine && !here.has(d.onClock.teamId) && <span className="small faint">Not in the draft room right now</span>}
               <span className="small muted">
                 Round {d.onClock.round} · pick {pickLabel(d.onClock.pickNo)} · {d.picks.length}/{slots.length} made
               </span>
@@ -398,6 +418,10 @@ export function DraftPage() {
         </Card>
       )}
       <ErrorNote error={action.error} />
+
+      {d.status === 'drafting' && (
+        <RoomStrip order={d.order} present={here} teamById={teamById} teamName={teamName} myTeamId={league.myTeamId} />
+      )}
 
       {recent.length > 0 && (
         <div className="ticker" aria-label="Recent picks">
@@ -591,5 +615,65 @@ function BoardRow({
         );
       })}
     </>
+  );
+}
+
+/** A team avatar with a green dot when its manager has the draft room open. */
+function InRoom({ here, big = false, children }: { here: boolean; big?: boolean; children: React.ReactNode }) {
+  return (
+    <span className={`in-room ${big ? 'big' : ''} ${here ? 'here' : ''}`}>
+      {children}
+      <span className="in-room-dot" role="img" aria-label={here ? 'In the draft room' : 'Not in the draft room'} />
+    </span>
+  );
+}
+
+/** "3 of 8 managers are in the draft room". */
+function RoomCount({ present, total }: { present: number[]; total: number }) {
+  const n = present.length;
+  return (
+    <p className="room-count small">
+      <span className={`in-room-dot inline ${n ? 'here' : ''}`} aria-hidden />
+      {n === 0 ? 'Nobody is in the draft room yet' : n >= total ? `Everyone is in the draft room 🎉` : `${n} of ${total} managers in the draft room`}
+    </p>
+  );
+}
+
+/** Who's in the room while the draft runs: every team, lit up when its manager is here. */
+function RoomStrip({
+  order,
+  present,
+  teamById,
+  teamName,
+  myTeamId,
+}: {
+  order: number[];
+  present: Set<number>;
+  teamById: Map<number, Parameters<typeof TeamAvatar>[0]['team'] & { id: number }>;
+  teamName: (id: number) => string;
+  myTeamId: number | null;
+}) {
+  const n = order.filter((id) => present.has(id)).length;
+  return (
+    <div className="room-strip" aria-label={`${n} of ${order.length} managers in the draft room`}>
+      <span className="room-strip-label tiny faint">
+        IN THE ROOM <strong>{n}/{order.length}</strong>
+      </span>
+      <div className="room-strip-teams">
+        {order.map((id) => {
+          const team = teamById.get(id);
+          const isHere = present.has(id);
+          return (
+            <span key={id} className={`room-team ${isHere ? '' : 'away'}`} title={`${teamName(id)}${id === myTeamId ? ' (you)' : ''} · ${isHere ? 'in the room' : 'not here'}`}>
+              {team && (
+                <InRoom here={isHere}>
+                  <TeamAvatar team={team} size={30} />
+                </InRoom>
+              )}
+            </span>
+          );
+        })}
+      </div>
+    </div>
   );
 }

@@ -208,6 +208,13 @@ CREATE TABLE IF NOT EXISTS alerts_sent (
   at  TEXT NOT NULL
 );
 -- Server settings that live in the database (the web push signing keys).
+CREATE TABLE IF NOT EXISTS draft_presence (
+  league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  team_id   INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  seen_at   TEXT NOT NULL,
+  PRIMARY KEY (league_id, team_id)
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

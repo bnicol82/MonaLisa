@@ -85,6 +85,11 @@ import type {
   WeekInfo,
 } from '../shared/types.js';
 
+/** The draft room polls every 3 seconds; save presence at most this often per team. */
+const PRESENCE_SAVE_MS = 8_000;
+/** Someone counts as in the draft room if seen this recently. */
+const PRESENCE_TTL_MS = 25_000;
+
 /** Weeks this close to now (by their usual lock time) take kickoff times from the NFL schedule. */
 const SCHEDULE_WINDOW_MS = 9 * 86_400_000;
 /** How long one server instance reuses a week's games before asking the cache again. */
@@ -1052,6 +1057,32 @@ export class LeagueService {
 
   // ------------------------------------------------------------------ draft
 
+  /** Last time this instance saved each team's presence, so polling doesn't write every few seconds. */
+  private presenceSaved = new Map<string, number>();
+
+  /** A manager has the draft room open: remember it for a little while. */
+  async markDraftPresence(leagueId: string, teamId: number): Promise<void> {
+    const key = `${leagueId}:${teamId}`;
+    const now = this.now().getTime();
+    if (now - (this.presenceSaved.get(key) ?? 0) < PRESENCE_SAVE_MS) return;
+    this.presenceSaved.set(key, now);
+    await this.db.query(
+      `INSERT INTO draft_presence (league_id, team_id, seen_at) VALUES ($1, $2, $3)
+       ON CONFLICT (league_id, team_id) DO UPDATE SET seen_at = EXCLUDED.seen_at`,
+      [leagueId, teamId, new Date(now).toISOString()],
+    );
+  }
+
+  /** Teams seen in the draft room in the last little while. */
+  async draftPresent(leagueId: string): Promise<number[]> {
+    const since = new Date(this.now().getTime() - PRESENCE_TTL_MS).toISOString();
+    const rows = await this.db.query<{ team_id: number }>(
+      'SELECT team_id FROM draft_presence WHERE league_id = $1 AND seen_at >= $2 ORDER BY team_id',
+      [leagueId, since],
+    );
+    return rows.map((r) => r.team_id);
+  }
+
   async draftState(leagueId: string): Promise<DraftState> {
     let league = await this.startIfScheduled(await this.league(leagueId));
     if (this.clockExpired(league)) {
@@ -1067,6 +1098,7 @@ export class LeagueService {
       ),
       this.playersOrEmpty(),
     ]);
+    const present = await this.draftPresent(leagueId);
     const order = teams.map((t) => t.id);
     const slots = snakeOrder(order, rounds);
     const next = league.draft_status === 'drafting' ? slots[picks.length] : undefined;
@@ -1102,6 +1134,7 @@ export class LeagueService {
       clockRunning: left != null && !paused && !overnight,
       clockResumesAt: left != null && !paused && overnight ? new Date(nextRunning(nowMs, window!)).toISOString() : null,
       pickDueAt: left != null && !paused ? new Date(window ? addClockTime(nowMs, left, window) : nowMs + left).toISOString() : null,
+      present,
     };
   }
 

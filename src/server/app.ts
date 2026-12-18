@@ -605,6 +605,11 @@ export function createApp(opts: AppOptions) {
   // ------------------------------------------------------------------ draft
 
   api.get('/leagues/:id/draft', async (req, res) => {
+    // `here=1`: the draft room is open on screen, so this manager is in the room.
+    if (req.query.here === '1') {
+      const teamId = await myTeam(req, req.params.id);
+      if (teamId != null) await service.markDraftPresence(req.params.id, teamId);
+    }
     res.json(await draftOut(req.params.id));
   });
 

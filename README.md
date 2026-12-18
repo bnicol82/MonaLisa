@@ -42,6 +42,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
    - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
      **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
+   - **Who's in the room**: a green dot marks each manager who has the draft room open right now (in the lobby's
+     draft order, on the clock, and in an "In the room" strip during the draft). It clears about 25 seconds after
+     they leave or put the app in the background.
 4. **Set lineups** each week. By default each player **locks at his own game's kickoff** (times from ESPN's NFL
    scoreboard), so a Sunday starter can still be swapped for a Monday night player until Sunday's kickoff. Players
    whose games have started can't move in, out or between spots; Optimize and Auto-fill leave them alone. Players

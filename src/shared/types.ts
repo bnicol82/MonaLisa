@@ -307,6 +307,8 @@ export interface DraftState {
   clockResumesAt: string | null;
   /** When the current pick runs out, counting the overnight pause. */
   pickDueAt: string | null;
+  /** Teams whose manager has the draft room open right now. */
+  present: number[];
 }
 
 export interface SleeperLeagueSummary {
