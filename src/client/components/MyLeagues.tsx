@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { inviteCodeFrom } from '../../shared/invite';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Check, LogIn, Search, X } from 'lucide-react';
 import { api } from '../api';
@@ -188,11 +189,11 @@ export function FindLeagues({ onPick }: { onPick?: () => void }) {
         <div className="row">
           <input
             aria-label="Invite code"
-            placeholder="ABC123"
+            placeholder="Code or invite link"
             value={code}
-            maxLength={6}
             autoCapitalize="characters"
-            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            autoCorrect="off"
+            onChange={(e) => setCode(inviteCodeFrom(e.target.value))}
             className="code-input grow"
           />
           <button className="btn btn-ghost" type="submit" disabled={!code.trim()}>

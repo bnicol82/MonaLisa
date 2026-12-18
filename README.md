@@ -27,7 +27,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
 
 1. **Create** a league (or **import** one from Sleeper: scoring, managers and, optionally, rosters).
 2. **Invite** managers with the six-letter code or the invite link. Each manager signs in with their Mona Lisa
-   account (or makes one right there) and picks or creates their team.
+   account (or makes one right there) and picks or creates their team. The invite box takes the code, the
+   link, or the whole invite message pasted in.
 3. **Draft**: a snake draft, one round per roster spot. The commissioner sets or randomizes the order and can pick
    for anyone. (Or skip it by copying rosters from the Sleeper league.)
    - **Draft time** (optional): the commissioner sets a date and time in the draft lobby and the draft starts by

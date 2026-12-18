@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { inviteCodeFrom } from '../../shared/invite';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { api } from '../api';
@@ -40,7 +41,15 @@ export function JoinPage() {
             if (typed.trim()) navigate(`/join/${typed.trim().toUpperCase()}`);
           }}
         >
-          <input placeholder="Invite code" value={typed} onChange={(e) => setTyped(e.target.value.toUpperCase())} className="code-input" />
+          <input
+            aria-label="Invite code"
+            placeholder="Code or invite link"
+            value={typed}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            onChange={(e) => setTyped(inviteCodeFrom(e.target.value))}
+            className="code-input"
+          />
           <button className="btn">Continue</button>
         </form>
       </Card>
