@@ -7,7 +7,8 @@ import { createApp } from '../src/server/app';
 import type { SmsVerifier } from '../src/server/sms';
 import type { PushSender } from '../src/server/push';
 import type { AlertService } from '../src/server/alerts';
-import type { GifSearch } from '../src/server/gifs';
+import type { MediaSearch } from '../src/server/media';
+import { fromKlipy } from '../src/server/media';
 import type { AlertPayload } from '../src/shared/alerts';
 
 /** A tiny fake of the Sleeper API: 24 players, a Sleeper league, and week stats. */
@@ -221,7 +222,7 @@ const subscription = (name: string) => ({ endpoint: `https://push.example.com/${
 
 async function setup(
   nowIso = '2026-12-17T12:00:00Z',
-  extra: { sms?: SmsVerifier | null; push?: PushSender | null; gifs?: GifSearch | null; cronSecret?: string | null } = {},
+  extra: { sms?: SmsVerifier | null; push?: PushSender | null; gifs?: MediaSearch | null; cronSecret?: string | null } = {},
 ) {
   const db = await freshDatabase();
   open.push(db);
@@ -1441,10 +1442,16 @@ describe('Mona Lisa API', () => {
 
   it('runs chat polls, @mentions and GIFs', async () => {
     const searches: string[] = [];
-    const gifs: GifSearch = {
-      search: async (q) => {
-        searches.push(q);
-        return { gifs: [{ id: 'g1', url: 'https://media1.giphy.com/media/g1/200w.gif', previewUrl: 'https://media1.giphy.com/media/g1/100w.gif', width: 200, height: 150, title: 'Touchdown' }] };
+    const shares: string[] = [];
+    const clip = { id: 'c1', kind: 'clip', url: 'https://static.klipy.com/ii/c1.mp4', previewUrl: 'https://static.klipy.com/ii/c1.webp', width: 640, height: 360, title: 'Spike' };
+    const gifs: MediaSearch = {
+      search: async (kind, q, opts) => {
+        searches.push(`${kind}:${q}:${opts?.page ?? 1}`);
+        expect(opts?.customerId).toMatch(/^ml-[0-9a-f]{24}$/);
+        return { items: [kind === 'clip' ? clip : { ...clip, id: 'g1', kind, url: 'https://static.klipy.com/ii/g1.webp' }], hasNext: false, page: 1 } as never;
+      },
+      share: async (kind, slug, opts) => {
+        shares.push(`${kind}:${slug}:${opts?.query ?? ''}`);
       },
     };
     const { app } = await setup('2026-12-17T12:00:00Z', { gifs });
@@ -1455,38 +1462,83 @@ describe('Mona Lisa API', () => {
     await m.post(`/api/join/${(await c.get(base)).body.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
     const M = (await m.get(base)).body.myTeamId;
 
-    // GIFs: search through the server, post only GIPHY images.
-    await request(app).get('/api/gifs?q=td').expect(401);
-    expect((await m.get('/api/gifs?q=touchdown').expect(200)).body.gifs[0].id).toBe('g1');
-    expect(searches).toEqual(['touchdown']);
-    const gif = { id: 'g1', url: 'https://media1.giphy.com/media/g1/200w.gif', width: 200, height: 150, title: 'Touchdown' };
+    // KLIPY: search through the server (GIFs, memes, clips), post only KLIPY media, and tell KLIPY what was sent.
+    await request(app).get('/api/media?q=td').expect(401);
+    expect((await m.get('/api/media?q=touchdown').expect(200)).body.items[0].id).toBe('g1');
+    expect((await m.get('/api/media?kind=clip&page=2').expect(200)).body.items[0]).toMatchObject({ kind: 'clip', url: clip.url });
+    expect((await m.get('/api/media?kind=bogus&q=x').expect(200)).body.items[0].kind).toBe('gif');
+    expect(searches).toEqual(['gif:touchdown:1', 'clip::2', 'gif:x:1']);
+    const gif = { id: 'g1', kind: 'gif', url: 'https://static.klipy.com/ii/g1.webp', previewUrl: 'https://static.klipy.com/ii/g1s.webp', width: 200, height: 150, title: 'Touchdown' };
     await m.post(`${base}/chat`).send({ gif: { ...gif, url: 'https://evil.example.com/x.gif' } }).expect(400);
-    let chat = (await m.post(`${base}/chat`).send({ gif }).expect(201)).body;
+    await m.post(`${base}/chat`).send({ gif: { ...gif, url: 'https://static.klipy.com.evil.example/x.gif' } }).expect(400);
+    await m.post(`${base}/chat`).send({ gif: { ...gif, previewUrl: 'https://evil.example.com/x.gif' } }).expect(400);
+    await m.post(`${base}/chat`).send({ gif: { ...gif, url: 'https://media1.giphy.com/media/g1/200w.gif' } }).expect(400);
+    let chat = (await m.post(`${base}/chat`).send({ gif: { ...gif, query: 'touchdown' } }).expect(201)).body;
     expect(chat.gifs).toBe(true);
     expect(chat.messages[0]).toMatchObject({ teamId: M, body: '', gif, poll: null });
+    chat = (await m.post(`${base}/chat`).send({ body: 'Ha', gif: clip }).expect(201)).body;
+    expect(chat.messages[1].gif).toMatchObject({ kind: 'clip', url: clip.url, previewUrl: clip.previewUrl });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(shares).toEqual(['gif:g1:touchdown', 'clip:c1:']);
+    // A custom picture can't be smuggled in as KLIPY media.
+    await m.post(`${base}/chat`).send({ gif: { ...gif, kind: 'custom', url: `${base}/chat-images/1` } }).expect(400);
+
+    // Memes from the meme maker: stored with the league, shown to members only, gone with their message.
+    const jpeg = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]).toString('base64');
+    await m.post(`${base}/chat/meme`).send({ data: 'data:text/plain;base64,aGVsbG8gdGhlcmUgd29ybGQ=', width: 720, height: 720 }).expect(400);
+    chat = (await m.post(`${base}/chat/meme`).send({ data: jpeg, width: 720, height: 720, title: 'Eliminated', body: 'RIP' }).expect(201)).body;
+    const meme = chat.messages[2];
+    expect(meme).toMatchObject({ body: 'RIP', gif: { kind: 'custom', width: 720, height: 720, title: 'Eliminated' } });
+    expect(meme.gif.url).toMatch(new RegExp(`^${base}/chat-images/\\d+$`));
+    const img = await c.get(meme.gif.url.replace(/^\/api/, '/api')).expect(200);
+    expect(img.headers['content-type']).toBe('image/jpeg');
+    await request(app).get(meme.gif.url).expect(401);
+    await c.delete(`${base}/chat/${meme.id}`).expect(200);
+    await c.get(meme.gif.url).expect(404);
 
     // Polls: 2–6 different choices; one vote per team, changeable, tap again to take it back.
     await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us'] }).expect(400);
     await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us', 'us '] }).expect(400);
     await c.post(`${base}/chat`).send({ body: '', poll: ['A', 'B'] }).expect(400);
     chat = (await c.post(`${base}/chat`).send({ body: `Who wins, <@${M}>?`, poll: ['Us', 'Them', ''] }).expect(201)).body;
-    const poll = chat.messages[1];
+    const poll = chat.messages[2];
     expect(poll.poll).toEqual({ options: ['Us', 'Them'], votes: {} });
     await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 5 }).expect(400);
     await m.post(`${base}/chat/${chat.messages[0].id}/vote`).send({ choice: 0 }).expect(404);
     await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 0 }).expect(200);
     await c.post(`${base}/chat/${poll.id}/vote`).send({ choice: 0 }).expect(200);
     chat = (await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 1 }).expect(200)).body;
-    expect(chat.messages[1].poll.votes).toEqual({ 0: [C], 1: [M] });
+    expect(chat.messages[2].poll.votes).toEqual({ 0: [C], 1: [M] });
     chat = (await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 1 }).expect(200)).body;
-    expect(chat.messages[1].poll.votes).toEqual({ 0: [C] });
-    // Without GIPHY set up, there's no GIF search.
+    expect(chat.messages[2].poll.votes).toEqual({ 0: [C] });
+    // Without KLIPY set up, there's no search, but the meme maker still works.
     const plain = await setup();
     const p = request.agent(plain.app);
     const l2 = (await p.post('/api/leagues').send({ name: 'L2', season: 2026, team: commish }).expect(201)).body;
     expect((await p.get(`/api/leagues/${l2.leagueId}/chat`).expect(200)).body.gifs).toBe(false);
-    await p.get('/api/gifs?q=x').expect(503);
+    await p.get('/api/media?q=x').expect(503);
     await p.post(`/api/leagues/${l2.leagueId}/chat`).send({ gif }).expect(400);
+    await p.post(`/api/leagues/${l2.leagueId}/chat/meme`).send({ data: jpeg, width: 720, height: 720 }).expect(201);
+  });
+
+  it('reads KLIPY items in both of its file layouts', () => {
+    const gif = fromKlipy('gif', {
+      slug: 'td-dance',
+      title: 'TD dance',
+      file: {
+        md: { gif: { url: 'https://static.klipy.com/a.gif', width: 320, height: 240 }, webp: { url: 'https://static.klipy.com/a.webp', width: 320, height: 240 } },
+        sm: { webp: { url: 'https://static.klipy.com/a-sm.webp', width: 160, height: 120 } },
+      },
+    });
+    expect(gif).toEqual({ id: 'td-dance', kind: 'gif', url: 'https://static.klipy.com/a.webp', previewUrl: 'https://static.klipy.com/a-sm.webp', width: 320, height: 240, title: 'TD dance' });
+    const clip = fromKlipy('clip', {
+      slug: 'spike',
+      file: { mp4: 'https://static.klipy.com/c.mp4', webp: 'https://static.klipy.com/c.webp' },
+      file_meta: { mp4: { width: 1280, height: 536 } },
+    });
+    expect(clip).toMatchObject({ kind: 'clip', url: 'https://static.klipy.com/c.mp4', previewUrl: 'https://static.klipy.com/c.webp', width: 1280, height: 536 });
+    expect(fromKlipy('gif', { slug: 'x', type: 'ad', file: { md: { gif: { url: 'https://static.klipy.com/a.gif' } } } })).toBeNull();
+    expect(fromKlipy('gif', { slug: 'x', file: { md: { gif: { url: 'https://evil.example.com/a.gif' } } } })).toBeNull();
   });
 
   it('recaps a week: top score, MVP, bench blunder, closest race', async () => {

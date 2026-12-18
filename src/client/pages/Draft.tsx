@@ -516,12 +516,12 @@ export function DraftPage() {
           onChange={setView}
           options={[
             ...(d.status === 'drafting' ? [{ value: 'players' as View, label: 'Players' }] : []),
-            ...(d.status === 'drafting' && league.myTeamId != null
-              ? [{ value: 'queue' as View, label: queue.ids.length ? `Queue ${queue.ids.length}` : 'Queue' }]
-              : []),
             ...(d.status === 'complete' ? [{ value: 'grades' as View, label: 'Grades' }] : []),
             { value: 'board', label: 'Board' },
             { value: 'rosters', label: 'Rosters' },
+            ...(d.status === 'drafting' && league.myTeamId != null
+              ? [{ value: 'queue' as View, label: queue.ids.length ? `Queue ${queue.ids.length}` : 'Queue' }]
+              : []),
           ]}
         />
         <SoundButton />

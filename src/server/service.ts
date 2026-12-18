@@ -38,7 +38,7 @@ import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shar
 import { lockChecker, lockedMoveProblem, readLockMode, weekWindow } from '../shared/locks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { lineupProblems, type LineupProblem } from '../shared/lineup-check.js';
-import { POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX, isGiphyUrl, mentionedTeams } from '../shared/chat.js';
+import { POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX, chatImagePath, isKlipyUrl, mentionedTeams } from '../shared/chat.js';
 import {
   MAX_PICK_SECONDS,
   MIN_PICK_SECONDS,
@@ -245,6 +245,9 @@ const PRACTICE_TEAMS = [
 ];
 
 /** The image in a data URL, if it really is a JPEG, PNG or WebP (checked by its first bytes). */
+/** Memes are drawn at 720 px and sent as JPEG; this leaves plenty of room. */
+const MAX_MEME_BYTES = 450_000;
+
 function decodeImage(dataUrl: string): { mime: string; bytes: Buffer } | null {
   const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl.trim());
   if (!m) return null;
@@ -2811,7 +2814,10 @@ export class LeagueService {
     const gif = extra.gif ?? null;
     if (!text && !gif) throw badRequest('Write something first.');
     if (text.length > CHAT_MAX_LENGTH) throw badRequest(`Keep messages under ${CHAT_MAX_LENGTH} characters.`);
-    if (gif && !isGiphyUrl(gif.url)) throw badRequest('GIFs come from GIPHY.');
+    if (gif && !(gif.kind === 'custom' ? gif.url.startsWith(`/api/leagues/${leagueId}/chat-images/`) : isKlipyUrl(gif.url))) {
+      throw badRequest('GIFs come from KLIPY.');
+    }
+    if (gif?.previewUrl && !isKlipyUrl(gif.previewUrl)) throw badRequest('GIFs come from KLIPY.');
     let options: string[] | null = null;
     if (extra.poll) {
       if (!text) throw badRequest('Ask a question for the poll.');
@@ -2833,13 +2839,53 @@ export class LeagueService {
           actor.teamId,
           text,
           this.now().toISOString(),
-          gif ? JSON.stringify({ id: gif.id, url: gif.url, width: gif.width, height: gif.height, title: gif.title.slice(0, 120) }) : null,
+          gif
+            ? JSON.stringify({
+                id: gif.id,
+                url: gif.url,
+                width: gif.width,
+                height: gif.height,
+                title: gif.title.slice(0, 120),
+                kind: gif.kind ?? 'gif',
+                previewUrl: gif.previewUrl ?? null,
+              })
+            : null,
         ],
       );
       if (options) await q.query('INSERT INTO chat_polls (message_id, options_json) VALUES ($1, $2)', [row!.id, JSON.stringify(options)]);
       return row!.id;
     });
     return { id, mentions: mentionedTeams(text, teamIds) };
+  }
+
+  /** Post a meme made in the meme maker: the picture is kept with the league, then sent like a GIF. */
+  async postMeme(
+    leagueId: string,
+    actor: Actor,
+    input: { data: string; width: number; height: number; title: string; body: string },
+  ): Promise<{ id: number; mentions: number[] | 'all' }> {
+    if (actor.teamId == null) throw forbidden('Sign in to your team to chat.');
+    await this.league(leagueId);
+    const image = decodeImage(input.data);
+    if (!image || image.mime === 'image/webp') throw badRequest('That meme couldn’t be read. Try again.');
+    if (image.bytes.length > MAX_MEME_BYTES) throw badRequest('That meme is too large.');
+    const row = await one<{ id: number }>(
+      this.db,
+      'INSERT INTO chat_images (league_id, team_id, mime, data, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [leagueId, actor.teamId, image.mime, image.bytes.toString('base64'), this.now().toISOString()],
+    );
+    return this.postChat(leagueId, actor, input.body, {
+      gif: { id: String(row!.id), kind: 'custom', url: chatImagePath(leagueId, row!.id), width: input.width, height: input.height, title: input.title },
+    });
+  }
+
+  async chatImage(leagueId: string, imageId: number): Promise<{ mime: string; bytes: Buffer }> {
+    const row = await one<{ mime: string; data: string }>(this.db, 'SELECT mime, data FROM chat_images WHERE id = $1 AND league_id = $2', [
+      imageId,
+      leagueId,
+    ]);
+    if (!row) throw notFound('That picture isn’t here anymore.');
+    return { mime: row.mime, bytes: Buffer.from(row.data, 'base64') };
   }
 
   /** Vote in a poll; voting for the same choice again takes the vote back. */
@@ -2886,14 +2932,19 @@ export class LeagueService {
   }
 
   async deleteChat(leagueId: string, actor: Actor, messageId: number): Promise<void> {
-    const message = await one<{ team_id: number | null }>(
+    const message = await one<{ team_id: number | null; gif_json: string | null }>(
       this.db,
-      'SELECT team_id FROM chat_messages WHERE id = $1 AND league_id = $2',
+      'SELECT team_id, gif_json FROM chat_messages WHERE id = $1 AND league_id = $2',
       [messageId, leagueId],
     );
     if (!message) throw notFound('Message not found.');
     if (message.team_id !== actor.teamId && !actor.isCommissioner) throw forbidden('You can only delete your own messages.');
     await this.db.query('DELETE FROM chat_messages WHERE id = $1', [messageId]);
+    // A meme made in the app goes with its message.
+    const gif = message.gif_json ? (JSON.parse(message.gif_json) as ChatGif) : null;
+    if (gif?.kind === 'custom' && /^\d+$/.test(gif.id)) {
+      await this.db.query('DELETE FROM chat_images WHERE id = $1 AND league_id = $2', [Number(gif.id), leagueId]);
+    }
   }
 
   // ---------------------------------------------------------------- scoring

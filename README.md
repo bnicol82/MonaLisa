@@ -126,7 +126,16 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
   can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The 📊 button starts a **poll** (2–6 choices, one vote per team, tap again to
-  take a vote back, changeable any time). The GIF button searches **GIPHY** when it's set up (see *GIFs* below).
+  take a vote back, changeable any time). The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
+  🎬 Clips (short videos; they play silently, tap one for sound), 🏈 Football, ⭐ Favorites (tap the star on any tile)
+  and 🕒 Recent (both kept on that phone), plus fantasy quick searches (Trash Talk, Bad Beats, Touchdown, Choke Job,
+  Injuries, Victory Lap, I'm Cooked, Referee Blunders, Eliminated, Championship). Search comes from **KLIPY** when it's
+  set up (see *GIFs, memes and clips* below).
+- **Meme maker** (Reactions → *Make a meme*): original templates (Scoreboard, Eliminated, Breaking news, Wanted,
+  Champion, I'm cooked) drawn with the league's own team names, logos and photos, points, standings and players left.
+  Each fills in a caption from the standings; change the team, the rival or the text, then **Send to chat**. Whatever
+  is typed in the message box goes with it. Memes are kept with the league, only members can see them, and deleting
+  the message deletes the picture.
 - **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.
@@ -262,11 +271,13 @@ overdue autopicks, reminds about drafts happening that day and sends the game-da
 and goes out once. Optional: add a `CRON_SECRET` environment variable (any long random text) so only Vercel can call
 the daily run; without it the run is open but does its work at most once an hour.
 
-### GIFs (optional)
+### GIFs, memes and clips (optional)
 
-GIF search uses GIPHY. Get a free API key at [developers.giphy.com](https://developers.giphy.com) (create an app,
-choose *API*), add it in Vercel as `GIPHY_API_KEY` and redeploy. Searches go through the server so the key stays
-private; messages keep only the GIPHY image link. Without the key the GIF button is hidden.
+GIF, meme and clip search uses KLIPY. Create an API key at [partner.klipy.com](https://partner.klipy.com) (key name
+anything, URL = the app's address, leave the Ads API off), add it in Vercel as `KLIPY_API_KEY` and redeploy. Searches
+go through the server so the key stays private; KLIPY gets an anonymous id per member (a hash, never a name) and is
+told when something is sent, as its API asks. Messages keep only KLIPY media links. Without the key, Reactions shows
+just the meme maker, favorites and recent.
 
 ### Texting (PIN resets by text, optional)
 
@@ -313,7 +324,7 @@ npm start            # serves the API and the built web app on $PORT (default 30
 | `ESPN_BASE_URL` | `https://site.api.espn.com/apis` | ESPN's public news feeds |
 | `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS (always on for Vercel) |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` | — | Optional: PIN resets by text through Twilio Verify |
-| `GIPHY_API_KEY` | — | Optional: GIF search in chat |
+| `KLIPY_API_KEY` | — | Optional: GIF, meme and clip search in chat |
 | `CRON_SECRET` | — | Optional: only Vercel may call the daily alerts run |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | made and stored in the database | Optional: web push signing keys |
 
@@ -329,7 +340,7 @@ src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), 
               chat.ts (@mentions, polls, GIF links), alerts.ts (alert kinds and settings)
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
               db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function),
-              alerts.ts + push.ts (phone alerts), gifs.ts (GIPHY search)
+              alerts.ts + push.ts (phone alerts), media.ts (KLIPY search)
 src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, chat,
               settings, team profile; components/ (player rows, bottom sheets, toasts); styles.css (design tokens
               and layout); assets/logo.png (the app logo); public/ (favicon, home-screen icons, web manifest,

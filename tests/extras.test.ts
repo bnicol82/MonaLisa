@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeMentions, isGiphyUrl, mentionQuery, mentionedTeams, mentionsAsText, splitMentions } from '../src/shared/chat';
+import { encodeMentions, isKlipyUrl, mentionQuery, mentionedTeams, mentionsAsText, splitMentions } from '../src/shared/chat';
 import { lineupProblems, lineupProblemsText } from '../src/shared/lineup-check';
 import { readAlertPrefs } from '../src/shared/alerts';
 import type { GameStatus, PlayerInfo } from '../src/shared/types';
@@ -27,10 +27,12 @@ describe('chat mentions', () => {
     expect(mentionQuery('a@b')).toBeNull();
   });
 
-  it('only accepts GIPHY image links', () => {
-    expect(isGiphyUrl('https://media2.giphy.com/media/x/200w.gif')).toBe(true);
-    expect(isGiphyUrl('http://media.giphy.com/media/x/200w.gif')).toBe(false);
-    expect(isGiphyUrl('https://giphy.com.evil.example/x.gif')).toBe(false);
+  it('only accepts KLIPY media links', () => {
+    expect(isKlipyUrl('https://static.klipy.com/ii/x/a.webp')).toBe(true);
+    expect(isKlipyUrl('http://static.klipy.com/ii/x/a.webp')).toBe(false);
+    expect(isKlipyUrl('https://klipy.com.evil.example/x.gif')).toBe(false);
+    expect(isKlipyUrl('https://evilklipy.com/x.gif')).toBe(false);
+    expect(isKlipyUrl('not a url')).toBe(false);
   });
 });
 

@@ -11,7 +11,9 @@ import { fmtDay, fmtTime } from '../format';
 import { markSeen } from '../chat-state';
 import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
-import { GifImage, GifPicker, MentionSuggestions, MessageText, PollCard, PollComposer } from '../components/ChatExtras';
+import { MentionSuggestions, MessageText, PollCard, PollComposer } from '../components/ChatExtras';
+import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
+import { MemeMaker } from '../components/MemeMaker';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
 
@@ -32,6 +34,7 @@ export function ChatPage() {
   const [text, setText] = useState('');
   const [picker, setPicker] = useState<number | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
+  const [memeOpen, setMemeOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const send = useAction();
   const react = useAction();
@@ -71,7 +74,7 @@ export function ChatPage() {
     }
   }, [feed.length]);
 
-  const postNow = async (body: string, extra: { gif?: ChatGif; poll?: string[] } = {}) => {
+  const postNow = async (body: string, extra: { gif?: ChatGif & { query?: string }; poll?: string[] } = {}) => {
     const res = await api<ChatResponse>(`/leagues/${league.id}/chat`, {
       body: { body: encodeMentions(body, league.teams), ...extra },
     });
@@ -79,7 +82,7 @@ export function ChatPage() {
     buzz(15);
     sounds.confirm();
   };
-  const post = (body: string, extra: { gif?: ChatGif } = {}) =>
+  const post = (body: string, extra: { gif?: ChatGif & { query?: string } } = {}) =>
     send.run(async () => {
       await postNow(body, extra);
       setText('');
@@ -183,7 +186,7 @@ export function ChatPage() {
                     <PollCard message={m} teamById={teamById} myTeamId={league.myTeamId} busy={react.busy} onVote={(c) => void vote(m.id, c)} />
                   ) : (
                     <>
-                      {m.gif && <GifImage gif={m.gif} />}
+                      {m.gif && <ChatMedia gif={m.gif} />}
                       {m.body && <MessageText body={m.body} teamById={teamById} myTeamId={league.myTeamId} />}
                     </>
                   )}
@@ -265,11 +268,9 @@ export function ChatPage() {
               <button type="button" className="composer-tool" aria-label="Start a poll" onClick={() => setPollOpen(true)}>
                 <BarChart3 size={20} />
               </button>
-              {chat.data?.gifs && (
-                <button type="button" className="composer-tool" aria-label="Send a GIF" onClick={() => setGifOpen(true)}>
-                  <ImagePlay size={20} />
-                </button>
-              )}
+              <button type="button" className="composer-tool" aria-label="GIFs, memes and clips" onClick={() => setGifOpen(true)}>
+                <ImagePlay size={20} />
+              </button>
               <input
                 ref={inputRef}
                 aria-label="Message"
@@ -284,12 +285,34 @@ export function ChatPage() {
               </button>
             </form>
           </div>
-          <GifPicker
+          <MediaPanel
             open={gifOpen}
             onClose={() => setGifOpen(false)}
-            onPick={(gif) => {
+            enabled={chat.data?.gifs ?? false}
+            onMeme={() => {
               setGifOpen(false);
-              void post(text, { gif });
+              setMemeOpen(true);
+            }}
+            onPick={(item) => {
+              setGifOpen(false);
+              const { query, ...media } = item;
+              rememberSent(media);
+              void post(text, {
+                gif: { id: media.id, url: media.url, width: media.width, height: media.height, title: media.title, kind: media.kind, previewUrl: media.previewUrl, query },
+              });
+            }}
+          />
+          <MemeMaker
+            league={league}
+            open={memeOpen}
+            onClose={() => setMemeOpen(false)}
+            text={encodeMentions(text, league.teams)}
+            onPosted={(res) => {
+              chat.setData(res);
+              setMemeOpen(false);
+              setText('');
+              buzz(15);
+              sounds.confirm();
             }}
           />
           <PollComposer open={pollOpen} onClose={() => setPollOpen(false)} onPost={(q, options) => postNow(q, { poll: options })} />

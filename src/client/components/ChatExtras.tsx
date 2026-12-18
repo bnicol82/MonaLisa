@@ -6,7 +6,7 @@ import { Sheet } from './Sheet';
 import { ErrorNote, TeamAvatar } from './ui';
 import { LEAGUE_WORD, POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX, mentionQuery, splitMentions } from '../../shared/chat';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
-import type { ChatGif, ChatMessage, GifSearchResult, TeamSummary } from '../../shared/types';
+import type { ChatMessage, TeamSummary } from '../../shared/types';
 
 // ------------------------------------------------------------------ @mentions
 
@@ -70,74 +70,6 @@ export function MessageText({ body, teamById, myTeamId }: { body: string; teamBy
   );
 }
 
-// ------------------------------------------------------------------ GIFs
-
-export function GifImage({ gif }: { gif: ChatGif }) {
-  const width = Math.min(220, gif.width);
-  return (
-    <img
-      className="chat-gif"
-      src={gif.url}
-      alt={gif.title || 'GIF'}
-      width={width}
-      height={Math.round((gif.height / gif.width) * width)}
-      loading="lazy"
-    />
-  );
-}
-
-export function GifPicker({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (gif: ChatGif) => void }) {
-  return (
-    <Sheet open={open} onClose={onClose} title="GIFs">
-      {open && <GifSearchBody onPick={onPick} />}
-    </Sheet>
-  );
-}
-
-function GifSearchBody({ onPick }: { onPick: (gif: ChatGif) => void }) {
-  const [q, setQ] = useState('');
-  const [results, setResults] = useState<GifSearchResult['gifs'] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    const id = window.setTimeout(
-      () => {
-        api<GifSearchResult>(`/gifs?q=${encodeURIComponent(q.trim())}`)
-          .then((r) => {
-            if (!live) return;
-            setResults(r.gifs);
-            setError(null);
-          })
-          .catch((e) => live && setError((e as Error).message));
-      },
-      q ? 350 : 0,
-    );
-    return () => {
-      live = false;
-      window.clearTimeout(id);
-    };
-  }, [q]);
-
-  return (
-    <div className="stack-sm">
-      <label className="search-box">
-        <Search size={16} className="muted" />
-        <input autoFocus placeholder="Search GIPHY" value={q} onChange={(e) => setQ(e.target.value)} enterKeyHint="search" aria-label="Search GIFs" />
-      </label>
-      <ErrorNote error={error} />
-      {results && results.length === 0 && <p className="small muted">No GIFs for that. Try another word.</p>}
-      <div className="gif-grid">
-        {(results ?? []).map((g) => (
-          <button key={g.id} type="button" onClick={() => onPick({ id: g.id, url: g.url, width: g.width, height: g.height, title: g.title })}>
-            <img src={g.previewUrl} alt={g.title || 'GIF'} loading="lazy" />
-          </button>
-        ))}
-      </div>
-      <p className="tiny muted gif-credit">Powered by GIPHY</p>
-    </div>
-  );
-}
 
 // ------------------------------------------------------------------ polls
 

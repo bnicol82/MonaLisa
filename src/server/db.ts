@@ -221,8 +221,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT NOT NULL
 );
 
--- Chat extras: polls, and GIFs (a GIPHY image on the message).
+-- Chat extras: polls, and a picture or clip on a message (KLIPY media or a meme from the meme maker).
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS gif_json TEXT;
+-- Memes made with the in-app meme maker (shown in chat).
+CREATE TABLE IF NOT EXISTS chat_images (
+  id         SERIAL PRIMARY KEY,
+  league_id  TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  team_id    INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  mime       TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_images_league ON chat_images(league_id);
 CREATE TABLE IF NOT EXISTS chat_polls (
   message_id   INTEGER PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,
   options_json TEXT NOT NULL

@@ -400,13 +400,22 @@ export interface TrendingResponse {
   drops: TrendingPlayer[];
 }
 
+/** What a chat message's picture is: KLIPY media, or a meme made in the app. */
+export type MediaKind = 'gif' | 'meme' | 'clip' | 'sticker' | 'custom';
+
+/** A picture or clip in a chat message (named for GIFs, which came first). */
 export interface ChatGif {
+  /** KLIPY's slug, or the meme's image id. */
   id: string;
-  /** An image on GIPHY's media servers. */
+  /** On KLIPY's servers (clips are MP4 video), or this app's own (`custom` memes). Messages from before KLIPY may hold older GIF links. */
   url: string;
   width: number;
   height: number;
   title: string;
+  /** Missing on messages from before KLIPY (they're GIFs). */
+  kind?: MediaKind;
+  /** A still or small animated preview (clips show it until they play). */
+  previewUrl?: string | null;
 }
 
 export interface ChatPoll {
@@ -430,12 +439,19 @@ export interface ChatMessage {
 export interface ChatResponse {
   messages: ChatMessage[]; // oldest first
   reactions: readonly string[];
-  /** GIF search is set up (GIPHY_API_KEY). */
+  /** KLIPY media search is set up (KLIPY_API_KEY). The meme maker works either way. */
   gifs: boolean;
 }
 
-export interface GifSearchResult {
-  gifs: (ChatGif & { previewUrl: string })[];
+export interface MediaItem extends ChatGif {
+  kind: MediaKind;
+  previewUrl: string;
+}
+
+export interface MediaSearchResult {
+  items: MediaItem[];
+  hasNext: boolean;
+  page: number;
 }
 
 // ------------------------------------------------------------------ NFL playoff picture

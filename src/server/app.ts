@@ -24,7 +24,7 @@ import { AccountService } from './accounts.js';
 import { twilioVerifyFromEnv, type SmsVerifier } from './sms.js';
 import { webPushSender, type PushSender } from './push.js';
 import { AlertService } from './alerts.js';
-import { giphyFromEnv, type GifSearch } from './gifs.js';
+import { KLIPY_KINDS, klipyCustomerId, klipyFromEnv, type MediaSearch } from './media.js';
 import { ALERT_KINDS } from '../shared/alerts.js';
 import { mentionsAsText } from '../shared/chat.js';
 import { PHONE_HINT, accountPinProblem, maskPhone, normalizePhone, usernameKey, usernameProblem } from '../shared/account.js';
@@ -45,8 +45,8 @@ export interface AppOptions {
   sms?: SmsVerifier | null;
   /** Phone alerts; defaults to web push with keys kept in the database. null = off. */
   push?: PushSender | null;
-  /** GIF search for chat; defaults to GIPHY when GIPHY_API_KEY is set, else off. */
-  gifs?: GifSearch | null;
+  /** GIF, meme and clip search for chat; defaults to KLIPY when KLIPY_API_KEY is set, else off. */
+  gifs?: MediaSearch | null;
   /** Protects the daily alerts run (Vercel sends it as a bearer token). Defaults to CRON_SECRET. */
   cronSecret?: string | null;
 }
@@ -125,7 +125,7 @@ export function createApp(opts: AppOptions) {
   const sms = opts.sms === undefined ? twilioVerifyFromEnv() : opts.sms;
   const secure = opts.secureCookies ?? false;
   const alerts = new AlertService(db, service, opts.push === undefined ? webPushSender(db) : opts.push, now);
-  const gifs = opts.gifs === undefined ? giphyFromEnv() : opts.gifs;
+  const gifs = opts.gifs === undefined ? klipyFromEnv() : opts.gifs;
   const cronSecret = opts.cronSecret === undefined ? (process.env.CRON_SECRET ?? null) : opts.cronSecret;
 
   const app = express();
@@ -133,7 +133,9 @@ export function createApp(opts: AppOptions) {
   // Team photos are resized on the phone first; everything else is small.
   const smallJson = express.json({ limit: '100kb' });
   const photoJson = express.json({ limit: '600kb' });
-  app.use((req, res, next) => (req.method === 'PUT' && req.path.endsWith('/photo') ? photoJson : smallJson)(req, res, next));
+  app.use((req, res, next) =>
+    ((req.method === 'PUT' && req.path.endsWith('/photo')) || (req.method === 'POST' && req.path.endsWith('/chat/meme')) ? photoJson : smallJson)(req, res, next),
+  );
   app.use(cookieParser());
 
   const api = express.Router();
@@ -870,12 +872,34 @@ export function createApp(opts: AppOptions) {
   });
 
   const gifBody = z.object({
-    id: z.string().max(64),
-    url: z.string().max(500),
+    id: z.string().max(128),
+    url: z.string().max(600),
     width: z.number().int().min(1).max(2000),
     height: z.number().int().min(1).max(2000),
     title: z.string().max(300).default(''),
+    kind: z.enum(['gif', 'meme', 'clip', 'sticker']).default('gif'),
+    previewUrl: z.string().max(600).nullable().optional(),
+    /** What was searched, for KLIPY's share count. */
+    query: z.string().max(60).optional(),
   });
+  /** KLIPY's anonymous id for whoever is asking. */
+  const customerFor = async (req: Request) => {
+    const account = await sessionAccountId(db, req);
+    const leagues = account ? [] : await sessionLeagueIds(db, req);
+    return klipyCustomerId(account ? `a:${account}` : `l:${leagues.sort().join(',')}`);
+  };
+  const chatAlert = async (leagueId: string, actor: { teamId: number | null }, posted: { id: number; mentions: number[] | 'all' }, text: string) => {
+    const teams = await service.teams(leagueId);
+    const name = (id: number) => teams.find((t) => t.id === id)?.name;
+    alerts.chat(leagueId, {
+      id: posted.id,
+      authorTeamId: actor.teamId!,
+      author: name(actor.teamId!) ?? 'Someone',
+      text: mentionsAsText(text, name),
+      mentions: posted.mentions,
+      poll: false,
+    });
+  };
 
   api.post('/leagues/:id/chat', async (req, res) => {
     const body = parse(
@@ -888,10 +912,15 @@ export function createApp(opts: AppOptions) {
     );
     const actor = await requireMember(req, req.params.id);
     if (body.gif && !gifs) throw badRequest('GIFs aren’t set up on this server.');
-    const posted = await service.postChat(req.params.id, actor, body.body, { gif: body.gif, poll: body.poll });
+    const gif = body.gif ? { id: body.gif.id, url: body.gif.url, width: body.gif.width, height: body.gif.height, title: body.gif.title, kind: body.gif.kind, previewUrl: body.gif.previewUrl ?? null } : null;
+    const posted = await service.postChat(req.params.id, actor, body.body, { gif, poll: body.poll });
+    if (body.gif && gifs) {
+      const g = body.gif;
+      void customerFor(req).then((customerId) => gifs.share(g.kind, g.id, { customerId, query: g.query }));
+    }
     const teams = await service.teams(req.params.id);
     const name = (id: number) => teams.find((t) => t.id === id)?.name;
-    const text = mentionsAsText(body.body.trim(), name) || (body.gif ? 'sent a GIF' : '');
+    const text = mentionsAsText(body.body.trim(), name) || (body.gif ? `sent ${body.gif.kind === 'clip' ? 'a clip' : body.gif.kind === 'meme' ? 'a meme' : 'a GIF'}` : '');
     alerts.chat(req.params.id, {
       id: posted.id,
       authorTeamId: actor.teamId!,
@@ -910,12 +939,42 @@ export function createApp(opts: AppOptions) {
     res.json(await service.chat(req.params.id, undefined, gifs != null));
   });
 
-  api.get('/gifs', async (req, res) => {
+  // A meme from the meme maker: the picture (a JPEG data URL drawn in the browser) and its message.
+  api.post('/leagues/:id/chat/meme', async (req, res) => {
+    const body = parse(
+      z.object({
+        data: z.string().min(20).max(600_000),
+        width: z.number().int().min(1).max(2000),
+        height: z.number().int().min(1).max(2000),
+        title: z.string().max(120).default('Meme'),
+        body: z.string().max(2000).default(''),
+      }),
+      req.body,
+    );
+    const actor = await requireMember(req, req.params.id);
+    const posted = await service.postMeme(req.params.id, actor, body);
+    await chatAlert(req.params.id, actor, posted, body.body.trim() || 'made a meme');
+    res.status(201).json(await service.chat(req.params.id, undefined, gifs != null));
+  });
+
+  api.get('/leagues/:id/chat-images/:imageId', async (req, res) => {
+    await requireMember(req, req.params.id);
+    const image = await service.chatImage(req.params.id, intParam(req.params.imageId, 'image'));
+    res.setHeader('content-type', image.mime);
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+    res.end(image.bytes);
+  });
+
+  // KLIPY search: ?kind=gif|meme|clip|sticker&q=…&page=…
+  api.get('/media', async (req, res) => {
     if ((await sessionLeagueIds(db, req)).length === 0) throw unauthorized();
     if (!gifs) throw new HttpError(503, 'GIFs aren’t set up on this server.');
+    const kind = KLIPY_KINDS.find((k) => k === req.query.kind) ?? 'gif';
     const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const page = req.query.page ? intParam(String(req.query.page), 'page') : 1;
     res.set('cache-control', 'private, max-age=300');
-    res.json(await gifs.search(q));
+    res.json(await gifs.search(kind, q, { page, customerId: await customerFor(req) }));
   });
 
   api.post('/leagues/:id/chat/:messageId/reactions', async (req, res) => {

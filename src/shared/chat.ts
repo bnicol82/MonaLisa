@@ -36,14 +36,20 @@ export function mentionsAsText(body: string, teamName: (id: number) => string | 
   return body.replace(MENTION_RE, (_, id: string) => (id === 'all' ? '@league' : `@${teamName(Number(id)) ?? 'someone'}`));
 }
 
-/** GIFs come only from GIPHY's own image servers. */
-export function isGiphyUrl(url: string): boolean {
+/** Chat media comes only from KLIPY's own servers. */
+export function isKlipyUrl(url: string): boolean {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && /^(media\d*|i)\.giphy\.com$/.test(u.hostname);
+    return u.protocol === 'https:' && (u.hostname === 'klipy.com' || u.hostname.endsWith('.klipy.com'));
   } catch {
     return false;
   }
+}
+
+
+/** A meme made in the app's meme maker, stored with the league. */
+export function chatImagePath(leagueId: string, imageId: number): string {
+  return `/api/leagues/${leagueId}/chat-images/${imageId}`;
 }
 
 // ------------------------------------------------------------------ typing @mentions
