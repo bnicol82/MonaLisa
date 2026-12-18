@@ -21,6 +21,13 @@ export function usePlayoffMark(team: string | null | undefined): PlayoffMark | n
   return team ? (data?.marks[team] ?? null) : null;
 }
 
+/** The NFL playoffs are under way (or over) and this team is out: its players won't score again. */
+export function useEliminated(team: string | null | undefined): boolean {
+  const { data } = useNfl();
+  if (!data || data.phase === 'regular' || !team) return false;
+  return !(team in data.marks);
+}
+
 /** A small medal next to players whose NFL team is in playoff position (or still alive). */
 export function PlayoffBadge({ team }: { team: string | null | undefined }) {
   const mark = usePlayoffMark(team);

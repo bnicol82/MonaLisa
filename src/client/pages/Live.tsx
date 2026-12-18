@@ -173,9 +173,14 @@ export function LivePage() {
       {data.games.length > 0 && <NflGames data={data} />}
 
       {league.draftStatus === 'complete' && (
-        <Link to="../draft" className="btn btn-ghost btn-block">
-          <ListOrdered size={16} /> Draft board
-        </Link>
+        <div className="row" style={{ gap: 8 }}>
+          <Link to="../draft?view=grades" className="btn btn-ghost grow">
+            📝 Draft grades
+          </Link>
+          <Link to="../draft?view=board" className="btn btn-ghost grow">
+            <ListOrdered size={16} /> Draft board
+          </Link>
+        </div>
       )}
 
       <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />

@@ -75,7 +75,7 @@ describe('lineup check', () => {
 
 describe('alert settings', () => {
   it('fills in defaults and ignores junk', () => {
-    expect(readAlertPrefs(null)).toEqual({ draft: true, waivers: true, lineup: true, mentions: true, chat: false });
+    expect(readAlertPrefs(null)).toEqual({ draft: true, waivers: true, trades: true, lineup: true, mentions: true, chat: false });
     expect(readAlertPrefs('{"chat":true,"draft":"no"}')).toMatchObject({ chat: true, draft: true });
     expect(readAlertPrefs('not json').lineup).toBe(true);
   });

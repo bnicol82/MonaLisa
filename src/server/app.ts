@@ -8,7 +8,7 @@ import { SleeperClient, SleeperError } from './sleeper.js';
 import type { EspnClient } from './espn.js';
 import { isEmoji } from '../shared/profile.js';
 import { LeagueService } from './service.js';
-import { HttpError, badRequest, notFound, unauthorized } from './errors.js';
+import { HttpError, badRequest, forbidden, notFound, unauthorized } from './errors.js';
 import {
   LoginThrottle,
   sessionAccountId,
@@ -268,6 +268,7 @@ export function createApp(opts: AppOptions) {
         allowFreeAgency: z.boolean().optional(),
         waivers: waiverPatch.optional(),
         lockMode: z.enum(['game', 'week']).optional(),
+        tradeMode: z.enum(['off', 'open', 'commissioner', 'vote']).optional(),
       }),
       req.body,
     );
@@ -613,6 +614,113 @@ export function createApp(opts: AppOptions) {
     res.json(await draftOut(req.params.id));
   });
 
+  // ------------------------------------------------------------------ history
+
+  const historyBody = z.object({
+    season: z.number().int().min(1920).max(2100),
+    champion: z.string().trim().min(1, 'Who won?').max(60),
+    championManager: z.string().max(60).nullable().default(null),
+    points: z.number().min(0).max(100000).nullable().default(null),
+    runnerUp: z.string().max(60).nullable().default(null),
+    topScorer: z.string().max(60).nullable().default(null),
+    topScorerPoints: z.number().min(0).max(100000).nullable().default(null),
+    note: z.string().max(200).nullable().default(null),
+  });
+  api.get('/leagues/:id/history', async (req, res) => {
+    res.json(await service.history(req.params.id, await actorFor(req, req.params.id)));
+  });
+  api.post('/leagues/:id/history', async (req, res) => {
+    const body = parse(historyBody, req.body);
+    await service.addHistory(req.params.id, await actorFor(req, req.params.id), body);
+    res.status(201).json(await service.history(req.params.id, await actorFor(req, req.params.id)));
+  });
+  api.put('/leagues/:id/history/:entryId', async (req, res) => {
+    const body = parse(historyBody, req.body);
+    const actor = await actorFor(req, req.params.id);
+    await service.updateHistory(req.params.id, actor, intParam(req.params.entryId, 'entry'), body);
+    res.json(await service.history(req.params.id, actor));
+  });
+  api.delete('/leagues/:id/history/:entryId', async (req, res) => {
+    const actor = await actorFor(req, req.params.id);
+    await service.deleteHistory(req.params.id, actor, intParam(req.params.entryId, 'entry'));
+    res.json(await service.history(req.params.id, actor));
+  });
+  // Start next season (same teams and settings, a fresh draft).
+  api.post('/leagues/:id/renew', async (req, res) => {
+    const actor = await requireMember(req, req.params.id);
+    const out = await service.renewLeague(req.params.id, actor);
+    if (!(await sessionAccountId(db, req))) await signInTeam(db, req, res, out.teamId, secure);
+    res.status(201).json(out);
+  });
+
+  // ------------------------------------------------------------------ trades
+
+  api.get('/leagues/:id/trades', async (req, res) => {
+    const actor = await actorFor(req, req.params.id);
+    const out = await service.trades(req.params.id, actor);
+    // Trades that went through when the league's veto window closed: tell the teams.
+    const recent = now().getTime() - 2 * 86_400_000;
+    for (const t of out.trades) if (t.closedAt && Date.parse(t.closedAt) > recent) alerts.trade(req.params.id, t);
+    res.json(out);
+  });
+  api.post('/leagues/:id/trades', async (req, res) => {
+    const body = parse(
+      z.object({
+        fromTeamId: z.number().int().optional(),
+        toTeamId: z.number().int(),
+        give: z.array(z.string().max(32)).max(10),
+        get: z.array(z.string().max(32)).max(10),
+        note: z.string().max(500).nullable().optional(),
+      }),
+      req.body,
+    );
+    const actor = await requireMember(req, req.params.id);
+    const trade = await service.proposeTrade(req.params.id, actor, body);
+    alerts.trade(req.params.id, trade);
+    res.status(201).json(trade);
+  });
+  api.post('/leagues/:id/trades/:tradeId/:act', async (req, res) => {
+    const act = req.params.act;
+    const tradeId = intParam(req.params.tradeId, 'trade');
+    const actor = await requireMember(req, req.params.id);
+    const id = req.params.id;
+    const trade =
+      act === 'accept' || act === 'decline'
+        ? await service.respondTrade(id, actor, tradeId, act === 'accept')
+        : act === 'cancel'
+          ? await service.cancelTrade(id, actor, tradeId)
+          : act === 'approve' || act === 'veto'
+            ? await service.reviewTrade(id, actor, tradeId, act === 'approve')
+            : act === 'vote'
+              ? await service.voteTrade(id, actor, tradeId, parse(z.object({ veto: z.boolean() }), req.body).veto)
+              : null;
+    if (!trade) throw notFound();
+    alerts.trade(id, trade);
+    res.json(trade);
+  });
+
+  api.get('/leagues/:id/draft/report', async (req, res) => {
+    res.json(await service.draftReport(req.params.id));
+  });
+
+  // A manager's draft queue (the commissioner can see and set any team's with ?team=).
+  const queueTeam = async (req: Request) => {
+    const actor = await requireMember(req, req.params.id as string);
+    const teamId = req.query.team ? intParam(String(req.query.team), 'team') : actor.teamId;
+    if (teamId == null) throw forbidden('Sign in to your team first.');
+    return { actor, teamId };
+  };
+  api.get('/leagues/:id/draft/queue', async (req, res) => {
+    const { actor, teamId } = await queueTeam(req);
+    if (teamId !== actor.teamId && !actor.isCommissioner) throw forbidden();
+    res.json(await service.draftQueue(req.params.id, teamId));
+  });
+  api.put('/leagues/:id/draft/queue', async (req, res) => {
+    const body = parse(z.object({ playerIds: z.array(z.string().max(32)).max(200) }), req.body);
+    const { actor, teamId } = await queueTeam(req);
+    res.json(await service.setDraftQueue(req.params.id, actor, teamId, body.playerIds));
+  });
+
   api.post('/leagues/:id/draft/order', async (req, res) => {
     const body = parse(z.object({ order: z.array(z.number().int()).optional(), randomize: z.boolean().optional() }), req.body);
     if (!body.randomize && !body.order) throw badRequest('Send an order or randomize: true.');
@@ -675,7 +783,7 @@ export function createApp(opts: AppOptions) {
       position,
       available: req.query.available === '1' || req.query.available === 'true',
       limit: req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined,
-      sort: req.query.sort === 'proj' ? 'proj' : req.query.sort === 'seed' ? 'seed' : 'rank',
+      sort: req.query.sort === 'proj' ? 'proj' : req.query.sort === 'seed' ? 'seed' : req.query.sort === 'games' ? 'games' : 'rank',
       playoffs: req.query.playoffs === '1' || req.query.playoffs === 'true',
     });
     res.json({ players });

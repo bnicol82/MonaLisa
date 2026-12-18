@@ -36,6 +36,14 @@ export function StandingsPage() {
     <div className="stack">
       {league.draftStatus !== 'complete' && <DraftCallout league={league} />}
       {league.waivers.open && <WaiverCallout league={league} teamById={teamById} />}
+      {league.tradesWaiting > 0 && (
+        <Link to="trades" className="callout row trade-callout" style={{ gap: 10 }}>
+          <span className="grow">
+            🤝 <strong>{league.tradesWaiting === 1 ? 'A trade is' : `${league.tradesWaiting} trades are`} waiting on you.</strong>
+          </span>
+          <span className="btn btn-small btn-gold">Open</span>
+        </Link>
+      )}
       {data.warnings.map((w) => (
         <p key={w} className="warn">
           {w}
@@ -247,6 +255,7 @@ function Leaderboard({
                   )}
                   {!team.claimed && ' · unclaimed'}
                 </span>
+                {data.alive?.counts[row.teamId] && <AliveChip phase={data.alive.phase} count={data.alive.counts[row.teamId]!} />}
               </span>
               {locked.length > 0 && (
                 <span className="week-bars" aria-hidden="true">
@@ -352,5 +361,19 @@ function WaiverCallout({ league, teamById }: { league: LeagueDetail; teamById: M
       </div>
       <span className="btn btn-small btn-ghost">{mine ? 'Pick up' : 'View'}</span>
     </Link>
+  );
+}
+
+/** "7 of 10 alive" (postseason) or "7 of 10 on playoff teams" (before it). */
+export function AliveChip({ phase, count }: { phase: 'regular' | 'post' | 'done'; count: { alive: number; total: number } }) {
+  if (count.total === 0 || phase === 'done') return null;
+  const all = count.alive === count.total;
+  const none = count.alive === 0;
+  const text = phase === 'post' ? `${count.alive} of ${count.total} alive` : `${count.alive} of ${count.total} on playoff teams`;
+  return (
+    <span className={`alive-chip ${all ? 'all' : none ? 'none' : ''}`} title={phase === 'post' ? 'Players whose NFL team is still in the playoffs' : 'Players on NFL teams in playoff position'}>
+      <span className="alive-dot" aria-hidden="true" />
+      {text}
+    </span>
   );
 }

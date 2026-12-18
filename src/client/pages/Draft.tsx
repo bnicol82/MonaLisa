@@ -19,8 +19,11 @@ import { sounds } from '../sound';
 import { SoundButton } from '../components/ModeToggle';
 import { PickCallout, speakPick, type AnnouncedPick } from '../components/PickAnnouncer';
 import { pickAnnouncement } from '../../shared/announce';
+import { QueueList, QueueStar, useDraftQueue } from '../components/DraftQueue';
+import { DraftReportCard } from '../components/DraftReportCard';
+import { useSearchParams } from 'react-router-dom';
 
-type View = 'players' | 'board' | 'rosters';
+type View = 'players' | 'queue' | 'board' | 'rosters' | 'grades';
 
 export function DraftPage() {
   const { league, reload: reloadLeague } = useLeague();
@@ -28,7 +31,9 @@ export function DraftPage() {
   const action = useAction();
   const toast = useToast();
   const [order, setOrder] = useState<number[] | null>(null);
-  const [view, setView] = useState<View>('players');
+  const [params] = useSearchParams();
+  const asked = params.get('view');
+  const [view, setView] = useState<View>(asked === 'grades' || asked === 'board' || asked === 'rosters' ? asked : 'players');
   const [rosterTeam, setRosterTeam] = useState<number | null>(league.myTeamId);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -99,6 +104,8 @@ export function DraftPage() {
   const warnedFor = useRef<number | null>(null);
   const tickedAt = useRef<string | null>(null);
   const reloadDraft = draft.reload;
+  const queue = useDraftQueue(league.id, league.myTeamId != null && league.draftStatus !== 'complete', d?.picks.length);
+  const [lobbyAdding, setLobbyAdding] = useState(false);
   useEffect(() => {
     if (left == null || clockPick == null || d?.paused || !d?.clockRunning) return;
     if (left === 0 && expiredFor.current !== clockPick) {
@@ -204,6 +211,33 @@ export function DraftPage() {
           )}
         </Card>
 
+        {league.myTeamId != null && (
+          <Card
+            className="flush"
+            title="Your draft queue"
+            actions={
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => setLobbyAdding((v) => !v)}>
+                {lobbyAdding ? 'Done' : 'Add players'}
+              </button>
+            }
+          >
+            <p className="small muted" style={{ padding: '0 16px', margin: '0 0 8px' }}>
+              Line up the players you want before the draft. If your pick clock runs out, you get the top player still on your list.
+            </p>
+            {lobbyAdding && (
+              <div style={{ padding: '0 16px 12px' }}>
+                <PlayerSearch
+                  leagueId={league.id}
+                  availableOnly
+                  onPlayer={(p) => setSheetPlayer(p)}
+                  action={(p: SearchPlayer) => <QueueStar queue={queue} player={p} />}
+                />
+              </div>
+            )}
+            <QueueList queue={queue} onPlayer={setSheetPlayer} />
+            <ErrorNote error={queue.error} />
+          </Card>
+        )}
         <RoomCount present={d.present} total={current.length} />
         <Card className="flush" title="Draft order">
           <ol className="order-list" style={{ padding: '0 16px' }}>
@@ -299,6 +333,7 @@ export function DraftPage() {
             )}
           </div>
         </Card>
+        <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />
       </div>
     );
   }
@@ -321,6 +356,23 @@ export function DraftPage() {
   const totalMs = (d.pickSeconds ?? 0) * 1000;
   const timed = left != null && totalMs > 0 && d.status === 'drafting';
   const tone = timed ? clockTone(left!, totalMs) : 'calm';
+  const draftButton = (p: PlayerInfo) =>
+    myTurn ? (
+      <button
+        className="btn btn-small btn-gold"
+        disabled={action.busy || d.paused}
+        onClick={() =>
+          void run(async () => {
+            await api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id, pickNo: d.onClock?.pickNo } });
+            celebrate('small');
+            buzz(30);
+            toast(`${p.name} is yours`, '🖌️');
+          })
+        }
+      >
+        Draft
+      </button>
+    ) : null;
   const lastPick = d.picks.reduce<DraftState['picks'][number] | null>((best, p) => (!best || p.pickNo > best.pickNo ? p : best), null);
 
   return (
@@ -460,10 +512,14 @@ export function DraftPage() {
       <div className="row between">
         <Segmented<View>
           label="Draft view"
-          value={d.status === 'complete' && view === 'players' ? 'board' : view}
+          value={d.status === 'complete' && (view === 'players' || view === 'queue') ? 'grades' : view}
           onChange={setView}
           options={[
             ...(d.status === 'drafting' ? [{ value: 'players' as View, label: 'Players' }] : []),
+            ...(d.status === 'drafting' && league.myTeamId != null
+              ? [{ value: 'queue' as View, label: queue.ids.length ? `Queue ${queue.ids.length}` : 'Queue' }]
+              : []),
+            ...(d.status === 'complete' ? [{ value: 'grades' as View, label: 'Grades' }] : []),
             { value: 'board', label: 'Board' },
             { value: 'rosters', label: 'Rosters' },
           ]}
@@ -478,29 +534,28 @@ export function DraftPage() {
             availableOnly
             refreshKey={d.picks.length}
             onPlayer={(p) => setSheetPlayer(p)}
-            action={(p: SearchPlayer) =>
-              myTurn ? (
-                <button
-                  className="btn btn-small btn-gold"
-                  disabled={action.busy || d.paused}
-                  onClick={() =>
-                    void run(async () => {
-                      await api(`/leagues/${league.id}/draft/pick`, { body: { playerId: p.id, pickNo: d.onClock?.pickNo } });
-                      celebrate('small');
-                      buzz(30);
-                      toast(`${p.name} is yours`, '🖌️');
-                    })
-                  }
-                >
-                  Draft
-                </button>
-              ) : null
-            }
+            action={(p: SearchPlayer) => (
+              <span className="row queue-tools">
+                {league.myTeamId != null && <QueueStar queue={queue} player={p} />}
+                {draftButton(p)}
+              </span>
+            )}
           />
         </Card>
       )}
 
-      {(view === 'board' || (d.status === 'complete' && view === 'players')) && (
+      {d.status === 'drafting' && view === 'queue' && (
+        <Card className="flush" title="Your queue" actions={<span className="muted small">Autopick takes the top one</span>}>
+          <QueueList queue={queue} onPlayer={setSheetPlayer} draftButton={draftButton} />
+          <ErrorNote error={queue.error} />
+        </Card>
+      )}
+
+      {d.status === 'complete' && (view === 'grades' || view === 'players' || view === 'queue') && (
+        <DraftReportCard leagueId={league.id} teamById={teamById} myTeamId={league.myTeamId} onPlayer={setSheetPlayer} />
+      )}
+
+      {view === 'board' && (
         <Card>
           <div className="board-wrap">
             <div className="board" style={{ gridTemplateColumns: `28px repeat(${teams}, 104px)` }}>

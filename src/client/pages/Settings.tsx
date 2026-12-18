@@ -10,6 +10,7 @@ import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_COUNT, defaultBenchSlots
 import { toLocalInput } from '../format';
 import { DEFAULT_WAIVERS, WAIVER_TIME_ZONES, WEEKDAYS, fmtHour, type WaiverSettings } from '../../shared/waivers';
 import type { LockMode, WaiverState } from '../../shared/types';
+import { TRADE_MODES, TRADE_MODE_LABELS, TRADE_REVIEW_HOURS, type TradeMode } from '../../shared/trades';
 
 export function SettingsPage() {
   const { league, reload } = useLeague();
@@ -20,6 +21,7 @@ export function SettingsPage() {
     <div className="stack">
       <LeagueSettings />
       {league.allowFreeAgency && <WaiverSettingsCard />}
+      <TradeSettingsCard />
       <LockTimes />
       <ScoringSettings presets={meta.data?.scoringPresets ?? []} defaultPreset={meta.data?.defaultScoringPreset ?? 'mona_lisa'} />
       <TeamsAdmin />
@@ -531,6 +533,40 @@ function TeamsAdmin() {
         </div>
       )}
       {assigning == null && <ErrorNote error={action.error} />}
+    </Card>
+  );
+}
+
+/** Trades: off, through as soon as accepted, commissioner approval, or a league veto vote. */
+function TradeSettingsCard() {
+  const { league, reload } = useLeague();
+  const action = useAction();
+  const setMode = (tradeMode: TradeMode) =>
+    action.run(async () => {
+      await api(`/leagues/${league.id}`, { method: 'PATCH', body: { tradeMode } });
+      await reload();
+    });
+  return (
+    <Card title="Trades">
+      <Field label="How trades work">
+        <select value={league.tradeMode} disabled={action.busy} onChange={(e) => void setMode(e.target.value as TradeMode)}>
+          {TRADE_MODES.map((m) => (
+            <option key={m} value={m}>
+              {TRADE_MODE_LABELS[m]}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <p className="muted small">
+        {league.tradeMode === 'off'
+          ? 'Managers can’t trade with each other.'
+          : league.tradeMode === 'open'
+            ? 'A trade goes through the moment the other manager accepts it.'
+            : league.tradeMode === 'commissioner'
+              ? 'After the other manager accepts, the trade waits for you to approve or veto it (Trades, in the menu).'
+              : `After the other manager accepts, the rest of the league has ${TRADE_REVIEW_HOURS} hours to vote. If most of them vote to veto, the trade is off; otherwise it goes through. You can still approve or veto it yourself.`}
+      </p>
+      <ErrorNote error={action.error} />
     </Card>
   );
 }

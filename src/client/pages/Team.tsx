@@ -21,6 +21,7 @@ import { fillLineup, optimalLineup } from '../../shared/lineup';
 import { lineupProblems } from '../../shared/lineup-check';
 import { fmtCountdown, fmtDateTime, fmtPts1, nameHues } from '../format';
 import { buzz } from '../fun';
+import { AliveChip } from './Standings';
 
 type Selection = { kind: 'slot'; index: number } | { kind: 'bench'; playerId: string } | null;
 
@@ -310,6 +311,7 @@ export function TeamPage() {
               {data.team.managerName}
               {data.team.isCommissioner ? ' · commissioner 🎩' : ''} · {data.roster.length}/{league.rosterSize} players
             </p>
+            {scores.data?.alive?.counts[teamId] && <AliveChip phase={scores.data.alive.phase} count={scores.data.alive.counts[teamId]!} />}
           </div>
         </div>
         <div className="hero-stats">
@@ -333,6 +335,12 @@ export function TeamPage() {
           </div>
         </div>
       </section>
+
+      {league.tradeMode !== 'off' && league.draftStatus === 'complete' && league.myTeamId != null && teamId !== league.myTeamId && (
+        <Link className="btn btn-ghost btn-block" to={`/l/${league.id}/trades?with=${teamId}`}>
+          <ArrowLeftRight size={16} /> Propose a trade
+        </Link>
+      )}
 
       {canManage && managingOther && (
         <div className="callout small row" style={{ gap: 10 }}>

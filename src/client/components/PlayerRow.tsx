@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { PlayerInfo } from '../../shared/types';
 import { fmtPts1, playerHeadshot, teamLogo } from '../format';
 import { PosBadge } from './ui';
-import { PlayoffBadge } from '../nfl';
+import { PlayoffBadge, useEliminated } from '../nfl';
 
 const POS_COLOR: Record<string, string> = {
   QB: 'var(--pos-QB)',
@@ -49,7 +49,7 @@ export function InjuryTag({ injury }: { injury: string | null }) {
 export interface StatCell {
   label: string;
   value: number | null | undefined;
-  kind?: 'proj' | 'hot';
+  kind?: 'proj' | 'hot' | 'games';
 }
 
 /**
@@ -78,6 +78,8 @@ export function PlayerRow({
   state?: 'selected' | 'target' | 'dim';
   label?: string;
 }) {
+  // In the NFL postseason, players whose team is out can't score again.
+  const eliminated = useEliminated(player.team);
   const body = (
     <>
       {leading}
@@ -95,6 +97,7 @@ export function PlayerRow({
             <span>FA</span>
           ) : null}
           <PlayoffBadge team={player.team} />
+          {eliminated && <span className="tag tag-out-team">Eliminated</span>}
           <InjuryTag injury={player.injury} />
           {extraMeta}
         </span>
@@ -112,7 +115,7 @@ export function PlayerRow({
       )}
     </>
   );
-  const cls = `player-row ${state ?? ''}`;
+  const cls = `player-row ${state ?? ''} ${eliminated ? 'eliminated' : ''}`;
   if (!onClick) {
     return (
       <div className={cls}>

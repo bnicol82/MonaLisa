@@ -26,7 +26,7 @@ export function PlayerSearch({
 }) {
   const [q, setQ] = useState('');
   const [pos, setPos] = useState('');
-  const [sort, setSort] = useState<'proj' | 'rank' | 'seed'>('proj');
+  const [sort, setSort] = useState<'proj' | 'rank' | 'seed' | 'games'>('proj');
   const [playoffs, setPlayoffs] = useState(false);
   const [players, setPlayers] = useState<SearchPlayer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +56,7 @@ export function PlayerSearch({
   }, [q, pos, sort, playoffs, availableOnly, leagueId, refreshKey]);
 
   const hasProj = players?.some((p) => p.proj != null) ?? false;
+  const hasGames = players?.some((p) => p.games != null) ?? false;
 
   return (
     <div className="stack-sm">
@@ -88,6 +89,7 @@ export function PlayerSearch({
               { value: 'proj', label: 'Projected' },
               { value: 'rank', label: 'Rank' },
               { value: 'seed', label: 'Seed' },
+              { value: 'games', label: 'Games' },
             ]}
           />
         </div>
@@ -107,7 +109,10 @@ export function PlayerSearch({
               player={p}
               onClick={onPlayer ? () => onPlayer(p) : undefined}
               extraMeta={p.teamId != null && ownerName ? <span className="tag tag-owner">{ownerName(p.teamId)}</span> : null}
-              stats={hasProj ? [{ label: 'proj', value: p.proj, kind: 'proj' }] : []}
+              stats={[
+                ...(hasProj ? [{ label: 'proj', value: p.proj, kind: 'proj' as const }] : []),
+                ...(hasGames ? [{ label: 'games', value: p.games, kind: 'games' as const }] : []),
+              ]}
               trailing={action(p)}
             />
           ))}

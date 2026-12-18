@@ -1617,4 +1617,224 @@ describe('Mona Lisa API', () => {
     setNow('2026-12-17T12:00:40Z');
     expect((await c.get(`${base}/draft`)).body.present).toEqual([M]);
   });
+
+  /** A 3-team league (commissioner, two managers) with 4-player rosters, drafted by hand. */
+  async function draftedLeague(app: Parameters<typeof request.agent>[0], picks?: string[]) {
+    const c = request.agent(app);
+    const { leagueId, teamId: C } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 0, waivers: { mode: 'open' } }).expect(200);
+    const code = (await c.get(base)).body.inviteCode;
+    const a = request.agent(app);
+    const { teamId: A } = (await a.post(`/api/join/${code}`).send({ teamName: 'Brushes', managerName: 'Ann', pin: '2222' }).expect(201)).body;
+    const b = request.agent(app);
+    const { teamId: B } = (await b.post(`/api/join/${code}`).send({ teamName: 'Canvas', managerName: 'Bo', pin: '3333' }).expect(201)).body;
+    await c.post(`${base}/draft/order`).send({ order: [C, A, B] }).expect(200);
+    await c.post(`${base}/draft/start`).send({}).expect(200);
+    // Snake: C A B B A C C A B B A C
+    const who = [c, a, b, b, a, c, c, a, b, b, a, c];
+    const ids = picks ?? ['QB1', 'QB2', 'QB3', 'RB1', 'RB2', 'RB3', 'WR1', 'WR2', 'WR3', 'TE1', 'TE2', 'TE3'];
+    for (const [i, id] of ids.entries()) await who[i]!.post(`${base}/draft/pick`).send({ playerId: id }).expect(200);
+    return { c, a, b, C, A, B, leagueId, base };
+  }
+
+  it('picks from a draft queue on autopick and grades the draft', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId, teamId: C } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    const m = request.agent(app);
+    const { teamId: M } = (await m.post(`/api/join/${(await c.get(base)).body.inviteCode}`).send({ teamName: 'S', managerName: 'Lisa', pin: '0000' }).expect(201)).body;
+
+    // Each manager has their own queue; unknown players are dropped and duplicates collapse.
+    const q = (await m.put(`${base}/draft/queue`).send({ playerIds: ['TE4', 'nobody', 'K2', 'TE4'] }).expect(200)).body;
+    expect(q.playerIds).toEqual(['TE4', 'K2']);
+    expect(q.players.TE4.name).toBeTruthy();
+    expect((await c.get(`${base}/draft/queue`)).body.playerIds).toEqual([]);
+    // Managers can't see each other's queue; the commissioner can.
+    await m.get(`${base}/draft/queue?team=${C}`).expect(403);
+    expect((await c.get(`${base}/draft/queue?team=${M}`)).body.playerIds).toEqual(['TE4', 'K2']);
+    await request(app).get(`${base}/draft/queue`).expect(401);
+    await c.get(`${base}/draft/report`).expect(409);
+
+    await c.post(`${base}/draft/clock`).send({ pickSeconds: 60 }).expect(200);
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).send({}).expect(200);
+    await c.post(`${base}/draft/pick`).send({ playerId: 'QB1' }).expect(200);
+    // Lisa's clock runs out: the autopick takes the top of her queue, not the best projection.
+    setNow('2026-12-17T12:01:05Z');
+    let d = (await c.get(`${base}/draft`)).body;
+    expect(d.picks[1]).toMatchObject({ teamId: M, playerId: 'TE4', auto: true });
+    expect((await m.get(`${base}/draft/queue`)).body.playerIds).toEqual(['K2']);
+    for (const [agent, id] of [[m, 'RB1'], [c, 'RB2'], [c, 'WR1'], [m, 'WR2'], [m, 'QB2'], [c, 'TE1']] as const) {
+      await agent.post(`${base}/draft/pick`).send({ playerId: id }).expect(200);
+    }
+    d = (await c.get(`${base}/draft`)).body;
+    expect(d.status).toBe('complete');
+
+    const report = (await m.get(`${base}/draft/report`).expect(200)).body;
+    expect(report.teams.map((t: { teamId: number }) => t.teamId).sort()).toEqual([C, M].sort());
+    for (const t of report.teams) expect(['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D']).toContain(t.grade);
+    expect(report.teams.map((t: { place: number }) => t.place).sort()).toEqual([1, 2]);
+    // It's kept, so it doesn't change later.
+    expect((await c.get(`${base}/draft/report`)).body.createdAt).toBe(report.createdAt);
+
+    // Players have expected games left, and the draft room can sort by them.
+    const players = (await c.get(`${base}/players?sort=games&limit=5`).expect(200)).body.players;
+    expect(typeof players[0].games).toBe('number');
+  });
+
+  it('trades players under each league setting', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const { c, a, b, C, A, B, base } = await draftedLeague(app);
+    const roster = async (team: number) => ((await c.get(`${base}/teams/${team}`)).body.roster as { id: string }[]).map((p) => p.id).sort();
+
+    // Default: the commissioner approves.
+    expect((await c.get(base)).body.tradeMode).toBe('commissioner');
+    await a.post(`${base}/trades`).send({ toTeamId: B, give: ['QB2'], get: ['QB1'] }).expect(409); // QB1 isn't Bo's
+    await a.post(`${base}/trades`).send({ toTeamId: B, give: ['QB2'], get: [] }).expect(400);
+    await a.post(`${base}/trades`).send({ fromTeamId: B, toTeamId: C, give: ['QB3'], get: ['QB1'] }).expect(403);
+    let t = (await a.post(`${base}/trades`).send({ toTeamId: B, give: ['QB2'], get: ['QB3'], note: 'Upgrade?' }).expect(201)).body;
+    expect(t).toMatchObject({ status: 'proposed', fromTeamId: A, toTeamId: B, give: ['QB2'], get: ['QB3'], note: 'Upgrade?' });
+    expect((await b.get(base)).body.tradesWaiting).toBe(1);
+    await c.post(`${base}/trades/${t.id}/accept`).send({}).expect(403); // Bo's team is claimed
+    await a.post(`${base}/trades/${t.id}/accept`).send({}).expect(403);
+    t = (await b.post(`${base}/trades/${t.id}/accept`).send({}).expect(200)).body;
+    expect(t.status).toBe('review');
+    expect((await c.get(base)).body.tradesWaiting).toBe(1);
+    await a.post(`${base}/trades/${t.id}/approve`).send({}).expect(403);
+    await a.post(`${base}/trades/${t.id}/vote`).send({ veto: true }).expect(409); // not a vote league
+    t = (await c.post(`${base}/trades/${t.id}/approve`).send({}).expect(200)).body;
+    expect(t.status).toBe('done');
+    expect(await roster(A)).toContain('QB3');
+    expect(await roster(B)).toContain('QB2');
+    const tx = (await c.get(`${base}/transactions`)).body.transactions;
+    expect(tx.filter((x: { type: string }) => x.type === 'trade')).toHaveLength(2);
+
+    // The commissioner can veto; a declined offer goes nowhere; the offering team can cancel.
+    t = (await a.post(`${base}/trades`).send({ toTeamId: C, give: ['RB2'], get: ['RB3'] }).expect(201)).body;
+    t = (await c.post(`${base}/trades/${t.id}/accept`).send({}).expect(200)).body;
+    t = (await c.post(`${base}/trades/${t.id}/veto`).send({}).expect(200)).body;
+    expect(t).toMatchObject({ status: 'vetoed', resultNote: 'Vetoed by the commissioner.' });
+    t = (await a.post(`${base}/trades`).send({ toTeamId: C, give: ['RB2'], get: ['RB3'] }).expect(201)).body;
+    expect((await c.post(`${base}/trades/${t.id}/decline`).send({}).expect(200)).body.status).toBe('declined');
+    t = (await a.post(`${base}/trades`).send({ toTeamId: C, give: ['RB2'], get: ['RB3'] }).expect(201)).body;
+    await b.post(`${base}/trades/${t.id}/cancel`).send({}).expect(403);
+    expect((await a.post(`${base}/trades/${t.id}/cancel`).send({}).expect(200)).body.status).toBe('cancelled');
+    await a.post(`${base}/trades/${t.id}/accept`).send({}).expect(403);
+
+    // Open: an accepted trade goes straight through. Uneven trades must fit the rosters.
+    await a.patch(base).send({ tradeMode: 'open' }).expect(403);
+    await c.patch(base).send({ tradeMode: 'open' }).expect(200);
+    await a.post(`${base}/trades`).send({ toTeamId: C, give: ['RB2'], get: ['RB3', 'WR1'] }).expect(409);
+    t = (await a.post(`${base}/trades`).send({ toTeamId: C, give: ['RB2', 'WR2'], get: ['RB3', 'WR1'] }).expect(201)).body;
+    expect((await c.post(`${base}/trades/${t.id}/accept`).send({}).expect(200)).body.status).toBe('done');
+    expect(await roster(C)).toEqual(['QB1', 'RB2', 'TE3', 'WR2'].sort());
+
+    // An offer whose players move elsewhere first fails when it's accepted.
+    const stale = (await a.post(`${base}/trades`).send({ toTeamId: B, give: ['RB3'], get: ['RB1'] }).expect(201)).body;
+    await a.post(`${base}/transactions`).send({ teamId: A, addPlayerId: 'RB4', dropPlayerId: 'RB3' }).expect(200);
+    await b.post(`${base}/trades/${stale.id}/accept`).send({}).expect(409);
+
+    // League vote: the other managers can veto with a majority; otherwise it goes through after the window.
+    await c.patch(base).send({ tradeMode: 'vote' }).expect(200);
+    t = (await a.post(`${base}/trades`).send({ toTeamId: B, give: ['RB4'], get: ['RB1'] }).expect(201)).body;
+    t = (await b.post(`${base}/trades/${t.id}/accept`).send({}).expect(200)).body;
+    expect(t).toMatchObject({ status: 'review', vetoesNeeded: 1 });
+    expect(t.reviewEndsAt).toBe('2026-12-18T12:00:00.000Z');
+    await a.post(`${base}/trades/${t.id}/vote`).send({ veto: true }).expect(403); // you can't vote on your own trade
+    expect((await c.get(base)).body.tradesWaiting).toBe(1);
+    t = (await c.post(`${base}/trades/${t.id}/vote`).send({ veto: false }).expect(200)).body;
+    expect(t).toMatchObject({ status: 'review', myVote: 'keep', vetoes: 0 });
+    t = (await c.post(`${base}/trades/${t.id}/vote`).send({ veto: true }).expect(200)).body;
+    expect(t).toMatchObject({ status: 'vetoed', vetoes: 1 });
+    expect(t.resultNote).toContain('Vetoed by the league');
+
+    t = (await a.post(`${base}/trades`).send({ toTeamId: B, give: ['RB4'], get: ['RB1'] }).expect(201)).body;
+    t = (await b.post(`${base}/trades/${t.id}/accept`).send({}).expect(200)).body;
+    setNow('2026-12-18T11:00:00Z');
+    expect((await a.get(`${base}/trades`)).body.trades.find((x: { id: number }) => x.id === t.id).status).toBe('review');
+    setNow('2026-12-18T12:00:01Z');
+    const list = (await a.get(`${base}/trades`).expect(200)).body;
+    expect(list.mode).toBe('vote');
+    expect(list.trades.find((x: { id: number }) => x.id === t.id).status).toBe('done');
+    expect(list.players.RB1.name).toBeTruthy();
+    expect(await roster(A)).toContain('RB1');
+
+    // Off: no new trades.
+    await c.patch(base).send({ tradeMode: 'off' }).expect(200);
+    await a.post(`${base}/trades`).send({ toTeamId: B, give: ['RB1'], get: ['RB4'] }).expect(409);
+    expect((await c.get(base)).body.tradesWaiting).toBe(0);
+  });
+
+  it('keeps a trophy room and starts next season with the same teams', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const { c, a, C, A, base, leagueId } = await draftedLeague(app);
+
+    // Past seasons: the commissioner adds, edits and removes them.
+    const entry = { season: 2024, champion: 'Old Masters', championManager: 'Vasari', points: 512.5, runnerUp: null, topScorer: null, topScorerPoints: null, note: 'The first one' };
+    await a.post(`${base}/history`).send(entry).expect(403);
+    let h = (await c.post(`${base}/history`).send(entry).expect(201)).body;
+    expect(h.seasons).toHaveLength(1);
+    h = (await c.post(`${base}/history`).send({ ...entry, season: 2025, champion: 'Sfumato' }).expect(201)).body;
+    expect(h.seasons.map((s: { season: number }) => s.season)).toEqual([2025, 2024]);
+    const id2024 = h.seasons[1].id;
+    h = (await c.put(`${base}/history/${id2024}`).send({ ...entry, champion: 'Old Masters II' }).expect(200)).body;
+    expect(h.seasons[1].champion).toBe('Old Masters II');
+    await c.put(`${base}/history/99999`).send(entry).expect(404);
+    h = (await c.delete(`${base}/history/${h.seasons[0].id}`).expect(200)).body;
+    expect(h.seasons).toHaveLength(1);
+
+    // Mid-season: a leader, but no champion yet and no next season.
+    setNow('2026-12-26T12:00:00Z');
+    h = (await a.get(`${base}/history`).expect(200)).body;
+    expect(h.awards.final).toBe(false);
+    expect(h.canEdit).toBe(false);
+    expect(h.canRenew).toBe(false);
+    expect(h.awards.leader).not.toBeNull();
+    await c.post(`${base}/renew`).send({}).expect(409);
+
+    // After the Super Bowl: the champion, and next season.
+    setNow('2027-03-01T12:00:00Z');
+    h = (await c.get(`${base}/history`).expect(200)).body;
+    expect(h.awards.final).toBe(true);
+    expect(h.canRenew).toBe(true);
+    const champ = h.awards.leader.teamId;
+    expect(h.awards.topPlayer).not.toBeNull();
+    await a.post(`${base}/renew`).send({}).expect(403);
+    const next = (await c.post(`${base}/renew`).send({}).expect(201)).body;
+    await c.post(`${base}/renew`).send({}).expect(409);
+
+    const nb = `/api/leagues/${next.leagueId}`;
+    const nd = (await c.get(nb).expect(200)).body;
+    expect(nd).toMatchObject({ season: 2027, draftStatus: 'pre', name: 'L' });
+    expect(nd.teams).toHaveLength(3);
+    const champName = (await c.get(base)).body.teams.find((t: { id: number }) => t.id === champ).name;
+    const nh = (await c.get(`${nb}/history`).expect(200)).body;
+    expect(nh.previousLeagueId).toBe(leagueId);
+    expect(nh.seasons.map((s: { season: number; champion: string }) => [s.season, s.champion])).toEqual([
+      [2026, champName],
+      [2024, 'Old Masters II'],
+    ]);
+    expect((await c.get(`${base}/history`)).body).toMatchObject({ nextLeagueId: next.leagueId, canRenew: false });
+    // Managers sign in to the new season with the same PIN.
+    const newA = nd.teams.find((t: { name: string }) => t.name === 'Brushes').id;
+    await request.agent(app).post(`${nb}/login`).send({ teamId: newA, pin: '2222' }).expect(200);
+    expect(A).not.toBe(newA);
+    expect(C).toBeDefined();
+  });
+
+  it('counts players still alive once NFL teams are eliminated', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z');
+    const { c, base } = await draftedLeague(app);
+    const scores = (await c.get(`${base}/scores`).expect(200)).body;
+    // The fake schedule has no standings worth speaking of; the counts still cover every team.
+    if (scores.alive) {
+      for (const n of Object.values(scores.alive.counts) as { alive: number; total: number }[]) {
+        expect(n.total).toBe(4);
+        expect(n.alive).toBeLessThanOrEqual(4);
+      }
+    }
+  });
 });

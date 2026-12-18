@@ -7,6 +7,19 @@ import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.
 import { EspnClient } from './espn.js';
 import { isEmoji, readLogo, teamColor, writeLogo, type LogoChoice } from '../shared/profile.js';
 import { isNflTeam } from '../shared/nfl.js';
+import { expectedGamesLeft, teamAlive } from '../shared/outlook.js';
+import { draftReport, type DraftReportCore, type ReportPick } from '../shared/report.js';
+import { seasonAwards } from '../shared/history.js';
+import {
+  MAX_TRADE_PLAYERS,
+  OPEN_TRADE_STATUSES,
+  TRADE_NOTE_MAX,
+  TRADE_REVIEW_HOURS,
+  readTradeMode,
+  vetoesNeeded,
+  type TradeMode,
+  type TradeStatus,
+} from '../shared/trades.js';
 import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsResult, type PlayoffMark } from '../shared/standings.js';
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
@@ -54,6 +67,12 @@ import type {
   ChatPoll,
   ChatResponse,
   RecapResponse,
+  DraftQueue,
+  DraftReport,
+  HistoryEntry,
+  HistoryResponse,
+  TradeView,
+  TradesResponse,
   DraftState,
   DraftStatus,
   GameStatus,
@@ -89,6 +108,8 @@ import type {
 const PRESENCE_SAVE_MS = 8_000;
 /** Someone counts as in the draft room if seen this recently. */
 const PRESENCE_TTL_MS = 25_000;
+/** The most players a draft queue holds. */
+const MAX_QUEUE = 50;
 
 /** Weeks this close to now (by their usual lock time) take kickoff times from the NFL schedule. */
 const SCHEDULE_WINDOW_MS = 9 * 86_400_000;
@@ -120,6 +141,9 @@ export interface LeagueRow {
   lock_mode: string | null;
   draft_at: string | null;
   draft_window_json: string | null;
+  draft_report_json: string | null;
+  trade_mode: string | null;
+  previous_league_id: string | null;
 }
 
 interface WaiverRow {
@@ -155,6 +179,31 @@ interface RosterRow {
   team_id: number;
   player_id: string;
   acquired_via: string;
+}
+
+interface TradeRow {
+  id: number;
+  league_id: string;
+  from_team: number;
+  to_team: number;
+  give_json: string;
+  get_json: string;
+  note: string | null;
+  status: TradeStatus;
+  created_at: string;
+  responded_at: string | null;
+  review_ends_at: string | null;
+  closed_at: string | null;
+  result_note: string | null;
+}
+
+function parseIds(json: string): string[] {
+  try {
+    const v = JSON.parse(json) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 export interface Actor {
@@ -349,6 +398,7 @@ export class LeagueService {
   }
 
   async leagueDetail(id: string, myTeamId: number | null): Promise<LeagueDetail> {
+    await this.settleTrades(id);
     const league = await this.startIfScheduled(await this.league(id));
     const [actor, weeks, teams] = await Promise.all([this.actor(id, myTeamId), this.weeks(league), this.teams(id)]);
     return {
@@ -374,6 +424,8 @@ export class LeagueService {
       myTeamId: actor.teamId,
       isCommissioner: actor.isCommissioner,
       waivers: await this.waiverSummary(league, weeks),
+      tradeMode: readTradeMode(league.trade_mode),
+      tradesWaiting: await this.tradesWaiting(league, actor),
     };
   }
 
@@ -483,6 +535,7 @@ export class LeagueService {
       allowFreeAgency?: boolean;
       waivers?: Partial<WaiverSettings>;
       lockMode?: LockMode;
+      tradeMode?: TradeMode;
     },
   ): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
@@ -495,6 +548,7 @@ export class LeagueService {
     if (patch.name !== undefined) next.name = patch.name.trim();
     if (patch.allowFreeAgency !== undefined) next.allow_free_agency = patch.allowFreeAgency ? 1 : 0;
     if (patch.lockMode !== undefined) next.lock_mode = patch.lockMode;
+    if (patch.tradeMode !== undefined) next.trade_mode = patch.tradeMode;
     if (patch.waivers) {
       const merged = { ...this.waiverSettings(league), ...patch.waivers };
       if (merged.dayStartHour >= merged.dayEndHour) throw badRequest('The waiver clock has to start before it stops each day.');
@@ -523,11 +577,11 @@ export class LeagueService {
     await this.db.tx(async (q) => {
       await q.query(
         `UPDATE leagues SET name = $1, start_week = $2, max_teams = $3, bench_slots = $4, bench_auto = $5, allow_free_agency = $6,
-           waiver_json = $7, lock_mode = $8
-         WHERE id = $9`,
+           waiver_json = $7, lock_mode = $8, trade_mode = $9
+         WHERE id = $10`,
         [
           next.name, next.start_week, next.max_teams, next.bench_slots, next.bench_auto, next.allow_free_agency, next.waiver_json,
-          next.lock_mode, leagueId,
+          next.lock_mode, next.trade_mode, leagueId,
         ],
       );
       if (next.start_week !== league.start_week) await this.seedWeekLocks(q, leagueId, league.season, next.start_week);
@@ -1220,9 +1274,15 @@ export class LeagueService {
         const pool = [...players.values()].filter(
           (p) => p.team && !owned.has(p.id) && p.positions.some((pos) => (POSITIONS as readonly string[]).includes(pos)),
         );
+        // The manager's draft queue comes first: the top player on it who's still there.
+        const queued = (
+          await q.query<{ player_id: string }>('SELECT player_id FROM draft_queue WHERE team_id = $1 ORDER BY rank', [slot.teamId])
+        )
+          .map((r) => players.get(r.player_id))
+          .find((p): p is PlayerInfo => p != null && !owned.has(p.id));
         const healthy = pool.filter((p) => !UNAVAILABLE.has(p.injury ?? ''));
         const candidates = (healthy.length ? healthy : pool).sort(byValue).map(entry);
-        const choice = chooseAutopick(roster, candidates);
+        const choice = queued ? entry(queued) : chooseAutopick(roster, candidates);
         if (!choice) return;
         const at = this.now().toISOString();
         await q.query('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at, auto) VALUES ($1, $2, $3, $4, $5, 1)', [
@@ -1352,6 +1412,84 @@ export class LeagueService {
     }
   }
 
+  /**
+   * The draft report card. It's worked out the first time someone looks after the draft ends,
+   * then kept, so grades don't drift as the season goes on.
+   */
+  async draftReport(leagueId: string): Promise<DraftReport> {
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'complete') throw conflict('The report card comes out when the draft is over.');
+    const players = await this.playersOrEmpty();
+    let core: DraftReportCore & { createdAt: string };
+    if (league.draft_report_json) {
+      core = JSON.parse(league.draft_report_json) as DraftReportCore & { createdAt: string };
+    } else {
+      const [teams, picks, weeks, outlook] = await Promise.all([
+        this.teams(leagueId),
+        this.db.query<{ pick_no: number; team_id: number; player_id: string }>(
+          'SELECT pick_no, team_id, player_id FROM draft_picks WHERE league_id = $1 ORDER BY pick_no',
+          [leagueId],
+        ),
+        this.weeks(league),
+        this.nflOutlook(league),
+      ]);
+      const proj = await this.projectedPoints(league, nextWeek(weeks), players);
+      const weeksLeft = weeks.filter((w) => !w.closed).length;
+      const valueOf = (p: PlayerInfo | undefined) => {
+        if (!p) return 0;
+        const games = outlook?.gamesLeft && p.team ? (outlook.gamesLeft[p.team] ?? 0) : weeksLeft;
+        // Without projections, fall back on the overall rank.
+        const perGame = proj.size ? (proj.get(p.id) ?? 0) : Math.max(0, 300 - (p.rank ?? 300)) / 20;
+        return perGame * games;
+      };
+      const reportPicks: ReportPick[] = picks.map((r) => {
+        const p = players.get(r.player_id);
+        return { pickNo: r.pick_no, teamId: r.team_id, playerId: r.player_id, positions: p?.positions ?? [], rank: p?.rank ?? null, value: valueOf(p) };
+      });
+      core = { ...draftReport(reportPicks, teams.map((t) => t.id)), createdAt: this.now().toISOString() };
+      await this.db.query('UPDATE leagues SET draft_report_json = $1 WHERE id = $2 AND draft_status = $3', [
+        JSON.stringify(core),
+        leagueId,
+        'complete',
+      ]);
+    }
+    const ids = new Set([
+      ...core.teams.flatMap((t) => [t.steal?.playerId, t.reach?.playerId]),
+      core.steal?.playerId,
+      core.reach?.playerId,
+    ]);
+    const used: Record<string, PlayerInfo> = {};
+    for (const id of ids) if (id && players.has(id)) used[id] = players.get(id)!;
+    return { ...core, players: used };
+  }
+
+  /** A manager's draft queue, best first, without players who are already taken. */
+  async draftQueue(leagueId: string, teamId: number): Promise<DraftQueue> {
+    await this.team(leagueId, teamId);
+    const [rows, owned, players] = await Promise.all([
+      this.db.query<{ player_id: string }>('SELECT player_id FROM draft_queue WHERE team_id = $1 ORDER BY rank', [teamId]),
+      this.db.query<{ player_id: string }>('SELECT player_id FROM roster_players WHERE league_id = $1', [leagueId]),
+      this.playersOrEmpty(),
+    ]);
+    const taken = new Set(owned.map((r) => r.player_id));
+    const ids = rows.map((r) => r.player_id).filter((id) => !taken.has(id) && players.has(id));
+    return { playerIds: ids, players: Object.fromEntries(ids.map((id) => [id, players.get(id)!])) };
+  }
+
+  async setDraftQueue(leagueId: string, actor: Actor, teamId: number, playerIds: string[]): Promise<DraftQueue> {
+    this.requireOwnerOrCommish(actor, teamId);
+    await this.team(leagueId, teamId);
+    const players = await this.players();
+    const ids = [...new Set(playerIds)].filter((id) => players.has(id)).slice(0, MAX_QUEUE);
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM draft_queue WHERE team_id = $1', [teamId]);
+      for (const [i, id] of ids.entries()) {
+        await q.query('INSERT INTO draft_queue (team_id, player_id, rank) VALUES ($1, $2, $3)', [teamId, id, i]);
+      }
+    });
+    return this.draftQueue(leagueId, teamId);
+  }
+
   async undoPick(leagueId: string, actor: Actor): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const league = await this.league(leagueId);
@@ -1374,7 +1512,7 @@ export class LeagueService {
       );
       // The team gets a full clock back (still frozen if the draft is paused).
       await q.query(
-        `UPDATE leagues SET draft_status = 'drafting', pick_started_at = $1,
+        `UPDATE leagues SET draft_status = 'drafting', pick_started_at = $1, draft_report_json = NULL,
            draft_paused_at = CASE WHEN draft_paused_at IS NULL THEN NULL ELSE $1 END
          WHERE id = $2`,
         [now, leagueId],
@@ -1465,7 +1603,11 @@ export class LeagueService {
       await q.query('DELETE FROM lineups WHERE team_id IN (SELECT id FROM teams WHERE league_id = $1)', [leagueId]);
       await q.query('DELETE FROM transactions WHERE league_id = $1', [leagueId]);
       await q.query('DELETE FROM waiver_periods WHERE league_id = $1', [leagueId]);
-      await q.query(`UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL WHERE id = $1`, [leagueId]);
+      await q.query('DELETE FROM trades WHERE league_id = $1', [leagueId]);
+      await q.query(
+        `UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL, draft_report_json = NULL WHERE id = $1`,
+        [leagueId],
+      );
     });
   }
 
@@ -1561,6 +1703,480 @@ export class LeagueService {
         w.week,
       ]);
     }
+  }
+
+  // ------------------------------------------------------------------ trades
+
+  private claimedTeam(t: TeamRow): boolean {
+    return t.pin_hash != null || t.account_id != null;
+  }
+
+  /** Managers who can vote on a trade: everyone with a real manager except the two teams in it. */
+  private tradeVoters(teams: TeamRow[], trade: TradeRow): number[] {
+    return teams.filter((t) => this.claimedTeam(t) && t.id !== trade.from_team && t.id !== trade.to_team).map((t) => t.id);
+  }
+
+  /** Players whose game has started in a week that's under way (they can't be traded until it's over). */
+  private async lockedNow(league: LeagueRow, players: Map<string, PlayerInfo>): Promise<(playerId: string) => boolean> {
+    const { weeks, games } = await this.weeksWithGames(league);
+    const checks = weeks.filter((w) => w.locked && !w.closed).map((w) => this.lockFor(league, w, games.get(w.week) ?? null, players));
+    return (id) => checks.some((locked) => locked(id));
+  }
+
+  /** Can this trade happen right now? Returns the reason it can't, or null. */
+  private async tradeProblem(
+    q: Queryable,
+    league: LeagueRow,
+    from: number,
+    give: string[],
+    to: number,
+    get: string[],
+    players: Map<string, PlayerInfo>,
+    locked?: (playerId: string) => boolean,
+  ): Promise<string | null> {
+    const [fromRoster, toRoster] = await Promise.all([this.teamRoster(from, q), this.teamRoster(to, q)]);
+    const mine = new Set(fromRoster.map((r) => r.player_id));
+    const theirs = new Set(toRoster.map((r) => r.player_id));
+    const name = (id: string) => players.get(id)?.name ?? 'A player';
+    const gone = give.find((id) => !mine.has(id)) ?? get.find((id) => !theirs.has(id));
+    if (gone) return `${name(gone)} isn’t on that roster anymore.`;
+    const size = rosterSize(league.bench_slots);
+    if (fromRoster.length - give.length + get.length > size || toRoster.length - get.length + give.length > size) {
+      return `Rosters hold ${size} players: one team would have too many. Drop someone first, or even out the players.`;
+    }
+    const isLocked = locked ?? (await this.lockedNow(league, players));
+    const playing = [...give, ...get].find(isLocked);
+    if (playing) return `${name(playing)}’s game has started. Trade him after this week’s games.`;
+    return null;
+  }
+
+  private async tradeRow(leagueId: string, tradeId: number, q: Queryable = this.db): Promise<TradeRow> {
+    const row = await one<TradeRow>(q, 'SELECT * FROM trades WHERE id = $1 AND league_id = $2', [tradeId, leagueId]);
+    if (!row) throw notFound('That trade isn’t in this league.');
+    return row;
+  }
+
+  async proposeTrade(
+    leagueId: string,
+    actor: Actor,
+    input: { fromTeamId?: number; toTeamId: number; give: string[]; get: string[]; note?: string | null },
+  ): Promise<TradeView> {
+    const league = await this.league(leagueId);
+    const mode = readTradeMode(league.trade_mode);
+    if (mode === 'off') throw conflict('Trades are turned off in this league.');
+    if (league.draft_status !== 'complete') throw conflict('Trades open after the draft.');
+    const from = input.fromTeamId ?? actor.teamId;
+    if (from == null) throw forbidden('Sign in to your team first.');
+    this.requireOwnerOrCommish(actor, from);
+    if (from === input.toTeamId) throw badRequest('Pick another team to trade with.');
+    await Promise.all([this.team(leagueId, from), this.team(leagueId, input.toTeamId)]);
+    const give = [...new Set(input.give)];
+    const get = [...new Set(input.get)];
+    if (give.length === 0 || get.length === 0) throw badRequest('A trade needs at least one player from each team.');
+    if (give.length > MAX_TRADE_PLAYERS || get.length > MAX_TRADE_PLAYERS) throw badRequest(`Up to ${MAX_TRADE_PLAYERS} players a side.`);
+    const players = await this.players();
+    const problem = await this.tradeProblem(this.db, league, from, give, input.toTeamId, get, players);
+    if (problem) throw conflict(problem);
+    const note = input.note?.trim().slice(0, TRADE_NOTE_MAX) || null;
+    const row = await one<{ id: number }>(
+      this.db,
+      `INSERT INTO trades (league_id, from_team, to_team, give_json, get_json, note, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7) RETURNING id`,
+      [leagueId, from, input.toTeamId, JSON.stringify(give), JSON.stringify(get), note, this.now().toISOString()],
+    );
+    return this.tradeView(leagueId, row!.id, actor);
+  }
+
+  /** The other manager answers an offer. (The commissioner answers for teams nobody has claimed.) */
+  async respondTrade(leagueId: string, actor: Actor, tradeId: number, accept: boolean): Promise<TradeView> {
+    const league = await this.league(leagueId);
+    const trade = await this.tradeRow(leagueId, tradeId);
+    const toTeam = await this.team(leagueId, trade.to_team);
+    const mayAnswer = actor.teamId === trade.to_team || (actor.isCommissioner && !this.claimedTeam(toTeam));
+    if (!mayAnswer) throw forbidden('Only the team this trade was offered to can answer it.');
+    if (trade.status !== 'proposed') throw conflict('This trade has already been answered.');
+    const now = this.now();
+    if (!accept) {
+      await this.db.query(`UPDATE trades SET status = 'declined', responded_at = $1, closed_at = $1 WHERE id = $2`, [now.toISOString(), tradeId]);
+      return this.tradeView(leagueId, tradeId, actor);
+    }
+    const players = await this.players();
+    const problem = await this.tradeProblem(this.db, league, trade.from_team, parseIds(trade.give_json), trade.to_team, parseIds(trade.get_json), players);
+    if (problem) throw conflict(problem);
+    const mode = readTradeMode(league.trade_mode);
+    if (mode === 'off') throw conflict('Trades are turned off in this league.');
+    const reviewEnds = mode === 'vote' ? new Date(now.getTime() + TRADE_REVIEW_HOURS * 3_600_000).toISOString() : null;
+    await this.db.query(`UPDATE trades SET status = 'review', responded_at = $1, review_ends_at = $2 WHERE id = $3 AND status = 'proposed'`, [
+      now.toISOString(),
+      reviewEnds,
+      tradeId,
+    ]);
+    if (mode === 'open') await this.executeTrade(league, tradeId);
+    return this.tradeView(leagueId, tradeId, actor);
+  }
+
+  /** The team that offered a trade takes it back (either team can, while it's under review). */
+  async cancelTrade(leagueId: string, actor: Actor, tradeId: number): Promise<TradeView> {
+    const trade = await this.tradeRow(leagueId, tradeId);
+    const mine = actor.teamId === trade.from_team || (trade.status === 'review' && actor.teamId === trade.to_team);
+    if (!mine && !actor.isCommissioner) throw forbidden('That’s not your trade.');
+    if (!OPEN_TRADE_STATUSES.includes(trade.status)) throw conflict('This trade is already settled.');
+    await this.db.query(`UPDATE trades SET status = 'cancelled', closed_at = $1 WHERE id = $2`, [this.now().toISOString(), tradeId]);
+    return this.tradeView(leagueId, tradeId, actor);
+  }
+
+  /** The commissioner approves or vetoes a trade under review (in any review mode). */
+  async reviewTrade(leagueId: string, actor: Actor, tradeId: number, approve: boolean): Promise<TradeView> {
+    if (!actor.isCommissioner) throw forbidden();
+    const league = await this.league(leagueId);
+    const trade = await this.tradeRow(leagueId, tradeId);
+    if (trade.status !== 'review') throw conflict('This trade isn’t waiting for review.');
+    if (approve) await this.executeTrade(league, tradeId);
+    else {
+      await this.db.query(`UPDATE trades SET status = 'vetoed', closed_at = $1, result_note = $2 WHERE id = $3 AND status = 'review'`, [
+        this.now().toISOString(),
+        'Vetoed by the commissioner.',
+        tradeId,
+      ]);
+    }
+    return this.tradeView(leagueId, tradeId, actor);
+  }
+
+  /** Vote mode: another manager votes to veto a trade (or to let it stand). */
+  async voteTrade(leagueId: string, actor: Actor, tradeId: number, veto: boolean): Promise<TradeView> {
+    const league = await this.league(leagueId);
+    if (readTradeMode(league.trade_mode) !== 'vote') throw conflict('This league doesn’t vote on trades.');
+    const trade = await this.tradeRow(leagueId, tradeId);
+    if (trade.status !== 'review') throw conflict('Voting on this trade is over.');
+    const teams = await this.teams(leagueId);
+    const voters = this.tradeVoters(teams, trade);
+    if (actor.teamId == null || !voters.includes(actor.teamId)) throw forbidden('Only the other managers vote on a trade.');
+    await this.db.query(
+      `INSERT INTO trade_votes (trade_id, team_id, veto) VALUES ($1, $2, $3)
+       ON CONFLICT (trade_id, team_id) DO UPDATE SET veto = EXCLUDED.veto`,
+      [tradeId, actor.teamId, veto ? 1 : 0],
+    );
+    const vetoes = await this.tradeVetoes(tradeId);
+    if (vetoes >= vetoesNeeded(voters.length)) {
+      await this.db.query(`UPDATE trades SET status = 'vetoed', closed_at = $1, result_note = $2 WHERE id = $3 AND status = 'review'`, [
+        this.now().toISOString(),
+        `Vetoed by the league (${vetoes} of ${voters.length} managers).`,
+        tradeId,
+      ]);
+    }
+    return this.tradeView(leagueId, tradeId, actor);
+  }
+
+  private async tradeVetoes(tradeId: number): Promise<number> {
+    const row = await one<{ n: number }>(this.db, 'SELECT COUNT(*) AS n FROM trade_votes WHERE trade_id = $1 AND veto = 1', [tradeId]);
+    return Number(row?.n ?? 0);
+  }
+
+  /** Swap the players. If the trade can't happen anymore, it's marked failed with the reason. */
+  private async executeTrade(league: LeagueRow, tradeId: number): Promise<void> {
+    const players = await this.players();
+    await this.snapshotLockedWeeks(league, players);
+    // Read the week locks before the transaction (PGlite has a single connection).
+    const locked = await this.lockedNow(league, players);
+    let moved: { from: number; to: number; ids: string[] }[] = [];
+    await this.db.tx(async (q) => {
+      const trade = await one<TradeRow>(q, 'SELECT * FROM trades WHERE id = $1 FOR UPDATE', [tradeId]);
+      if (!trade || trade.status !== 'review') return;
+      // Lock both rosters, lower team id first (the same order everywhere, so two trades can't deadlock).
+      for (const id of [trade.from_team, trade.to_team].sort((a, b) => a - b)) await q.query('SELECT id FROM teams WHERE id = $1 FOR UPDATE', [id]);
+      const give = parseIds(trade.give_json);
+      const get = parseIds(trade.get_json);
+      const at = this.now().toISOString();
+      const problem = await this.tradeProblem(q, league, trade.from_team, give, trade.to_team, get, players, locked);
+      if (problem) {
+        await q.query(`UPDATE trades SET status = 'failed', closed_at = $1, result_note = $2 WHERE id = $3`, [at, problem, tradeId]);
+        return;
+      }
+      moved = [
+        { from: trade.from_team, to: trade.to_team, ids: give },
+        { from: trade.to_team, to: trade.from_team, ids: get },
+      ];
+      for (const side of moved) {
+        for (const id of side.ids) {
+          await q.query(
+            `UPDATE roster_players SET team_id = $1, acquired_via = 'trade', acquired_at = $2 WHERE league_id = $3 AND player_id = $4 AND team_id = $5`,
+            [side.to, at, league.id, id, side.from],
+          );
+          await q.query(
+            'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, NULL, $5)',
+            [league.id, side.to, 'trade', id, at],
+          );
+        }
+      }
+      await q.query(`UPDATE trades SET status = 'done', closed_at = $1 WHERE id = $2`, [at, tradeId]);
+    });
+    for (const side of moved) for (const id of side.ids) await this.releaseFromOpenLineups(league, side.from, id, players);
+  }
+
+  /** Vote mode: trades whose veto window has closed go through. */
+  async settleTrades(leagueId: string): Promise<void> {
+    const league = await this.league(leagueId);
+    if (readTradeMode(league.trade_mode) !== 'vote') return;
+    const due = await this.db.query<{ id: number }>(
+      `SELECT id FROM trades WHERE league_id = $1 AND status = 'review' AND review_ends_at IS NOT NULL AND review_ends_at <= $2 ORDER BY id`,
+      [leagueId, this.now().toISOString()],
+    );
+    for (const t of due) await this.executeTrade(league, t.id);
+  }
+
+  private async tradeViews(league: LeagueRow, rows: TradeRow[], actor: Actor): Promise<TradeView[]> {
+    if (rows.length === 0) return [];
+    const teams = await this.teams(league.id);
+    const mode = readTradeMode(league.trade_mode);
+    const votes = await this.db.query<{ trade_id: number; team_id: number; veto: number }>(
+      'SELECT trade_id, team_id, veto FROM trade_votes WHERE trade_id = ANY($1::int[])',
+      [rows.map((r) => r.id)],
+    );
+    const toClaimed = new Map(teams.map((t) => [t.id, this.claimedTeam(t)]));
+    return rows.map((r) => {
+      const voters = this.tradeVoters(teams, r);
+      const mine = votes.find((v) => v.trade_id === r.id && v.team_id === actor.teamId);
+      const proposed = r.status === 'proposed';
+      const review = r.status === 'review';
+      const canVote = mode === 'vote' && review && actor.teamId != null && voters.includes(actor.teamId);
+      return {
+        id: r.id,
+        fromTeamId: r.from_team,
+        give: parseIds(r.give_json),
+        toTeamId: r.to_team,
+        get: parseIds(r.get_json),
+        note: r.note,
+        status: r.status,
+        createdAt: r.created_at,
+        respondedAt: r.responded_at,
+        reviewEndsAt: r.review_ends_at,
+        closedAt: r.closed_at,
+        resultNote: r.result_note,
+        vetoes: votes.filter((v) => v.trade_id === r.id && v.veto === 1).length,
+        vetoesNeeded: mode === 'vote' && Number.isFinite(vetoesNeeded(voters.length)) ? vetoesNeeded(voters.length) : null,
+        myVote: mine ? (mine.veto === 1 ? 'veto' : 'keep') : null,
+        can: {
+          accept: proposed && (actor.teamId === r.to_team || (actor.isCommissioner && !toClaimed.get(r.to_team))),
+          decline: proposed && (actor.teamId === r.to_team || (actor.isCommissioner && !toClaimed.get(r.to_team))),
+          cancel: (proposed && actor.teamId === r.from_team) || (review && (actor.teamId === r.from_team || actor.teamId === r.to_team)),
+          approve: review && actor.isCommissioner,
+          veto: review && actor.isCommissioner,
+          vote: canVote,
+        },
+      };
+    });
+  }
+
+  private async tradeView(leagueId: string, tradeId: number, actor: Actor): Promise<TradeView> {
+    const league = await this.league(leagueId);
+    const [view] = await this.tradeViews(league, [await this.tradeRow(leagueId, tradeId)], actor);
+    return view!;
+  }
+
+  /** Open trades first, then the last few settled ones. */
+  async trades(leagueId: string, actor: Actor): Promise<TradesResponse> {
+    await this.settleTrades(leagueId);
+    const league = await this.league(leagueId);
+    const rows = await this.db.query<TradeRow>(
+      `(SELECT * FROM trades WHERE league_id = $1 AND status IN ('proposed', 'review'))
+       UNION ALL
+       (SELECT * FROM trades WHERE league_id = $1 AND status NOT IN ('proposed', 'review') ORDER BY id DESC LIMIT 30)`,
+      [leagueId],
+    );
+    rows.sort((a, b) => Number(OPEN_TRADE_STATUSES.includes(b.status)) - Number(OPEN_TRADE_STATUSES.includes(a.status)) || b.id - a.id);
+    const views = await this.tradeViews(league, rows, actor);
+    const all = await this.playersOrEmpty();
+    const players: Record<string, PlayerInfo> = {};
+    for (const v of views) for (const id of [...v.give, ...v.get]) if (all.has(id)) players[id] = all.get(id)!;
+    return { mode: readTradeMode(league.trade_mode), reviewHours: TRADE_REVIEW_HOURS, trades: views, players };
+  }
+
+  /** How many trades are waiting on this manager (for the badge). */
+  async tradesWaiting(league: LeagueRow, actor: Actor): Promise<number> {
+    if (actor.teamId == null || readTradeMode(league.trade_mode) === 'off') return 0;
+    const rows = await this.db.query<TradeRow>(`SELECT * FROM trades WHERE league_id = $1 AND status IN ('proposed', 'review')`, [league.id]);
+    if (rows.length === 0) return 0;
+    const views = await this.tradeViews(league, rows, actor);
+    return views.filter((v) => v.can.accept || v.can.approve || (v.can.vote && v.myVote == null)).length;
+  }
+
+  // ------------------------------------------------------------------ history
+
+  private async nextLeagueId(leagueId: string): Promise<string | null> {
+    const row = await one<{ id: string }>(this.db, 'SELECT id FROM leagues WHERE previous_league_id = $1 ORDER BY created_at LIMIT 1', [leagueId]);
+    return row?.id ?? null;
+  }
+
+  private async historyRows(leagueId: string, q: Queryable = this.db): Promise<HistoryEntry[]> {
+    const rows = await q.query<{
+      id: number;
+      season: number;
+      champion: string;
+      champion_manager: string | null;
+      points: number | null;
+      runner_up: string | null;
+      top_scorer: string | null;
+      top_scorer_points: number | null;
+      note: string | null;
+    }>('SELECT * FROM league_history WHERE league_id = $1 ORDER BY season DESC, id DESC', [leagueId]);
+    return rows.map((r) => ({
+      id: r.id,
+      season: r.season,
+      champion: r.champion,
+      championManager: r.champion_manager,
+      points: r.points,
+      runnerUp: r.runner_up,
+      topScorer: r.top_scorer,
+      topScorerPoints: r.top_scorer_points,
+      note: r.note,
+    }));
+  }
+
+  /** The trophy room: this season's winners and records, and every past season. */
+  async history(leagueId: string, actor: Actor): Promise<HistoryResponse> {
+    const league = await this.league(leagueId);
+    const [scores, seasons, nextLeagueId] = await Promise.all([this.scores(leagueId), this.historyRows(leagueId), this.nextLeagueId(leagueId)]);
+    const awards = seasonAwards(scores);
+    const all = await this.playersOrEmpty();
+    const players: Record<string, PlayerInfo> = {};
+    for (const id of [awards.topPlayer?.playerId, awards.bestGame?.playerId]) if (id && all.has(id)) players[id] = all.get(id)!;
+    return {
+      leagueName: league.name,
+      season: league.season,
+      awards,
+      players,
+      seasons,
+      nextLeagueId,
+      previousLeagueId: league.previous_league_id,
+      canEdit: actor.isCommissioner,
+      canRenew: actor.isCommissioner && awards.final && nextLeagueId == null,
+    };
+  }
+
+  async addHistory(leagueId: string, actor: Actor, entry: Omit<HistoryEntry, 'id'>): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    await this.league(leagueId);
+    await this.db.query(
+      `INSERT INTO league_history (league_id, season, champion, champion_manager, points, runner_up, top_scorer, top_scorer_points, note, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        leagueId,
+        entry.season,
+        entry.champion.trim(),
+        entry.championManager?.trim() || null,
+        entry.points,
+        entry.runnerUp?.trim() || null,
+        entry.topScorer?.trim() || null,
+        entry.topScorerPoints,
+        entry.note?.trim() || null,
+        this.now().toISOString(),
+      ],
+    );
+  }
+
+  async updateHistory(leagueId: string, actor: Actor, id: number, entry: Omit<HistoryEntry, 'id'>): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    const rows = await this.db.query(
+      `UPDATE league_history SET season = $1, champion = $2, champion_manager = $3, points = $4, runner_up = $5, top_scorer = $6,
+         top_scorer_points = $7, note = $8
+       WHERE id = $9 AND league_id = $10 RETURNING id`,
+      [
+        entry.season,
+        entry.champion.trim(),
+        entry.championManager?.trim() || null,
+        entry.points,
+        entry.runnerUp?.trim() || null,
+        entry.topScorer?.trim() || null,
+        entry.topScorerPoints,
+        entry.note?.trim() || null,
+        id,
+        leagueId,
+      ],
+    );
+    if (rows.length === 0) throw notFound('That season isn’t in this league’s history.');
+  }
+
+  async deleteHistory(leagueId: string, actor: Actor, id: number): Promise<void> {
+    if (!actor.isCommissioner) throw forbidden();
+    await this.db.query('DELETE FROM league_history WHERE id = $1 AND league_id = $2', [id, leagueId]);
+  }
+
+  /**
+   * Start next season: a new league for the following year with the same name, settings and
+   * teams (managers keep their accounts and team PINs), the trophy room carried over, and this
+   * season's champion added to it. The draft starts fresh.
+   */
+  async renewLeague(leagueId: string, actor: Actor): Promise<{ leagueId: string; teamId: number }> {
+    if (!actor.isCommissioner || actor.teamId == null) throw forbidden();
+    const old = await this.league(leagueId);
+    if (await this.nextLeagueId(leagueId)) throw conflict('Next season has already been started.');
+    const [scores, teams, history] = await Promise.all([this.scores(leagueId), this.teams(leagueId), this.historyRows(leagueId)]);
+    const awards = seasonAwards(scores);
+    if (!awards.final) throw conflict('Start next season once this one is over.');
+    const players = await this.playersOrEmpty();
+    const nameOf = (teamId: number | undefined) => teams.find((t) => t.id === teamId);
+    const champ = nameOf(awards.leader?.teamId);
+    const id = randomId();
+    const at = this.now().toISOString();
+    const inviteCode = await this.uniqueInviteCode();
+    const season = old.season + 1;
+    const myNewTeam = await this.db.tx(async (q) => {
+      await q.query(
+        `INSERT INTO leagues (id, name, season, start_week, max_teams, bench_slots, bench_auto, scoring_json, scoring_source,
+           sleeper_league_id, invite_code, allow_free_agency, draft_status, created_at, pick_seconds, waiver_json, lock_mode,
+           draft_window_json, trade_mode, previous_league_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, 'pre', $12, $13, $14, $15, $16, $17, $18)`,
+        [
+          id, old.name, season, old.start_week, old.max_teams, old.bench_slots, old.bench_auto, old.scoring_json, old.scoring_source,
+          inviteCode, old.allow_free_agency, at, old.pick_seconds, old.waiver_json, old.lock_mode, old.draft_window_json, old.trade_mode,
+          old.id,
+        ],
+      );
+      await this.seedWeekLocks(q, id, season, old.start_week);
+      let mine = 0;
+      for (const t of teams) {
+        const row = await one<{ id: number }>(
+          q,
+          `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at, account_id,
+             logo, color, motto, photo_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+          [id, t.name, t.manager_name, t.sleeper_user_id, t.avatar, t.pin_hash, t.is_commissioner, at, t.account_id, t.logo, t.color, t.motto, t.photo_at],
+        );
+        await q.query(
+          `INSERT INTO team_photos (team_id, mime, data, updated_at) SELECT $1, mime, data, updated_at FROM team_photos WHERE team_id = $2`,
+          [row!.id, t.id],
+        );
+        if (t.id === actor.teamId) mine = row!.id;
+      }
+      // The trophy room: every past season, plus the one that just ended.
+      for (const h of [...history].reverse()) {
+        await q.query(
+          `INSERT INTO league_history (league_id, season, champion, champion_manager, points, runner_up, top_scorer, top_scorer_points, note, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [id, h.season, h.champion, h.championManager, h.points, h.runnerUp, h.topScorer, h.topScorerPoints, h.note, at],
+        );
+      }
+      if (champ && !history.some((h) => h.season === old.season)) {
+        const top = awards.topPlayer ? players.get(awards.topPlayer.playerId) : undefined;
+        await q.query(
+          `INSERT INTO league_history (league_id, season, champion, champion_manager, points, runner_up, top_scorer, top_scorer_points, note, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)`,
+          [
+            id,
+            old.season,
+            champ.name,
+            champ.manager_name,
+            awards.leader!.total,
+            nameOf(awards.runnerUp?.teamId)?.name ?? null,
+            top?.name ?? null,
+            awards.topPlayer?.points ?? null,
+            at,
+          ],
+        );
+      }
+      return mine;
+    });
+    return { leagueId: id, teamId: myNewTeam };
   }
 
   // ------------------------------------------------------------------ waivers
@@ -1894,7 +2510,7 @@ export class LeagueService {
 
   async searchPlayers(
     leagueId: string,
-    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' | 'seed'; playoffs?: boolean },
+    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' | 'seed' | 'games'; playoffs?: boolean },
   ): Promise<SearchPlayer[]> {
     const league = await this.league(leagueId);
     const [players, ownerRows, weeks] = await Promise.all([
@@ -1905,8 +2521,11 @@ export class LeagueService {
       this.weeks(league),
     ]);
     const proj = await this.projectedPoints(league, nextWeek(weeks), players);
-    // Playoff teams, only when asked for (it needs the NFL standings).
-    const marks = opts.playoffs || opts.sort === 'seed' ? await this.nflMarks(league.season) : {};
+    // Playoff teams and games left (from the NFL standings; empty if they can't be loaded).
+    const outlook = await this.nflOutlook(league);
+    const marks = outlook?.marks ?? {};
+    const gamesLeft = outlook?.gamesLeft ?? null;
+    const gamesOf = (p: PlayerInfo) => (gamesLeft && p.team ? (gamesLeft[p.team] ?? 0) : null);
     const owners = new Map(ownerRows.map((r) => [r.player_id, r.team_id]));
     const q = opts.q?.trim().toLowerCase();
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
@@ -1918,8 +2537,16 @@ export class LeagueService {
       const m = p.team ? marks[p.team] : undefined;
       return m ? m.seed * 2 + (m.conference === 'AFC' ? 0 : 1) : 1e6;
     };
+    // Most games left first, then the best of those.
+    const byGames = (a: PlayerInfo, b: PlayerInfo) => (gamesOf(b) ?? 0) - (gamesOf(a) ?? 0) || byProj(a, b);
     const sorted = [...players.values()].sort(
-      opts.sort === 'seed' ? (a, b) => seedKey(a) - seedKey(b) || byProj(a, b) : opts.sort === 'proj' && proj.size ? byProj : byRank,
+      opts.sort === 'seed'
+        ? (a, b) => seedKey(a) - seedKey(b) || byProj(a, b)
+        : opts.sort === 'games' && gamesLeft
+          ? byGames
+          : opts.sort === 'proj' && proj.size
+            ? byProj
+            : byRank,
     );
     for (const p of sorted) {
       if (opts.position && !p.positions.includes(opts.position)) continue;
@@ -1929,7 +2556,7 @@ export class LeagueService {
       if (opts.available && teamId != null) continue;
       // Without a search, hide players who aren't on an NFL team.
       if (!q && !p.team) continue;
-      out.push({ ...p, teamId, proj: proj.size ? (proj.get(p.id) ?? 0) : null });
+      out.push({ ...p, teamId, proj: proj.size ? (proj.get(p.id) ?? 0) : null, games: gamesOf(p) });
       if (out.length >= limit) break;
     }
     return out;
@@ -2362,10 +2989,26 @@ export class LeagueService {
       projected = { week: next, totals };
     }
 
+    // How many of each team's players are still playing (postseason) or on playoff teams (before).
+    let alive: ScoresResponse['alive'] = null;
+    const outlook = league.draft_status === 'complete' ? await this.nflOutlook(league) : null;
+    if (outlook && (outlook.phase !== 'regular' || Object.keys(outlook.marks).length > 0)) {
+      const counts: Record<number, { alive: number; total: number }> = {};
+      for (const team of teams) {
+        const roster = rosters.get(team.id) ?? [];
+        counts[team.id] = {
+          alive: roster.filter((r) => teamAlive(players.get(r.player_id)?.team, outlook.marks)).length,
+          total: roster.length,
+        };
+      }
+      alive = { phase: outlook.phase, counts };
+    }
+
     const now = this.now().getTime();
     return {
       standings,
       projected,
+      alive,
       weeks: weeks.map((w) => {
         const final = this.finalSince(w);
         return { week: w.week, label: w.label, locked: w.locked, live: w.locked && (final == null || now < final) };
@@ -2642,6 +3285,23 @@ export class LeagueService {
       .sort((a, b) => a.week - b.week || (a.date ?? '').localeCompare(b.date ?? '') || a.id.localeCompare(b.id));
     const current = games.find((g) => !isFinal(g))?.week ?? null;
     return { games, standings: computeStandings(games), week: current, at: this.now().toISOString() };
+  }
+
+  /**
+   * Who's still playing and how many games each NFL team has left in this league's weeks;
+   * null if the NFL schedule can't be loaded.
+   */
+  async nflOutlook(league: LeagueRow): Promise<{ phase: NflStandingsResult['phase']; marks: Record<string, PlayoffMark>; gamesLeft: Record<string, number> } | null> {
+    try {
+      const core = await this.nflCore(league.season);
+      return {
+        phase: core.standings.phase,
+        marks: core.standings.marks,
+        gamesLeft: expectedGamesLeft(core.games, core.standings, league.start_week),
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** NFL teams in playoff position (or still alive); empty if Sleeper can't be reached. */

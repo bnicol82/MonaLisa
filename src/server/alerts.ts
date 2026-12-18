@@ -13,7 +13,8 @@ import type { PushSender, PushTarget } from './push.js';
 import { HttpError, badRequest } from './errors.js';
 import { ALERT_KINDS, readAlertPrefs, type AlertKind, type AlertPayload, type AlertPrefs, type PushStatus } from '../shared/alerts.js';
 import { lineupProblemsText } from '../shared/lineup-check.js';
-import type { DraftState, WaiverSummary } from '../shared/types.js';
+import type { DraftState, TradeView, WaiverSummary } from '../shared/types.js';
+import { readTradeMode } from '../shared/trades.js';
 
 /** Let a send finish after the response on Vercel (Fluid compute's waitUntil), or just run locally. */
 function inBackground(task: Promise<unknown>): void {
@@ -179,6 +180,55 @@ export class AlertService {
     });
   }
 
+  /** A trade changed: tell whoever needs to act on it, or the teams in it how it ended. */
+  trade(leagueId: string, trade: TradeView): void {
+    if (!this.sender) return;
+    this.once(`trade:${trade.id}`, `trade:${trade.id}:${trade.status}`, async () => {
+      const league = await this.service.league(leagueId);
+      const teams = await this.service.teams(leagueId);
+      const name = (id: number) => teams.find((t) => t.id === id)?.name ?? 'A team';
+      const url = `/l/${leagueId}/trades`;
+      const tag = `trade:${trade.id}`;
+      const both = [trade.fromTeamId, trade.toTeamId];
+      const mode = readTradeMode(league.trade_mode);
+      if (trade.status === 'proposed') {
+        await this.sendToTeams([trade.toTeamId], 'trades', {
+          title: `Trade offer from ${name(trade.fromTeamId)}`,
+          body: `${trade.give.length} for ${trade.get.length}. Take a look in ${league.name}.`,
+          url,
+          tag,
+        });
+      } else if (trade.status === 'review') {
+        await this.sendToTeams([trade.fromTeamId], 'trades', {
+          title: `${name(trade.toTeamId)} accepted your trade`,
+          body: mode === 'vote' ? 'The league has a day to veto it.' : 'It’s waiting for the commissioner.',
+          url,
+          tag,
+        });
+        const reviewers =
+          mode === 'vote'
+            ? teams.filter((t) => (t.pin_hash || t.account_id) && !both.includes(t.id)).map((t) => t.id)
+            : teams.filter((t) => t.is_commissioner === 1).map((t) => t.id);
+        await this.sendToTeams(reviewers, 'trades', {
+          title: mode === 'vote' ? `Vote on a trade in ${league.name}` : `A trade needs your OK in ${league.name}`,
+          body: `${name(trade.fromTeamId)} ⇄ ${name(trade.toTeamId)}`,
+          url,
+          tag,
+        });
+      } else if (trade.status === 'done' || trade.status === 'vetoed' || trade.status === 'failed') {
+        const word = trade.status === 'done' ? 'went through ✅' : trade.status === 'vetoed' ? 'was vetoed' : 'didn’t go through';
+        await this.sendToTeams(both, 'trades', {
+          title: `Your trade ${word}`,
+          body: `${name(trade.fromTeamId)} ⇄ ${name(trade.toTeamId)}${trade.resultNote ? ` · ${trade.resultNote}` : ''}`,
+          url,
+          tag,
+        });
+      } else if (trade.status === 'declined') {
+        await this.sendToTeams([trade.fromTeamId], 'trades', { title: `${name(trade.toTeamId)} declined your trade`, body: league.name, url, tag });
+      }
+    });
+  }
+
   /** When a league is opened or waivers change: tell the team whose waiver turn it is. */
   waivers(leagueId: string, summary: WaiverSummary): void {
     if (!this.sender || summary.mode !== 'waivers' || !summary.open || summary.onClockTeamId == null) return;
@@ -247,6 +297,7 @@ export class AlertService {
           this.draft(l.id, await this.service.draftState(l.id));
         }
         if (l.draft_status === 'complete') {
+          await this.service.settleTrades(l.id);
           this.waivers(l.id, await this.service.waiverSummary(await this.service.league(l.id)));
           lineupAlerts += await this.lineups(l.id);
         }

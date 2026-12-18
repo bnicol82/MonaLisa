@@ -95,7 +95,28 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Projections**: Sleeper's weekly projected stat lines, run through the league's own scoring, for the next week
   that hasn't locked. Player lists can be sorted by projection or by Sleeper rank.
 - **Draft room**: an "on the clock" card, the next picks, a ticker of recent picks, a color-coded board and
-  confetti when the draft wraps up.
+  confetti when the draft wraps up. Player lists show **expected games left** (regular-season games still to play in
+  the league's weeks, plus the playoff games the player's NFL team can expect from where it stands; a #1 seed skips
+  the Wild Card round) and can be sorted by it.
+- **Draft queue**: star players (in the lobby or during the draft) to line them up in order. When your pick clock runs
+  out, autopick takes the top of your queue that's still there before falling back on the best projection.
+- **Draft report card** (draft room → *Grades*, or *Draft grades* on the Live page): a letter grade for every team
+  from the projected points of its best lineup over the rest of the season, plus the steal and the reach of the
+  draft (players who went well after or before their rank). Worked out once when the draft ends, so it doesn't
+  drift.
+- **Players alive**: once NFL teams start getting eliminated, the leaderboard and team pages count each roster's
+  players who can still score, and eliminated players are greyed out with an *Eliminated* tag.
+- **Trades** (league menu → *Trades*, or *Propose a trade* on another team's page): offer up to 5 players for up to 5.
+  The commissioner picks how trades work (Commissioner settings → *Trades*): **off**, **open** (goes through once the
+  other manager accepts), **commissioner approves** (the default), or **league vote** (after it's accepted, the other
+  managers have 24 hours; a majority of them can veto, otherwise it goes through). The commissioner can approve or
+  veto any trade under review. Trades whose players have moved, don't fit the rosters, or are in a game under way
+  are refused. Managers get a phone alert for offers, reviews and results, and the menu shows a badge when a trade
+  is waiting on you.
+- **Trophy room** (league menu): this season's champion (or leader so far), top scorer, best single game and highest
+  week, and a list of past champions. The commissioner can add older seasons by hand. When the season is over,
+  **Start the next season** makes a new league with the same name, teams, managers (accounts and PINs) and settings,
+  a fresh draft and a new invite code, and carries the trophy room over with this year's champion added.
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
   can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The 📊 button starts a **poll** (2–6 choices, one vote per team, tap again to

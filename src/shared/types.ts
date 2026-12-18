@@ -4,6 +4,9 @@ import type { ScoringSettings } from './scoring.js';
 import type { WaiverSettings } from './waivers.js';
 import type { Conference } from './nfl.js';
 import type { NflGame, NflPhase, NflStandingRow, PlayoffMark } from './standings.js';
+import type { DraftReportCore } from './report.js';
+import type { TradeMode, TradeStatus } from './trades.js';
+import type { SeasonAwards } from './history.js';
 
 export interface PlayerInfo {
   id: string;
@@ -103,6 +106,9 @@ export interface LeagueDetail {
   myTeamId: number | null;
   isCommissioner: boolean;
   waivers: WaiverSummary;
+  tradeMode: TradeMode;
+  /** Trades waiting on me: offers to answer, trades to review or vote on. */
+  tradesWaiting: number;
 }
 
 /** Enough about waivers for badges and callouts on every page. */
@@ -181,6 +187,11 @@ export interface ScoresResponse {
   projected: { week: number; totals: Record<number, number> } | null;
   weeks: { week: number; label: string; locked: boolean; live: boolean }[];
   teamWeeks: TeamWeekScore[];
+  /**
+   * Players still playing on each team: in the postseason, players whose NFL team is alive;
+   * before it, players on teams in playoff position. Null before the draft or without NFL data.
+   */
+  alive: { phase: 'regular' | 'post' | 'done'; counts: Record<number, { alive: number; total: number }> } | null;
   players: Record<string, PlayerInfo>;
   warnings: string[];
   updatedAt: string;
@@ -311,6 +322,18 @@ export interface DraftState {
   present: number[];
 }
 
+/** The draft report card: grades, and the steals and reaches (see shared/report.ts). */
+export interface DraftReport extends DraftReportCore {
+  createdAt: string;
+  players: Record<string, PlayerInfo>;
+}
+
+/** A manager's draft queue: the players they want, best first (taken players drop off). */
+export interface DraftQueue {
+  playerIds: string[];
+  players: Record<string, PlayerInfo>;
+}
+
 export interface SleeperLeagueSummary {
   leagueId: string;
   name: string;
@@ -331,6 +354,8 @@ export interface SleeperLeaguePreview extends SleeperLeagueSummary {
 export interface SearchPlayer extends PlayerInfo {
   teamId: number | null;
   proj: number | null;
+  /** Expected games left for his NFL team in the league's weeks (null without the NFL schedule). */
+  games: number | null;
 }
 
 /** Status and bio details from Sleeper's player data (free, refreshed daily). */
@@ -528,4 +553,68 @@ export interface AccountView {
   deviceTeams: LeagueTeam[];
   /** PIN resets by text are switched on. */
   sms: boolean;
+}
+
+/** One trade, as the trades page shows it. */
+export interface TradeView {
+  id: number;
+  /** The team that offered the trade, and what it gives. */
+  fromTeamId: number;
+  give: string[];
+  /** The team it was offered to, and what it gives back. */
+  toTeamId: number;
+  get: string[];
+  note: string | null;
+  status: TradeStatus;
+  createdAt: string;
+  /** When it was accepted (review starts), declined or cancelled. */
+  respondedAt: string | null;
+  /** Vote mode: when the league's veto window closes. */
+  reviewEndsAt: string | null;
+  closedAt: string | null;
+  /** Why it failed or who vetoed it. */
+  resultNote: string | null;
+  /** Vote mode: vetoes so far, and how many it takes. */
+  vetoes: number;
+  vetoesNeeded: number | null;
+  /** My vote, if I can vote on it. */
+  myVote: 'veto' | 'keep' | null;
+  /** What I can do with it right now. */
+  can: { accept: boolean; decline: boolean; cancel: boolean; approve: boolean; veto: boolean; vote: boolean };
+}
+
+export interface TradesResponse {
+  mode: TradeMode;
+  reviewHours: number;
+  trades: TradeView[];
+  players: Record<string, PlayerInfo>;
+}
+
+/** One finished season in the trophy room (carried into each new season). */
+export interface HistoryEntry {
+  id: number;
+  season: number;
+  champion: string;
+  championManager: string | null;
+  points: number | null;
+  runnerUp: string | null;
+  topScorer: string | null;
+  topScorerPoints: number | null;
+  note: string | null;
+}
+
+export interface HistoryResponse {
+  leagueName: string;
+  season: number;
+  /** This season so far (or final). */
+  awards: SeasonAwards;
+  players: Record<string, PlayerInfo>;
+  /** Past seasons, newest first. */
+  seasons: HistoryEntry[];
+  /** The league's next season, once the commissioner has started it. */
+  nextLeagueId: string | null;
+  previousLeagueId: string | null;
+  canEdit: boolean;
+  /** The commissioner can start next season (this one is over and it hasn't been started). */
+  canRenew: boolean;
 }

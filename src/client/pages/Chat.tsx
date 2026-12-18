@@ -144,7 +144,7 @@ export function ChatPage() {
                   </span>
                   {item.tx.addPlayerId && (
                     <span>
-                      <span className="tx tx-add">+ ADD</span> <PlayerLabel player={players[item.tx.addPlayerId]} fallbackId={item.tx.addPlayerId} />
+                      {item.tx.type === 'trade' ? <span className="tx tx-trade">⇄ TRADE</span> : <span className="tx tx-add">+ ADD</span>} <PlayerLabel player={players[item.tx.addPlayerId]} fallbackId={item.tx.addPlayerId} />
                     </span>
                   )}
                   {item.tx.dropPlayerId && (

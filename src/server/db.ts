@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS alerts_sent (
   key TEXT PRIMARY KEY,
   at  TEXT NOT NULL
 );
--- Server settings that live in the database (the web push signing keys).
+-- Who has the draft room open (seen in the last few seconds).
 CREATE TABLE IF NOT EXISTS draft_presence (
   league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
   team_id   INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
@@ -215,6 +215,7 @@ CREATE TABLE IF NOT EXISTS draft_presence (
   PRIMARY KEY (league_id, team_id)
 );
 
+-- Server settings that live in the database (the web push signing keys).
 CREATE TABLE IF NOT EXISTS app_settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -231,6 +232,64 @@ CREATE TABLE IF NOT EXISTS chat_poll_votes (
   team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   choice     INTEGER NOT NULL,
   PRIMARY KEY (message_id, team_id)
+);
+
+-- The draft report card, worked out once when the draft is over (JSON).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_report_json TEXT;
+
+-- Trades. trade_mode on the league: off, open, commissioner (NULL = commissioner) or vote.
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS trade_mode TEXT;
+-- from_team offers give_json (player ids) for to_team's get_json. Status: proposed, review
+-- (accepted, waiting on the commissioner or the league's veto window), done, declined,
+-- cancelled, vetoed or failed (a player moved or a roster got too big before it went through).
+CREATE TABLE IF NOT EXISTS trades (
+  id             SERIAL PRIMARY KEY,
+  league_id      TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  from_team      INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  to_team        INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  give_json      TEXT NOT NULL,
+  get_json       TEXT NOT NULL,
+  note           TEXT,
+  status         TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  responded_at   TEXT,
+  review_ends_at TEXT,
+  closed_at      TEXT,
+  result_note    TEXT
+);
+CREATE INDEX IF NOT EXISTS trades_league ON trades(league_id, status);
+CREATE TABLE IF NOT EXISTS trade_votes (
+  trade_id INTEGER NOT NULL REFERENCES trades(id) ON DELETE CASCADE,
+  team_id  INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  veto     SMALLINT NOT NULL,
+  PRIMARY KEY (trade_id, team_id)
+);
+
+-- League history: the season a league follows on from, and the trophy room's past seasons
+-- (copied forward into each new season; the commissioner can add older ones by hand).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS previous_league_id TEXT;
+CREATE TABLE IF NOT EXISTS league_history (
+  id                SERIAL PRIMARY KEY,
+  league_id         TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  season            INTEGER NOT NULL,
+  champion          TEXT NOT NULL,
+  champion_manager  TEXT,
+  points            DOUBLE PRECISION,
+  runner_up         TEXT,
+  top_scorer        TEXT,
+  top_scorer_points DOUBLE PRECISION,
+  note              TEXT,
+  created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS league_history_league ON league_history(league_id, season);
+
+-- Draft queue: the players each manager wants, in order. When their pick clock runs out,
+-- the autopick takes the first one still available.
+CREATE TABLE IF NOT EXISTS draft_queue (
+  team_id   INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  player_id TEXT NOT NULL,
+  rank      INTEGER NOT NULL,
+  PRIMARY KEY (team_id, player_id)
 );
 `;
 

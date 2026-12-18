@@ -106,8 +106,13 @@ function LeagueShell({
     <div className="stack">
       {slot &&
         createPortal(
-          <button className="icon-btn" onClick={() => setMenuOpen(true)} aria-label={me ? `Account: ${me.name}` : 'League menu'}>
+          <button
+            className="icon-btn menu-btn"
+            onClick={() => setMenuOpen(true)}
+            aria-label={`${me ? `Account: ${me.name}` : 'League menu'}${league.tradesWaiting ? ` (${league.tradesWaiting} trade${league.tradesWaiting === 1 ? '' : 's'} waiting)` : ''}`}
+          >
             {me ? <TeamAvatar team={me} size={34} /> : <Menu size={18} />}
+            {league.tradesWaiting > 0 && <span className="menu-badge">{league.tradesWaiting}</span>}
           </button>,
           slot,
         )}
@@ -425,6 +430,15 @@ function LeagueMenu({
           </Link>
           <ModeRow />
           <SoundRows />
+          {league.tradeMode !== 'off' && (
+            <Link className="list-row" to={`/l/${league.id}/trades`} style={{ color: 'var(--text)' }} onClick={onClose}>
+              <ArrowLeftRight size={18} /> <span className="grow">Trades</span>
+              {league.tradesWaiting > 0 && <span className="count-badge">{league.tradesWaiting}</span>}
+            </Link>
+          )}
+          <Link className="list-row" to={`/l/${league.id}/history`} style={{ color: 'var(--text)' }} onClick={onClose}>
+            <Trophy size={18} /> <span className="grow">Trophy room</span>
+          </Link>
           <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
             <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
           </Link>
