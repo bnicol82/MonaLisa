@@ -7,9 +7,11 @@ import { App } from './App';
 import { ToastProvider } from './components/Toast';
 import './styles.css';
 import { applyMode, printInLight, savedMode } from './theme';
+import { unlockSoundOnFirstTouch } from './sound';
 
 applyMode(savedMode());
 printInLight();
+unlockSoundOnFirstTouch();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

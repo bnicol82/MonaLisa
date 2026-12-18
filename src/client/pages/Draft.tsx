@@ -15,6 +15,8 @@ import type { DraftState, PlayerInfo } from '../../shared/types';
 import { pickClockLabel, snakeOrder, type DraftWindow } from '../../shared/draft';
 import { fmtDateTime } from '../format';
 import { buzz, celebrate } from '../fun';
+import { sounds } from '../sound';
+import { SoundButton } from '../components/ModeToggle';
 
 type View = 'players' | 'board' | 'rosters';
 
@@ -38,10 +40,25 @@ export function DraftPage() {
     const was = prev.current;
     const onClockPick = d.onClock?.pickNo ?? null;
     if (was.status !== undefined) {
-      for (const p of was.picks != null && d.picks.length > was.picks ? d.picks.slice(was.picks) : []) {
+      const fresh = was.picks != null && d.picks.length > was.picks ? d.picks.slice(was.picks) : [];
+      for (const p of fresh) {
         if (p.auto && p.teamId === league.myTeamId) {
           toast(`Time ran out, so you drafted ${d.players[p.playerId]?.name ?? 'the best player left'}`, '🤖');
         }
+      }
+      // Sounds: one per update, the biggest moment wins.
+      let delayOnClock = false;
+      if (was.status !== 'complete' && d.status === 'complete') {
+        sounds.finale();
+      } else if (was.status === 'pre' && d.status === 'drafting') {
+        sounds.fanfare();
+        delayOnClock = true;
+      } else if (fresh.length > 0) {
+        if (fresh.some((p) => p.teamId === league.myTeamId)) sounds.myPick();
+        else sounds.pick();
+        delayOnClock = true;
+      } else if (was.picks != null && d.picks.length < was.picks && d.status === 'drafting') {
+        sounds.drop();
       }
       if (was.status !== 'complete' && d.status === 'complete') {
         celebrate('big');
@@ -50,10 +67,16 @@ export function DraftPage() {
         if (!league.isCommissioner) toast('The commissioner reset the draft', '🧽');
       } else if (d.onClock?.teamId === league.myTeamId && was.onClockPick !== onClockPick && !d.paused) {
         buzz([60, 40, 60]);
+        // Let the pick sound finish first.
+        window.setTimeout(() => sounds.onClock(), delayOnClock ? 900 : 0);
         toast('You’re on the clock!', '⏱️');
       }
-      if (!league.isCommissioner && d.status === 'drafting' && was.paused !== undefined && was.paused !== d.paused) {
-        toast(d.paused ? 'The commissioner paused the draft' : 'The draft is back on', d.paused ? '⏸️' : '▶️');
+      if (d.status === 'drafting' && was.paused !== undefined && was.paused !== d.paused) {
+        if (d.paused) sounds.pause();
+        else sounds.confirm();
+        if (!league.isCommissioner) {
+          toast(d.paused ? 'The commissioner paused the draft' : 'The draft is back on', d.paused ? '⏸️' : '▶️');
+        }
       }
     }
     prev.current = { status: d.status, onClockPick, picks: d.picks.length, paused: d.paused };
@@ -64,12 +87,24 @@ export function DraftPage() {
   const clockPick = d?.onClock?.pickNo ?? null;
   const expiredFor = useRef<number | null>(null);
   const warnedFor = useRef<number | null>(null);
+  const tickedAt = useRef<string | null>(null);
   const reloadDraft = draft.reload;
   useEffect(() => {
     if (left == null || clockPick == null || d?.paused || !d?.clockRunning) return;
     if (left === 0 && expiredFor.current !== clockPick) {
       expiredFor.current = clockPick;
+      sounds.buzzer();
+      buzz([200]);
       window.setTimeout(() => void reloadDraft(), 500);
+    }
+    // The last ten seconds tick out loud for everyone in the draft room.
+    const secs = Math.ceil(left / 1000);
+    if (secs >= 1 && secs <= 10) {
+      const key = `${clockPick}:${secs}`;
+      if (tickedAt.current !== key) {
+        tickedAt.current = key;
+        sounds.tick(secs <= 3);
+      }
     }
     const mineNow = d?.onClock?.teamId === league.myTeamId;
     if (mineNow && left > 0 && left <= 10_000 && (d?.pickSeconds ?? 0) >= 30 && warnedFor.current !== clockPick) {
@@ -381,16 +416,19 @@ export function DraftPage() {
         </div>
       )}
 
-      <Segmented<View>
-        label="Draft view"
-        value={d.status === 'complete' && view === 'players' ? 'board' : view}
-        onChange={setView}
-        options={[
-          ...(d.status === 'drafting' ? [{ value: 'players' as View, label: 'Players' }] : []),
-          { value: 'board', label: 'Board' },
-          { value: 'rosters', label: 'Rosters' },
-        ]}
-      />
+      <div className="row between">
+        <Segmented<View>
+          label="Draft view"
+          value={d.status === 'complete' && view === 'players' ? 'board' : view}
+          onChange={setView}
+          options={[
+            ...(d.status === 'drafting' ? [{ value: 'players' as View, label: 'Players' }] : []),
+            { value: 'board', label: 'Board' },
+            { value: 'rosters', label: 'Rosters' },
+          ]}
+        />
+        <SoundButton />
+      </div>
 
       {d.status === 'drafting' && view === 'players' && (
         <Card>

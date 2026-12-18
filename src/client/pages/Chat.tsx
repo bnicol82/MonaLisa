@@ -10,6 +10,7 @@ import { CHAT_MAX_LENGTH } from '../../shared/rules';
 import { fmtDay, fmtTime } from '../format';
 import { markSeen } from '../chat-state';
 import { QUICK_CHAT, buzz } from '../fun';
+import { sounds } from '../sound';
 
 interface Activity {
   transactions: { id: number; teamId: number; type: string; addPlayerId: string | null; dropPlayerId: string | null; createdAt: string }[];
@@ -48,6 +49,14 @@ export function ChatPage() {
     if (latestId) markSeen(league.id, latestId);
   }, [latestId, league.id]);
 
+  // A pop when someone else's message arrives (not on first load, not your own).
+  const heardId = useRef<number | null>(null);
+  useEffect(() => {
+    const messages = chat.data?.messages ?? [];
+    if (heardId.current != null && messages.some((m) => m.id > heardId.current! && m.teamId !== league.myTeamId)) sounds.message();
+    if (messages.length) heardId.current = Math.max(heardId.current ?? 0, latestId);
+  }, [chat.data, latestId, league.myTeamId]);
+
   // Follow new messages to the bottom.
   useEffect(() => {
     if (feed.length !== lastCount.current) {
@@ -62,6 +71,7 @@ export function ChatPage() {
       chat.setData(res);
       setText('');
       buzz(15);
+      sounds.confirm();
     });
 
   const toggle = (messageId: number, emoji: string) =>

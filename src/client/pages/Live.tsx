@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { sounds } from '../sound';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, RefreshCw } from 'lucide-react';
 import { useApi } from '../hooks';
@@ -22,6 +23,15 @@ export function LivePage() {
   const teamById = useMemo(() => new Map(league.teams.map((t) => [t.id, t])), [league.teams]);
 
   const data = live.data;
+  // Your team scored since the last update: play the points sound.
+  const myPoints = data?.teams.find((t) => t.teamId === league.myTeamId)?.points ?? null;
+  const heard = useRef<{ week: number; points: number } | null>(null);
+  useEffect(() => {
+    if (!data || myPoints == null) return;
+    const was = heard.current;
+    if (was && was.week === data.week && myPoints > was.points + 0.05 && !data.closed) sounds.score();
+    heard.current = { week: data.week, points: myPoints };
+  }, [data, myPoints]);
   const nextPoll = (data?.refreshIn ?? 60) * 1000;
   if (nextPoll !== pollMs) setPollMs(nextPoll);
 

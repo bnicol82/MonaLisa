@@ -145,6 +145,13 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **App colors**: each person can pick the app's accent colors (Masterpiece, Ocean, Emerald, Royal, Ember, Rose,
   Gallery). It's saved on that device only and doesn't change what anyone else sees. Red for injuries, errors and
   eliminated teams stays red in every theme.
+- **Sounds** (made in the browser, no audio files): in the draft room a ticking clock for the last 10 seconds of a
+  pick (sharper for the final three), a buzzer when time runs out, a card-slap chime for each pick (a brighter one for
+  yours), an alert when you're on the clock, a fanfare when the draft starts and a finale when it ends. Elsewhere: a
+  pop for new chat messages, a confirm when a lineup is saved or a message sent, a sparkle when you add a player, a
+  whoop when one is dropped, a points jingle on the Live page when your team scores, and an alert when your waiver
+  turn starts. **Sounds** and **Play on silent** (iPhone ring switch) are in the league menu; the speaker button in
+  the draft room mutes quickly. Saved per device. Sounds start after your first tap on the page (a browser rule).
 - **Light mode**: a switch in the account menu (also on the home page and under App colors) turns the app light, for
   bright rooms or for screenshots you'll print. Saved per device; printing from the browser always uses light mode.
 

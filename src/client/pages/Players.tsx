@@ -13,6 +13,7 @@ import type { PlayerInfo, TeamDetail, TrendingResponse, WaiverState } from '../.
 import { WaiverCard } from '../components/Waivers';
 import { canMovePlayers } from '../waivers';
 import { celebrate } from '../fun';
+import { sounds } from '../sound';
 import { fmtCount } from '../format';
 
 export function PlayersPage() {
@@ -55,6 +56,7 @@ export function PlayersPage() {
       setDropId(null);
       setRefresh((n) => n + 1);
       await Promise.all([mine.reload(), waivers.reload(), reload()]);
+      sounds.myPick();
       if (forOther) toast(`${player.name} added to ${teamName(targetId!)}`, '🎩');
       else {
         celebrate('small');

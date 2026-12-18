@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
@@ -14,7 +14,8 @@ import { useUnreadChat } from '../chat-state';
 import { myWaiverTurn } from '../waivers';
 import { rememberLeague, useMyLeagues } from '../leagues';
 import { LeagueList } from '../components/MyLeagues';
-import { ModeRow } from '../components/ModeToggle';
+import { ModeRow, SoundRows } from '../components/ModeToggle';
+import { sounds } from '../sound';
 import { AccountGate } from '../components/AccountForms';
 import { setAccountView, signOutAccount, useAccount } from '../account';
 import type { AccountView } from '../../shared/types';
@@ -65,6 +66,37 @@ export function LeagueLayout() {
 
   if (error) return <ErrorNote error={error} />;
   if (!league) return <Loading />;
+  return <LeagueShell league={league} {...{ reload, nfl, menuOpen, setMenuOpen, switchOpen, setSwitchOpen, presetTeam, unread }} />;
+}
+
+function LeagueShell({
+  league,
+  reload,
+  nfl,
+  menuOpen,
+  setMenuOpen,
+  switchOpen,
+  setSwitchOpen,
+  presetTeam,
+  unread,
+}: {
+  league: LeagueDetail;
+  reload: () => Promise<void>;
+  nfl: ReturnType<typeof useApi<NflStandings>>;
+  menuOpen: boolean;
+  setMenuOpen: (v: boolean) => void;
+  switchOpen: boolean;
+  setSwitchOpen: (v: boolean) => void;
+  presetTeam: number | null;
+  unread: number;
+}) {
+  // Your waiver turn just started: call it out.
+  const myTurn = myWaiverTurn(league);
+  const hadTurn = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (hadTurn.current === false && myTurn) sounds.onClock();
+    hadTurn.current = myTurn;
+  }, [myTurn]);
 
   const me = league.teams.find((t) => t.id === league.myTeamId);
   const slot = document.getElementById('topbar-slot');
@@ -386,6 +418,7 @@ function LeagueMenu({
             <Palette size={18} /> <span className="grow">{me ? 'Customize your team & app colors' : 'App colors'}</span>
           </Link>
           <ModeRow />
+          <SoundRows />
           <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
             <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
           </Link>

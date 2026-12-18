@@ -10,6 +10,7 @@ import { PlayerRow, type StatCell } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
+import { sounds } from '../sound';
 import { Sheet } from '../components/Sheet';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import { GameMeta } from '../components/GameMeta';
@@ -197,6 +198,7 @@ export function TeamPage() {
       detail.setData(res);
       setDirty(false);
       buzz([20, 40, 20]);
+      sounds.confirm();
       toast(`${view.label} lineup saved`, '🔒');
     });
 
@@ -213,6 +215,7 @@ export function TeamPage() {
       await api(`/leagues/${league.id}/transactions`, { body: { teamId, dropPlayerId: p.id } });
       setSheetPlayer(null);
       await detail.reload();
+      sounds.drop();
       toast(managingOther ? `${p.name} removed from ${data.team.name}` : `${p.name} dropped`, '👋');
     });
   };
@@ -261,6 +264,7 @@ export function TeamPage() {
       setDropId(null);
       setSearchKey((n) => n + 1);
       await detail.reload();
+      sounds.myPick();
       toast(`${player.name} added to ${data.team.name}`, '🖼️');
     });
 
