@@ -402,7 +402,7 @@ export class LeagueService {
 
   async leagueDetail(id: string, myTeamId: number | null): Promise<LeagueDetail> {
     await this.settleTrades(id);
-    const league = await this.startIfScheduled(await this.league(id));
+    const league = await this.catchUpDraft(await this.startIfScheduled(await this.league(id)));
     const [actor, weeks, teams] = await Promise.all([this.actor(id, myTeamId), this.weeks(league), this.teams(id)]);
     return {
       id: league.id,
@@ -1141,11 +1141,7 @@ export class LeagueService {
   }
 
   async draftState(leagueId: string): Promise<DraftState> {
-    let league = await this.startIfScheduled(await this.league(leagueId));
-    if (this.clockExpired(league)) {
-      await this.autopick(league);
-      league = await this.league(leagueId);
-    }
+    const league = await this.catchUpDraft(await this.startIfScheduled(await this.league(leagueId)));
     const rounds = rosterSize(league.bench_slots);
     const [teams, picks, all] = await Promise.all([
       this.teams(leagueId),
@@ -1233,15 +1229,39 @@ export class LeagueService {
     return this.league(league.id);
   }
 
+  /**
+   * The pick clock never stops for anyone leaving (only the commissioner's pause stops it). With
+   * no background worker, picks whose time ran out while nobody had the app open are made the
+   * next time anyone opens the league, in order, each next clock starting when the last one
+   * ran out, so the draft ends up exactly where it would be had someone been watching.
+   */
+  private async catchUpDraft(league: LeagueRow): Promise<LeagueRow> {
+    let current = league;
+    for (let i = 0; i < 200 && this.clockExpired(current); i++) {
+      const before = current.pick_started_at;
+      await this.autopick(current);
+      current = await this.league(league.id);
+      if (current.pick_started_at === before && current.draft_status === 'drafting') break; // nothing could be picked
+    }
+    return current;
+  }
+
+  /** When the current pick's clock runs out (counting the overnight pause), or null. */
+  private pickDeadline(league: LeagueRow): number | null {
+    if (league.pick_seconds == null || league.pick_started_at == null) return null;
+    const start = Date.parse(league.pick_started_at);
+    const window = this.draftWindow(league);
+    return window ? addClockTime(start, league.pick_seconds * 1000, window) : start + league.pick_seconds * 1000;
+  }
+
   private clockExpired(league: LeagueRow): boolean {
     return league.draft_status === 'drafting' && league.draft_paused_at == null && this.clockLeftMs(league) === 0;
   }
 
   /**
    * Make the pick for a team whose clock ran out. There is no background worker on Vercel,
-   * so this runs when anyone loads the draft (the draft room polls every few seconds). The
-   * league row is locked so two requests can't both pick, and the next team gets a full
-   * clock from now.
+   * so this runs when anyone opens the league (see catchUpDraft). The league row is locked so
+   * two requests can't both pick.
    */
   private async autopick(seen: LeagueRow): Promise<void> {
     try {
@@ -1287,7 +1307,8 @@ export class LeagueService {
         const candidates = (healthy.length ? healthy : pool).sort(byValue).map(entry);
         const choice = queued ? entry(queued) : chooseAutopick(roster, candidates);
         if (!choice) return;
-        const at = this.now().toISOString();
+        // The pick happens when the clock ran out, and the next team's clock starts then too.
+        const at = new Date(Math.min(this.now().getTime(), this.pickDeadline(league) ?? this.now().getTime())).toISOString();
         await q.query('INSERT INTO draft_picks (league_id, pick_no, team_id, player_id, made_at, auto) VALUES ($1, $2, $3, $4, $5, 1)', [
           league.id,
           slot.pickNo,

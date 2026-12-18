@@ -150,6 +150,8 @@ export function createApp(opts: AppOptions) {
   const detail = async (req: Request, leagueId: string) => {
     const d = await service.leagueDetail(leagueId, await myTeam(req, leagueId));
     alerts.waivers(leagueId, d.waivers);
+    // Picks made while nobody was in the draft room: tell whoever is on the clock now.
+    if (d.draftStatus === 'drafting') void service.draftState(leagueId).then((state) => alerts.draft(leagueId, state)).catch(() => {});
     return d;
   };
   /** The draft board, and an alert for whoever is on the clock. */

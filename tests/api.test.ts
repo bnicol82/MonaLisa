@@ -837,7 +837,8 @@ describe('Mona Lisa API', () => {
     expect(d.picks[1]).toMatchObject({ pickNo: 2, teamId: mTeam, playerId: 'QB3', auto: true });
     expect(d.picks[0].auto).toBe(false);
     expect(d.onClock).toMatchObject({ pickNo: 3, teamId: mTeam });
-    expect(d.clockLeftMs).toBe(60_000);
+    // The next clock started when the last one ran out (at 90s), not when someone looked.
+    expect(d.clockLeftMs).toBe(59_000);
     // A pick aimed at the expired slot is refused instead of taking the next one.
     await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 2 }).expect(409);
 
@@ -848,12 +849,12 @@ describe('Mona Lisa API', () => {
     at(91 + 600);
     d = await draft();
     expect(d.picks).toHaveLength(2);
-    expect(d.clockLeftMs).toBe(60_000);
+    expect(d.clockLeftMs).toBe(59_000);
     await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 3 }).expect(409);
     d = (await c.post(`/api/leagues/${leagueId}/draft/pause`).send({ paused: false }).expect(200)).body;
-    expect(d).toMatchObject({ paused: false, clockLeftMs: 60_000 });
+    expect(d).toMatchObject({ paused: false, clockLeftMs: 59_000 });
     at(91 + 600 + 20);
-    expect((await draft()).clockLeftMs).toBe(40_000);
+    expect((await draft()).clockLeftMs).toBe(39_000);
     await m.post(`/api/leagues/${leagueId}/draft/pick`).send({ playerId: 'RB2', pickNo: 3 }).expect(200);
 
     // The commissioner's clock runs out too; autopick fills an open starting spot (RB1, not a QB).
@@ -928,17 +929,18 @@ describe('Mona Lisa API', () => {
     d = await draft();
     expect(d.picks).toHaveLength(1);
     expect(d.picks[0].auto).toBe(true);
-    expect(d).toMatchObject({ clockLeftMs: 3 * H, clockRunning: true });
+    // The next clock started when the last ran out (8:00:30), a second ago.
+    expect(d).toMatchObject({ clockLeftMs: 3 * H - 1000, clockRunning: true });
 
     // Pausing keeps the time used, even when the draft resumes overnight.
     setNow('2026-12-18T14:00:31Z');
     await c.post(`${base}/draft/pause`).send({ paused: true }).expect(200);
     setNow('2026-12-19T04:00:00Z');
     d = (await c.post(`${base}/draft/pause`).send({ paused: false }).expect(200)).body;
-    expect(d).toMatchObject({ paused: false, clockLeftMs: 2 * H, clockRunning: false });
+    expect(d).toMatchObject({ paused: false, clockLeftMs: 2 * H - 1000, clockRunning: false });
     // Turning the overnight pause off keeps the time used too; the clock runs now.
     d = (await c.post(`${base}/draft/window`).send({ window: null }).expect(200)).body;
-    expect(d).toMatchObject({ clockLeftMs: 2 * H, clockRunning: true, clockWindow: null });
+    expect(d).toMatchObject({ clockLeftMs: 2 * H - 1000, clockRunning: true, clockWindow: null });
     // A draft that has started can't be rescheduled.
     await c.post(`${base}/draft/schedule`).send({ at: '2026-12-20T00:00:00Z' }).expect(409);
   });
@@ -1642,6 +1644,47 @@ describe('Mona Lisa API', () => {
     await request(app).post(`${base}/login`).send({ teamId: teamIds[1], pin: '9999' }).expect(409);
     league = (await j.get(base)).body;
     expect(league.myTeamId).toBe(teamIds[1]);
+  });
+
+  it('keeps the pick clock running while everyone is away, and stops only for the commissioner', async () => {
+    const t0 = Date.parse('2026-12-17T12:00:00Z');
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const at = (s: number) => setNow(new Date(t0 + s * 1000).toISOString());
+    const c = request.agent(app);
+    const { leagueId, teamId: C } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    const m = request.agent(app);
+    const { teamId: M } = (await m.post(`/api/join/${(await c.get(base)).body.inviteCode}`).send({ teamName: 'S', managerName: 'Lisa', pin: '0000' }).expect(201)).body;
+    await c.post(`${base}/draft/clock`).send({ pickSeconds: 60 }).expect(200);
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).send({}).expect(200);
+
+    // Everyone closes the app. 150 seconds later someone opens the league (not even the draft room):
+    // picks 1 and 2 ran out at 60s and 120s, and pick 3 has 30 seconds left.
+    at(150);
+    await m.get(base).expect(200);
+    let d = (await m.get(`${base}/draft`)).body;
+    expect(d.picks.map((p: { pickNo: number; auto: boolean; madeAt: string }) => [p.pickNo, p.auto, p.madeAt])).toEqual([
+      [1, true, '2026-12-17T12:01:00.000Z'],
+      [2, true, '2026-12-17T12:02:00.000Z'],
+    ]);
+    expect(d.onClock).toMatchObject({ pickNo: 3, teamId: M });
+    expect(d.clockLeftMs).toBe(30_000);
+
+    // Only the commissioner's pause stops it.
+    await c.post(`${base}/draft/pause`).send({ paused: true }).expect(200);
+    at(3600);
+    d = (await m.get(`${base}/draft`)).body;
+    expect(d.picks).toHaveLength(2);
+    expect(d.clockLeftMs).toBe(30_000);
+    await c.post(`${base}/draft/pause`).send({ paused: false }).expect(200);
+    // Long gone again: the rest of the draft (8 picks) finishes on the clock.
+    at(3600 + 30 + 60 * 5 + 1);
+    d = (await c.get(`${base}/draft`)).body;
+    expect(d.status).toBe('complete');
+    expect(d.picks).toHaveLength(8);
+    expect(d.picks[7].madeAt).toBe(new Date(t0 + (3600 + 30 + 60 * 5) * 1000).toISOString());
   });
 
   it('shows who is in the draft room', async () => {

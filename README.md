@@ -38,8 +38,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
      hours per pick, so managers pick whenever suits them). Slow drafts can **pause overnight**: the clock only
      runs between set hours (8 AM–10 PM Eastern by default), and the draft room shows when each pick is due.
      When a team's time runs out, the app drafts the best available player by projection who fits the roster (it
-     fills open starting spots first and avoids a third QB or a second kicker). There's no background job on
-     Vercel, so the pick is made the next time anyone has the league open; the next team then gets a full clock.
+     fills open starting spots first and avoids a third QB or a second kicker). The clock keeps running when
+     managers leave the draft room or close the app; only the commissioner's pause stops it. There's no
+     background job on Vercel, so picks that ran out are made, in order and stamped with the time each clock
+     ran out, the next time anyone opens the league; each next team's clock starts when the previous one ended.
    - The commissioner can **pause** (no picks, clock frozen), **undo** the last pick, change the clock, or
      **reset the draft**: every pick, roster, lineup and add/drop is cleared and the league goes back to the
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
