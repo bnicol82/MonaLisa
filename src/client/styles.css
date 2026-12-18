@@ -5798,3 +5798,84 @@ button.news-sum {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* Player rows: the position/team/badge line wraps instead of running over the stats. */
+.player-main .meta {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.player-main .meta > * {
+  flex: none;
+}
+/* Player rows with two stats and buttons (draft room, player lists, mock drafts) on phones: the
+   stats move under the name, so the full name fits beside the buttons (and wraps rather than
+   being cut off). */
+@media (max-width: 520px) {
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .player-hit {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 3px;
+    padding: 9px 6px 9px 10px;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .player-hit > .headshot {
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .player-main,
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .player-stats {
+    grid-column: 2;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .player-stats {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    min-width: 0;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .stat {
+    flex: none;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .stat {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .stat b {
+    font-size: 14px;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) .stat small {
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+  }
+  .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) {
+    padding-right: 8px;
+  }
+  /* Full names on phones: a long one wraps to a second line instead of being cut off. */
+  .player-main .name {
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: 1.2;
+  }
+  /* The queue's four buttons get their own line under the player. */
+  .queue-list .player-row.has-hit {
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+  }
+  .queue-list .player-row.has-hit > .player-hit {
+    flex-basis: 100%;
+  }
+  .queue-list .queue-tools {
+    margin-left: auto;
+  }
+  .queue-tools {
+    gap: 4px;
+  }
+  .queue-tools .icon-btn.sm {
+    width: 32px;
+    height: 32px;
+  }
+  .queue-tools .btn-small {
+    padding: 0 11px;
+  }
+}
