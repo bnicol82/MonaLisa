@@ -72,7 +72,7 @@ export function AlertsCard() {
       ) : (
         <div className="stack-sm">
           <p className="small muted">
-            Get a buzz when you’re on the clock, when your waiver turn comes up, and on game day if a starter is out or on bye.
+            Get a buzz before the draft, when your waiver turn comes up, on game day if a starter is out or on bye, and when the week’s results are in.
           </p>
           {status.thisDevice ? (
             <>

@@ -1,6 +1,7 @@
 /**
- * Phone alerts (web push) for Mona Lisa accounts: you're on the clock in the draft, your waiver
- * turn is up, a lineup problem on game day, @mentions and polls in chat.
+ * Phone alerts (web push) for Mona Lisa accounts: draft day, the draft starting soon and starting
+ * (never during the draft), your waiver turn, trades, a lineup problem on game day, weekly results,
+ * NFL teams knocked out, @mentions and polls in chat.
  *
  * There's no background worker on Vercel, so alerts go out when something happens (a pick, a
  * chat message), when anyone has the league open (the draft room and league pages call
@@ -154,29 +155,42 @@ export class AlertService {
 
   // ------------------------------------------------------------------ triggers
 
-  /** After the draft room loads or a pick is made: tell the team on the clock. */
+  /**
+   * The draft started: tell every team once. There are no per-pick "you're on the clock" alerts
+   * (the commissioner asked that alerts stay out of the draft itself).
+   */
   draft(leagueId: string, state: DraftState): void {
     if (!this.sender) return;
-    const clock = state.onClock;
-    if (state.status !== 'drafting' || !clock || state.paused) return;
-    this.once(`draft:${leagueId}`, `draft:${leagueId}:${clock.pickNo}`, async () => {
+    if (state.status !== 'drafting' || state.picks.length >= state.order.length) return;
+    this.once(`draft:${leagueId}`, `draftstart:${leagueId}`, async () => {
       const league = await this.service.league(leagueId);
-      const slow = state.pickSeconds != null && state.pickSeconds >= 3600;
-      const due = slow && state.pickDueAt ? ` You have until ${this.clockText(state.pickDueAt)}.` : '';
-      const first = clock.pickNo === 1;
-      await this.sendToTeams([clock.teamId], 'draft', {
-        title: first ? `${league.name}: the draft is on, and you pick first!` : `You’re on the clock in ${league.name}`,
-        body: `Round ${clock.round}, pick ${clock.pickNo}.${due}`,
+      await this.sendToTeams(state.order, 'draft', {
+        title: `${league.name}: the draft is on 🏈`,
+        body: 'Head to the draft room. The clock is running.',
         url: `/l/${leagueId}/draft`,
         tag: `draft:${leagueId}`,
       });
-      if (first) {
-        await this.sendToTeams(
-          state.order.filter((id) => id !== clock.teamId),
-          'draft',
-          { title: `${league.name}: the draft is on 🏈`, body: 'Come watch the picks roll in.', url: `/l/${leagueId}/draft`, tag: `draft:${leagueId}` },
-        );
-      }
+    });
+  }
+
+  /** The draft starts within the hour: tell every team once (sent when anyone has the league open, or by the daily run). */
+  draftSoon(leagueId: string, draftAt: string | null): void {
+    if (!this.sender || !draftAt) return;
+    const left = Date.parse(draftAt) - this.now().getTime();
+    if (!(left > 0 && left <= 60 * 60_000)) return;
+    this.once(`draftsoon:${leagueId}`, `draftsoon:${leagueId}:${draftAt}`, async () => {
+      const [league, teams] = await Promise.all([this.service.league(leagueId), this.service.teams(leagueId)]);
+      const minutes = Math.max(1, Math.round((Date.parse(draftAt) - this.now().getTime()) / 60_000));
+      await this.sendToTeams(
+        teams.map((t) => t.id),
+        'draft',
+        {
+          title: `${league.name}: the draft starts in ${minutes} min ⏰`,
+          body: `Kickoff is ${this.clockText(draftAt, league)}. Get your queue ready.`,
+          url: `/l/${leagueId}/draft`,
+          tag: `draft:${leagueId}`,
+        },
+      );
     });
   }
 
@@ -245,6 +259,57 @@ export class AlertService {
     });
   }
 
+  /** A week's awards were posted: tell each team how its week went (once per week). */
+  results(leagueId: string, week: number): void {
+    if (!this.sender) return;
+    this.once(`results:${leagueId}`, `results:${leagueId}:${week}`, async () => {
+      const [league, teams, recap] = await Promise.all([this.service.league(leagueId), this.service.teams(leagueId), this.service.recap(leagueId, week)]);
+      const nameOf = (id: number) => teams.find((t) => t.id === id)?.name ?? 'A team';
+      const top = recap.teams[0];
+      for (const [i, t] of recap.teams.entries()) {
+        const topText = i === 0 ? ' Top score of the week! 🏆' : top ? ` Top score: ${nameOf(top.teamId)}, ${fmt(top.points)}.` : '';
+        await this.sendToTeams([t.teamId], 'results', {
+          title: `${recap.label} results · ${league.name}`,
+          body: `You scored ${fmt(t.points)} (${ordinal(i + 1)} of ${recap.teams.length}) and sit ${ordinal(t.rank)} overall.${topText}`,
+          url: `/l/${leagueId}/chat`,
+          tag: `results:${leagueId}`,
+        });
+      }
+    });
+  }
+
+  /**
+   * NFL teams knocked out since the last look: tell the teams with players on them. The first
+   * look at a league only records who is already out, so nobody gets old news.
+   */
+  async knockouts(leagueId: string): Promise<number> {
+    if (!this.sender) return 0;
+    const ko = await this.service.knockouts(leagueId);
+    if (!ko) return 0;
+    const first = await this.claim(`koinit:${leagueId}:${ko.season}`);
+    let sent = 0;
+    const league = first ? null : await this.service.league(leagueId);
+    for (const t of ko.teams) {
+      const fresh: { nfl: string; players: string[] }[] = [];
+      for (const h of t.hit) if (await this.claim(`ko:${leagueId}:${ko.season}:${h.nfl}:${t.teamId}`)) fresh.push(h);
+      if (first || fresh.length === 0 || !league) continue;
+      const names = fresh.flatMap((h) => h.players);
+      const nfl = fresh.map((h) => h.nfl).join(', ');
+      const post = ko.phase !== 'regular';
+      sent += await this.sendToTeams([t.teamId], 'results', {
+        title: post ? `💀 ${nfl} knocked out · ${league.name}` : `${nfl} eliminated from playoff contention · ${league.name}`,
+        body: post
+          ? `${listText(names)} ${names.length === 1 ? 'is' : 'are'} done for the season. ${t.alive} of your ${t.total} players are still alive.`
+          : `${listText(names)} ${names.length === 1 ? 'plays' : 'play'} through the regular season, then ${names.length === 1 ? 'he’s' : 'they’re'} done.`,
+        url: `/l/${leagueId}/team/${t.teamId}`,
+        tag: `ko:${leagueId}`,
+      });
+    }
+    // Make sure no team is told about these later.
+    if (first) for (const nfl of ko.out) for (const t of ko.teams) await this.claim(`ko:${leagueId}:${ko.season}:${nfl}:${t.teamId}`);
+    return sent;
+  }
+
   /** A chat message: @mentioned teams (and everyone, for a poll or @league) and, if they want, everyone else. */
   chat(
     leagueId: string,
@@ -292,6 +357,7 @@ export class AlertService {
         if (l.draft_status === 'pre' && l.draft_at) {
           const at = Date.parse(l.draft_at);
           if (at > now && at - now < 26 * 3_600_000) await this.draftDay(l.id, l.draft_at);
+          this.draftSoon(l.id, l.draft_at);
         }
         if (l.draft_status !== 'pre' || (l.draft_at && Date.parse(l.draft_at) <= now)) {
           this.draft(l.id, await this.service.draftState(l.id));
@@ -300,6 +366,9 @@ export class AlertService {
           await this.service.settleTrades(l.id);
           this.waivers(l.id, await this.service.waiverSummary(await this.service.league(l.id)));
           lineupAlerts += await this.lineups(l.id);
+          const week = await this.service.postWeeklyAwards(l.id);
+          if (week != null) this.results(l.id, week);
+          await this.knockouts(l.id);
         }
       } catch (err) {
         console.warn(`Daily alerts for ${l.id} failed:`, (err as Error).message);
@@ -365,4 +434,16 @@ export class AlertService {
       timeZoneName: 'short',
     }).format(date);
   }
+}
+
+const fmt = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
+
+function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${s}`;
+}
+
+function listText(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }

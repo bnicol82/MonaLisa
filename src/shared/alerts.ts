@@ -1,9 +1,10 @@
 /** Phone alerts (web push): the kinds a manager can turn on and off. */
 export const ALERT_KINDS = [
-  { id: 'draft', label: 'Draft', hint: 'You’re on the clock, and draft day reminders' },
+  { id: 'draft', label: 'Draft', hint: 'Draft day, an hour before it starts, and when it’s on (never during picks)' },
   { id: 'waivers', label: 'Waivers', hint: 'Your waiver turn is up' },
   { id: 'trades', label: 'Trades', hint: 'Trade offers, trades to review or vote on, and how they end' },
   { id: 'lineup', label: 'Lineup check', hint: 'Game day, when a starter is out, on bye or missing' },
+  { id: 'results', label: 'Results & knockouts', hint: 'Your week’s score and awards, and when your players’ NFL team is eliminated' },
   { id: 'mentions', label: '@mentions and polls', hint: 'Someone tags you or starts a poll in chat' },
   { id: 'chat', label: 'Every chat message', hint: 'Off by default: busy leagues get chatty' },
 ] as const;
@@ -11,7 +12,7 @@ export const ALERT_KINDS = [
 export type AlertKind = (typeof ALERT_KINDS)[number]['id'];
 export type AlertPrefs = Record<AlertKind, boolean>;
 
-export const DEFAULT_ALERT_PREFS: AlertPrefs = { draft: true, waivers: true, trades: true, lineup: true, mentions: true, chat: false };
+export const DEFAULT_ALERT_PREFS: AlertPrefs = { draft: true, waivers: true, trades: true, lineup: true, results: true, mentions: true, chat: false };
 
 export function readAlertPrefs(json: string | null | undefined): AlertPrefs {
   const prefs = { ...DEFAULT_ALERT_PREFS };

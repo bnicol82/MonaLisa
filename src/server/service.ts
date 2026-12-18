@@ -3311,7 +3311,7 @@ export class LeagueService {
 
   /**
    * Once a week's NFL games are all final, post that week's awards to the league chat, once.
-   * There's no background job, so this runs when someone opens the league. Returns the week
+   * Runs when someone opens chat and from the daily run. Returns the week
    * posted, or null.
    */
   async postWeeklyAwards(leagueId: string): Promise<number | null> {
@@ -3788,6 +3788,48 @@ export class LeagueService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * NFL teams knocked out (eliminated from contention in the regular season, or out of the
+   * playoffs), and each team's rostered players on them, for the knockout alerts.
+   */
+  async knockouts(leagueId: string): Promise<{
+    season: number;
+    phase: NflStandingsResult['phase'];
+    out: string[];
+    teams: { teamId: number; hit: { nfl: string; players: string[] }[]; alive: number; total: number }[];
+  } | null> {
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'complete') return null;
+    let core: NflCore;
+    try {
+      core = await this.nflCore(league.season);
+    } catch {
+      return null;
+    }
+    const { phase, conferences, marks } = core.standings;
+    if (phase === 'done') return null;
+    const out = conferences
+      .flatMap((c) => c.rows)
+      .filter((r) => (phase === 'regular' ? r.clinch === 'e' : r.alive === false))
+      .map((r) => r.team);
+    const [teams, rosters, players] = await Promise.all([this.teams(leagueId), this.leagueRosters(leagueId), this.playersOrEmpty()]);
+    return {
+      season: league.season,
+      phase,
+      out,
+      teams: teams.map((t) => {
+        const roster = rosters.get(t.id) ?? [];
+        const hit = out
+          .map((nfl) => ({
+            nfl,
+            players: roster.filter((r) => players.get(r.player_id)?.team === nfl).map((r) => players.get(r.player_id)?.name ?? r.player_id),
+          }))
+          .filter((h) => h.players.length > 0);
+        return { teamId: t.id, hit, alive: roster.filter((r) => teamAlive(players.get(r.player_id)?.team, marks)).length, total: roster.length };
+      }),
+    };
   }
 
   /** NFL teams in playoff position (or still alive); empty if Sleeper can't be reached. */

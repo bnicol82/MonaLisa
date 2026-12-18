@@ -1336,7 +1336,7 @@ describe('Mona Lisa API', () => {
     expect(fake.calls.filter((p) => p.startsWith('/stats/'))).toHaveLength(4);
   });
 
-  it('sends phone alerts: on the clock, chat mentions and polls, and game-day lineup checks', async () => {
+  it('sends phone alerts: draft starting, chat mentions and polls, and game-day lineup checks', async () => {
     const { push, take, gone } = fakePush();
     const { app, espnFake, setNow } = await setup('2026-12-17T12:00:00Z', { push });
     // Week 16: Chiefs Thursday night, Bills Sunday, Eagles Monday; the Lions are on bye.
@@ -1374,23 +1374,27 @@ describe('Mona Lisa API', () => {
     expect((await c.post('/api/push/test').expect(200)).body.sent).toBe(1);
     expect(take(ce)[0]!.title).toMatch(/alerts are on/);
 
-    // The draft starts: the first pick hears they're up, everyone else that it's on.
+    // A scheduled draft: everyone hears an hour before (when anyone has the league open), once.
+    await c.post(`${base}/draft/schedule`).send({ at: '2026-12-17T12:40:00Z' }).expect(200);
     await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    for (let i = 0; i < 2; i++) await m.get(base).expect(200);
+    await settle(app);
+    expect(take(ce)).toMatchObject([{ title: 'Gallery: the draft starts in 40 min ⏰', url: `/l/${leagueId}/draft` }]);
+    expect(take(me)).toMatchObject([{ title: 'Gallery: the draft starts in 40 min ⏰' }]);
+
+    // The draft starts: everyone hears it's on, once.
     await c.post(`${base}/draft/start`).expect(200);
     await settle(app);
-    expect(take(ce)).toMatchObject([{ title: 'Gallery: the draft is on, and you pick first!', url: `/l/${leagueId}/draft` }]);
+    expect(take(ce)).toMatchObject([{ title: 'Gallery: the draft is on 🏈', url: `/l/${leagueId}/draft` }]);
     expect(take(me)).toMatchObject([{ title: 'Gallery: the draft is on 🏈' }]);
 
-    // Each pick alerts the next team once, however often the board is polled.
+    // No alerts during the draft: nobody is pinged when they're on the clock.
     await c.post(`${base}/draft/pick`).send({ playerId: 'QB1' }).expect(200);
     for (let i = 0; i < 3; i++) await c.get(`${base}/draft`).expect(200);
-    await settle(app);
-    expect(take(me)).toMatchObject([{ title: 'You’re on the clock in Gallery', body: 'Round 1, pick 2.' }]);
-    expect(take(ce)).toEqual([]);
-    // M picks twice in a row (snake): one alert for pick 3 too.
     await m.post(`${base}/draft/pick`).send({ playerId: 'QB2' }).expect(200);
     await settle(app);
-    expect(take(me)).toMatchObject([{ body: 'Round 2, pick 3.' }]);
+    expect(take(me)).toEqual([]);
+    expect(take(ce)).toEqual([]);
     // Turning draft alerts off stops them.
     expect((await c.patch('/api/push/prefs').send({ draft: false }).expect(200)).body.prefs.draft).toBe(false);
     const rest: [request.Agent, string][] = [[m, 'RB2'], [c, 'K1'], [c, 'PHI'], [m, 'WR2'], [m, 'TE2'], [c, 'DET'], [c, 'K2'], [m, 'K3']];
@@ -1642,6 +1646,10 @@ describe('Mona Lisa API', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ teamId: null, body: '🏆 Week 16 awards are in' });
     expect(posts[0].awards.awards.map((a: { key: string }) => a.key)).toContain('benchwarmer');
+    // Knockout alerts see who is out and each team's players on them.
+    const ko = await ((app.locals.alerts as unknown as { service: { knockouts(id: string): Promise<unknown> } }).service.knockouts(leagueId));
+    expect(ko).toMatchObject({ season: 2026, phase: expect.any(String), out: expect.any(Array) });
+    expect((ko as { teams: unknown[] }).teams).toHaveLength(3);
     // Members can react to it like any message.
     await m.post(`${base}/chat/${posts[0].id}/reactions`).send({ emoji: '🔥' }).expect(200);
 

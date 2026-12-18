@@ -140,10 +140,13 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.
-- **Phone alerts** (Account page → *Phone alerts*): a notification when you're on the clock in the draft (with your
-  deadline in a slow draft) and when it starts, on draft day, when your waiver turn comes up, on game day when your
-  lineup has a real problem (once a day, when the week's next game is within 30 hours), when someone @mentions you or
-  starts a poll, and, if you switch it on, for every chat message. Each kind can be turned off. They need an account.
+- **Phone alerts** (Account page → *Phone alerts*): on draft day, about an hour before a scheduled draft starts, and
+  when the draft is on (there are no alerts during the draft itself, so nobody is pinged when they're on the clock);
+  when your waiver turn comes up; for trades; on game day when your lineup has a real problem (once a day, when the
+  week's next game is within 30 hours); your weekly result (your score, your place that week and overall) once the
+  week's games are final; when an NFL team you have players on is eliminated from playoff contention or knocked out
+  of the playoffs (with how many of your players are still alive); when someone @mentions you or starts a poll;
+  and, if you switch it on, for every chat message. Each kind can be turned off. They need an account.
   On iPhone, add Mona Lisa to the Home Screen first (Share → *Add to Home Screen*), open it from there and tap
   **Turn on alerts**; Android and desktop Chrome work in the browser. Each device is turned on separately.
 - **Week recap card** (League tab → *Week … recap card*): the week's top score, every team's points with standings
@@ -268,7 +271,8 @@ Alerts are web push notifications; they need no setup. The signing keys are made
 on and kept in the database (`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` override them). There's no background worker, so
 alerts go out when something happens (a pick, a message), whenever anyone has the league open, and from a **daily
 run** at 15:00 UTC (10 AM Eastern) that Vercel calls at `/api/cron/daily`: it starts drafts whose time has come, makes
-overdue autopicks, reminds about drafts happening that day and sends the game-day lineup checks. Every alert has a key
+overdue autopicks, reminds about drafts happening that day, sends the game-day lineup checks, posts the weekly awards
+and results once a week's games are final, and sends knockout alerts. Every alert has a key
 and goes out once. Optional: add a `CRON_SECRET` environment variable (any long random text) so only Vercel can call
 the daily run; without it the run is open but does its work at most once an hour.
 
@@ -348,7 +352,7 @@ requests use `HTTPS_PROXY`.
   grouped by NFL game (with byes, not-yet-set playoff games and eliminated players), and the next slate of games
   with who in the league is rooting for each side; games where two teams' players meet are tagged *Showdown*.
   These are estimates, not promises.
-- **Weekly awards**: once every game of a week is final, the next time anyone opens chat, Mona Lisa posts that week's
+- **Weekly awards**: once every game of a week is final (at the next daily run, or sooner if anyone opens chat), Mona Lisa posts that week's
   awards there: top team, MVP, most points left on the bench, boom and bust players, lowest score, and alerts for
   teams with no players left alive (or only one) in the playoffs. Tap **Open the recap card** to see or share the
   full recap. Each week is posted once.
