@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Camera, ListOrdered, Printer, Share2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ChevronRight, Gift, ListOrdered, Printer, Share2 } from 'lucide-react';
 import { useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
@@ -8,6 +8,7 @@ import { PlayerRow } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { CountUp } from '../components/CountUp';
 import { RecapSheet } from '../components/RecapCard';
+import { WrappedSheet } from '../components/WrappedCard';
 import type { LeagueDetail, PlayerInfo, ScoresResponse, TeamSummary } from '../../shared/types';
 import { STARTER_SLOTS } from '../../shared/rules';
 import { fmtPoints, fmtPts1 } from '../format';
@@ -18,6 +19,7 @@ export function StandingsPage() {
   const [week, setWeek] = useState<number | null>(null);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
   const [recapOpen, setRecapOpen] = useState(false);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
   const lockedWeeks = scores.data?.weeks.filter((w) => w.locked) ?? [];
 
   useEffect(() => {
@@ -60,6 +62,18 @@ export function StandingsPage() {
         <Leaderboard league={league} data={data} teamById={teamById} ranked={anyPoints} />
       </Card>
       {league.draftStatus === 'complete' && (
+        <Link to={`/l/${league.id}/paths`} className="card paths-cta">
+          <span style={{ fontSize: 28 }} aria-hidden="true">
+            🛣️
+          </span>
+          <span className="grow">
+            <strong>Playoff paths & title odds</strong>
+            <span className="small muted block">Who can still win, best cases, and which NFL games matter to whom.</span>
+          </span>
+          <ChevronRight size={18} />
+        </Link>
+      )}
+      {league.draftStatus === 'complete' && (
         <div className="row" style={{ gap: 8 }}>
           <Link className="btn btn-ghost btn-small grow" to={`/l/${league.id}/boards?view=standings`}>
             <Printer size={15} /> Standings picture
@@ -76,6 +90,12 @@ export function StandingsPage() {
         </button>
       )}
       <RecapSheet league={league} open={recapOpen} onClose={() => setRecapOpen(false)} week={week} />
+      {lockedWeeks.length > 0 && league.myTeamId != null && (
+        <button className="btn btn-ghost btn-block" onClick={() => setWrappedOpen(true)}>
+          <Gift size={18} /> Your season Wrapped
+        </button>
+      )}
+      <WrappedSheet league={league} teamId={league.myTeamId} open={wrappedOpen} onClose={() => setWrappedOpen(false)} />
 
       {week != null && <Awards data={data} week={week} teamById={teamById} />}
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, BookOpen, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Printer, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Bot, Route, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Printer, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
@@ -438,6 +438,14 @@ function LeagueMenu({
           )}
           <Link className="list-row" to={`/l/${league.id}/history`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Trophy size={18} /> <span className="grow">Trophy room</span>
+          </Link>
+          {league.draftStatus === 'complete' && (
+            <Link className="list-row" to={`/l/${league.id}/paths`} style={{ color: 'var(--text)' }} onClick={onClose}>
+              <Route size={18} /> <span className="grow">Playoff paths & title odds</span>
+            </Link>
+          )}
+          <Link className="list-row" to={`/l/${league.id}/mock`} style={{ color: 'var(--text)' }} onClick={onClose}>
+            <Bot size={18} /> <span className="grow">Mock draft</span>
           </Link>
           <Link className="list-row" to={`/l/${league.id}/boards`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Printer size={18} /> <span className="grow">Print & share boards</span>

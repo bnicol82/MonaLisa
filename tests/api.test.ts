@@ -1,4 +1,6 @@
 import request from 'supertest';
+import { applyMockPick, chooseMockPick, createMock, mockOnClock, type MockPool } from '../src/shared/mock';
+import type { PathsResponse, RecapResponse, WrappedResponse } from '../src/shared/types';
 import pg from 'pg';
 import { createPgDatabase, createPgliteDatabase, type DB } from '../src/server/db';
 import { SleeperClient, type FetchJson } from '../src/server/sleeper';
@@ -31,6 +33,8 @@ function fakeSleeper() {
   players['retired'] = { first_name: 'Old', last_name: 'Timer', position: 'QB', fantasy_positions: ['QB'], active: false };
 
   const calls: string[] = [];
+  /** Weeks whose games are over (tests mark them). */
+  const finished = new Set<number>();
   const fetchJson: FetchJson = async (url) => {
     const u = new URL(url);
     const path = u.pathname.replace(/^\/v1/, '');
@@ -44,7 +48,11 @@ function fakeSleeper() {
         { game_id: 'g3', week: 15, date: '2026-12-20', away: 'PHI', home: 'BUF', status: 'pre_game' },
         { game_id: 'g4', week: 16, date: '2026-12-27', away: 'PHI', home: 'DET', status: 'pre_game' },
         { game_id: 'g5', week: 16, date: '2026-12-27', away: 'TBD', home: 'TBD', status: 'pre_game' },
-      ];
+      ].map((g) => (finished.has(g.week) && g.home !== 'TBD' ? { ...g, status: 'complete' } : g));
+    }
+    if (path === '/stats/nfl/2026/16' && u.searchParams.get('season_type') === 'regular' && finished.has(16)) {
+      if (positions.includes('DEF')) return [{ player_id: 'DET', team: 'DET', stats: { td: 4 } }, { player_id: 'PHI', team: 'PHI', stats: { td: 2 } }];
+      return [];
     }
     if (path === '/schedule/nfl/post/2026') return [];
     if (path === '/stats/nfl/2026/14' && u.searchParams.get('season_type') === 'regular') {
@@ -98,7 +106,7 @@ function fakeSleeper() {
     }
     return null;
   };
-  return { fetchJson, calls };
+  return { fetchJson, calls, finished };
 }
 
 const open: DB[] = [];
@@ -1585,6 +1593,79 @@ describe('Mona Lisa API', () => {
     await c.get(`${base}/recap?week=17`).expect(400);
   });
 
+  it('hands out weekly awards and posts them to chat once the week is final', async () => {
+    const { app, setNow, fake } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Gallery', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 1 }).expect(200);
+    const code = (await c.get(base)).body.inviteCode;
+    const m = request.agent(app);
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const x = request.agent(app);
+    await x.post(`/api/join/${code}`).send({ teamName: 'Chiaroscuro', managerName: 'Caravaggio', pin: '1111' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; name: string; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => t.name === 'Sfumato')!.id;
+    const X = teams.find((t) => t.name === 'Chiaroscuro')!.id;
+    await c.post(`${base}/draft/order`).send({ order: [C, M, X] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    // Snake, 5 rounds: C M X X M C C M X X M C C M X
+    const order: [request.Agent, string][] = [
+      [c, 'QB1'], [m, 'QB2'], [x, 'QB3'], [x, 'WR3'], [m, 'WR2'], [c, 'RB1'], [c, 'K1'], [m, 'RB2'], [x, 'RB3'], [x, 'TE3'], [m, 'TE2'], [c, 'KC'], [c, 'TE1'], [m, 'K3'], [x, 'K4'],
+    ];
+    for (const [agent, playerId] of order) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    // C benches RB1 (10 points) for a kicker who scores nothing.
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'KC', 'TE1'] }).expect(200);
+    await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'WR2', 'RB2', 'TE2'] }).expect(200);
+    await x.put(`${base}/teams/${X}/lineup/16`).send({ slots: ['QB3', 'WR3', 'RB3', 'TE3'] }).expect(200);
+
+    setNow('2026-12-26T12:00:00Z');
+    const recap = (await c.get(`${base}/recap`).expect(200)).body as RecapResponse;
+    const award = (key: string) => recap.awards.find((a) => a.key === key);
+    expect(award('top')).toMatchObject({ teamId: C, detail: '22.0 pts' });
+    expect(award('mvp')).toMatchObject({ teamId: C, playerId: 'QB1' });
+    expect(award('benchwarmer')).toMatchObject({ teamId: C, detail: '10.0 pts left on the bench' });
+    // QB3 was projected for 26 and scored 0.
+    expect(award('bust')).toMatchObject({ teamId: X, playerId: 'QB3' });
+    expect(award('low')).toMatchObject({ teamId: X });
+
+    // Games still going: no post yet.
+    let chat = (await c.get(`${base}/chat`).expect(200)).body;
+    expect(chat.messages.filter((msg: { awards: unknown }) => msg.awards)).toHaveLength(0);
+    // The week's games end: the awards go up in chat, once.
+    fake.finished.add(16);
+    setNow('2026-12-29T12:00:00Z');
+    chat = (await m.get(`${base}/chat`).expect(200)).body;
+    chat = (await c.get(`${base}/chat`).expect(200)).body;
+    const posts = chat.messages.filter((msg: { awards: unknown }) => msg.awards);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ teamId: null, body: '🏆 Week 16 awards are in' });
+    expect(posts[0].awards.awards.map((a: { key: string }) => a.key)).toContain('benchwarmer');
+    // Members can react to it like any message.
+    await m.post(`${base}/chat/${posts[0].id}/reactions`).send({ emoji: '🔥' }).expect(200);
+
+    // Each manager's season, Wrapped.
+    const w = (await m.get(`${base}/wrapped/${C}`).expect(200)).body as WrappedResponse;
+    expect(w).toMatchObject({
+      teamId: C,
+      rank: 1,
+      teams: 3,
+      total: 22,
+      weeksPlayed: 1,
+      mvp: { playerId: 'QB1', points: 22 },
+      firstPick: { playerId: 'QB1', pickNo: 1, points: 22 },
+      gem: { playerId: 'RB1', pickNo: 6, points: 10 },
+      benchPoints: 10,
+      moves: 0,
+      persona: { title: 'The Frontrunner' },
+    });
+    expect(w.players.QB1!.name).toBeTruthy();
+    const wx = (await c.get(`${base}/wrapped/${X}`).expect(200)).body as WrappedResponse;
+    expect(wx.persona.title).toBe('The Long Game');
+    await c.get(`${base}/wrapped/9999`).expect(404);
+  });
+
   it('lets a signed-in manager claim an open team from inside the league', async () => {
     const { app } = await setup();
     const c = request.agent(app);
@@ -1918,6 +1999,51 @@ describe('Mona Lisa API', () => {
     await request.agent(app).post(`${nb}/login`).send({ teamId: newA, pin: '2222' }).expect(200);
     expect(A).not.toBe(newA);
     expect(C).toBeDefined();
+  });
+
+  it('serves a mock draft pool that computer teams can draft from, without touching the league', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 4, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await request(app).get(`${base}/mock`).expect(401);
+    const pool = (await c.get(`${base}/mock`).expect(200)).body as MockPool;
+    expect(pool.players.length).toBeGreaterThan(5);
+    expect(pool.weeks.length).toBeGreaterThan(0);
+    expect(pool.outlooks.length).toBeGreaterThan(0);
+    for (const p of pool.players) {
+      expect(p.perGame).toBeGreaterThan(0);
+      expect(p.games).toBeGreaterThan(0);
+    }
+    // A whole mock runs on it.
+    let s = createMock(pool, { teamCount: 2, slot: 1, seed: 5 });
+    while (mockOnClock(s)) {
+      const choice = chooseMockPick(pool, s, mockOnClock(s)!.teamId === s.userTeamId ? 'analyst' : undefined);
+      if (!choice) break;
+      s = applyMockPick(s, choice.playerId, choice.reason);
+    }
+    expect(s.picks.length).toBeGreaterThan(0);
+    // And the league is untouched.
+    expect((await c.get(`${base}/draft`)).body.picks).toEqual([]);
+  });
+
+  it('maps playoff paths: points so far, projections, best case, title odds and who to root for', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z');
+    const { c, base, C, A, B } = await draftedLeague(app);
+    const paths = (await c.get(`${base}/paths`).expect(200)).body as PathsResponse;
+    expect(paths.teams.map((t) => t.teamId).sort()).toEqual([C, A, B].sort());
+    const odds = paths.teams.reduce((s, t) => s + t.titleOdds, 0);
+    expect(odds).toBeGreaterThan(0.99);
+    expect(odds).toBeLessThan(1.01);
+    for (const t of paths.teams) {
+      expect(t.total).toBe(4);
+      expect(t.ceiling).toBeGreaterThanOrEqual(t.high - 0.1);
+      expect(t.high).toBeGreaterThanOrEqual(t.low);
+      // Every player is in exactly one group.
+      expect(t.groups.flatMap((g) => g.playerIds).sort()).toEqual(Object.values(paths.players).filter(() => true).map((p) => p.id).filter((id) => t.groups.some((g) => g.playerIds.includes(id))).sort());
+      for (const g of t.groups) if (g.kind === 'game') expect(paths.games.some((x) => x.id === g.gameId)).toBe(true);
+    }
+    expect(Object.keys(paths.players)).toHaveLength(12);
   });
 
   it('counts players still alive once NFL teams are eliminated', async () => {

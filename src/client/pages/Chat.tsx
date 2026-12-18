@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
@@ -12,8 +12,8 @@ import { markSeen } from '../chat-state';
 import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
 import { MentionSuggestions, MessageText, PollCard } from '../components/ChatExtras';
+import { AwardsPost } from '../components/AwardsPost';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
-import { MemeMaker } from '../components/MemeMaker';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
 
@@ -25,6 +25,9 @@ interface Activity {
 type FeedItem = { kind: 'msg'; at: string; msg: ChatMessage } | { kind: 'tx'; at: string; tx: Activity['transactions'][number] };
 
 const ONLY_EMOJI = /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u;
+
+// The meme maker loads when it's opened.
+const MemeMaker = lazy(() => import('../components/MemeMaker').then((m) => ({ default: m.MemeMaker })));
 
 export function ChatPage() {
   const { league } = useLeague();
@@ -160,7 +163,7 @@ export function ChatPage() {
           );
         }
         const m = item.msg;
-        const mine = m.teamId === league.myTeamId;
+        const mine = m.teamId != null && m.teamId === league.myTeamId;
         const team = m.teamId != null ? teamById.get(m.teamId) : undefined;
         const big = !m.gif && !m.poll && ONLY_EMOJI.test(m.body) && [...m.body.replace(/\s/g, '')].length <= 6;
         const reactions = Object.entries(m.reactions);
@@ -173,15 +176,27 @@ export function ChatPage() {
           <Fragment key={m.id}>
             {header}
             <div className={`msg ${mine ? 'mine' : ''} ${big ? 'big' : ''} ${joinsPrev ? 'joined' : ''}`}>
-              {!mine && <span className="avatar-slot">{team && !joinsNext ? <TeamAvatar team={team} size={30} /> : null}</span>}
+              {!mine && (
+                <span className="avatar-slot">
+                  {m.awards ? (
+                    <span className="avatar-initials avatar-emoji" style={{ width: 30, height: 30, fontSize: 17, background: 'linear-gradient(135deg, #ffc94d, #ff7a59)' }}>
+                      🎨
+                    </span>
+                  ) : team && !joinsNext ? (
+                    <TeamAvatar team={team} size={30} />
+                  ) : null}
+                </span>
+              )}
               <div className="bubble-wrap">
-                {!mine && !joinsPrev && <span className="msg-author">{team?.name ?? 'Former manager'}</span>}
+                {!mine && !joinsPrev && <span className="msg-author">{m.awards ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>}
                 <div
-                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll ? 'has-poll' : ''}`}
+                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards ? 'has-poll' : ''}`}
                   onClick={() => setPicker(picker === m.id ? null : m.id)}
                   title="Tap to react"
                 >
-                  {m.poll ? (
+                  {m.awards ? (
+                    <AwardsPost league={league} recap={m.awards} teamById={teamById} />
+                  ) : m.poll ? (
                     <PollCard message={m} teamById={teamById} myTeamId={league.myTeamId} busy={react.busy} onVote={(c) => void vote(m.id, c)} />
                   ) : (
                     <>
@@ -298,6 +313,8 @@ export function ChatPage() {
               });
             }}
           />
+          {memeOpen && (
+            <Suspense fallback={null}>
           <MemeMaker
             league={league}
             open={memeOpen}
@@ -311,6 +328,8 @@ export function ChatPage() {
               sounds.confirm();
             }}
           />
+            </Suspense>
+          )}
         </div>
       )}
     </div>

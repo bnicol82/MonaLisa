@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeftRight, Info, Lock, Minus, Pencil, Plus, Wand2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Gift, Info, Lock, Minus, Pencil, Plus, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -22,6 +22,7 @@ import { lineupProblems } from '../../shared/lineup-check';
 import { fmtCountdown, fmtDateTime, fmtPts1, nameHues } from '../format';
 import { buzz } from '../fun';
 import { AliveChip } from './Standings';
+import { WrappedSheet } from '../components/WrappedCard';
 
 type Selection = { kind: 'slot'; index: number } | { kind: 'bench'; playerId: string } | null;
 
@@ -35,6 +36,7 @@ export function TeamPage() {
   const [dirty, setDirty] = useState(false);
   const [selected, setSelected] = useState<Selection>(null);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
   const save = useAction();
   const drop = useAction();
   const addAction = useAction();
@@ -335,6 +337,13 @@ export function TeamPage() {
           </div>
         </div>
       </section>
+
+      {scores.data?.weeks.some((w) => w.locked) && (
+        <button className="btn btn-ghost btn-block" onClick={() => setWrappedOpen(true)}>
+          <Gift size={16} /> {teamId === league.myTeamId ? 'Your season Wrapped' : `${data.team.name}’s season Wrapped`}
+        </button>
+      )}
+      <WrappedSheet league={league} teamId={teamId} open={wrappedOpen} onClose={() => setWrappedOpen(false)} />
 
       {league.tradeMode !== 'off' && league.draftStatus === 'complete' && league.myTeamId != null && teamId !== league.myTeamId && (
         <Link className="btn btn-ghost btn-block" to={`/l/${league.id}/trades?with=${teamId}`}>

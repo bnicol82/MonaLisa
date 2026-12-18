@@ -25,31 +25,60 @@ export function playoffWinChance(row: NflStandingRow): number {
   return Math.min(0.7, Math.max(0.3, 0.5 + (pctOf(row.record) - 0.5) * 0.5));
 }
 
-/** Expected games left for every NFL team, counting only weeks from `fromWeek` on. */
-export function expectedGamesLeft(games: NflGame[], standings: NflStandingsResult, fromWeek: number): Record<string, number> {
-  const out: Record<string, number> = {};
+/** Where an NFL team stands for the rest of a Mona Lisa season. */
+export interface TeamOutlook {
+  team: string;
+  conference: NflStandingRow['conference'];
+  /** Current or projected playoff seed (null when out of position). */
+  seed: number | null;
+  /** League weeks with a regular-season game still to play. */
+  regularWeeks: number[];
+  /** Chance of reaching the playoffs from here (1 once in or still alive, 0 once out). */
+  playoffChance: number;
+  /** Chance of winning each playoff game. */
+  winChance: number;
+  /** Playoff weeks the team could still play, in order (a #1 seed skips the Wild Card round). */
+  playoffWeeks: number[];
+}
+
+/** Every NFL team's remaining schedule and playoff odds, counting only weeks from `fromWeek` on. */
+export function teamOutlooks(games: NflGame[], standings: NflStandingsResult, fromWeek: number): TeamOutlook[] {
   const rows = standings.conferences.flatMap((c) => c.rows);
-  for (const row of rows) {
+  return rows.map((row) => {
     const team = row.team;
-    const regular = games.filter(
-      (g) => g.week <= 18 && g.week >= fromWeek && !isFinal(g) && (g.home === team || g.away === team),
-    ).length;
-    let post = 0;
-    const wp = playoffWinChance(row);
+    const regularWeeks = [
+      ...new Set(
+        games.filter((g) => g.week <= 18 && g.week >= fromWeek && !isFinal(g) && (g.home === team || g.away === team)).map((g) => g.week),
+      ),
+    ].sort((a, b) => a - b);
+    let chance = 0;
+    let playoffWeeks: number[] = [];
     if (standings.phase === 'regular') {
+      chance = playoffChance(row, 'regular');
       const seed = row.seed ?? 7;
-      const rounds = (seed === 1 ? POST_WEEKS.slice(1) : POST_WEEKS).filter((w) => w >= fromWeek);
-      post = playoffChance(row, 'regular') * rounds.reduce((sum, _w, i) => sum + wp ** i, 0);
+      playoffWeeks = chance > 0 ? (seed === 1 ? POST_WEEKS.slice(1) : POST_WEEKS).filter((w) => w >= fromWeek) : [];
     } else if (standings.phase === 'post' && row.alive) {
       // Rounds this team still has to play: after its last finished game (a #1 seed starts in round 2).
       const played = games.filter((g) => g.week >= 19 && isFinal(g) && (g.home === team || g.away === team));
       const lastPlayed = played.reduce((m, g) => Math.max(m, g.week), 0);
       const firstRound = row.seed === 1 ? 20 : 19;
-      const rounds = POST_WEEKS.filter((w) => w > lastPlayed && w >= firstRound && w >= fromWeek);
-      post = rounds.reduce((sum, _w, i) => sum + wp ** i, 0);
+      playoffWeeks = POST_WEEKS.filter((w) => w > lastPlayed && w >= firstRound && w >= fromWeek);
+      chance = playoffWeeks.length ? 1 : 0;
     }
-    out[team] = Math.round((regular + post) * 10) / 10;
-  }
+    return { team, conference: row.conference, seed: row.seed, regularWeeks, playoffChance: chance, winChance: playoffWinChance(row), playoffWeeks };
+  });
+}
+
+/** Expected games for one team: regular games left plus playoff games weighted by the odds of getting there. */
+export function expectedGames(o: TeamOutlook): number {
+  const post = o.playoffChance * o.playoffWeeks.reduce((sum, _w, i) => sum + o.winChance ** i, 0);
+  return o.regularWeeks.length + post;
+}
+
+/** Expected games left for every NFL team, counting only weeks from `fromWeek` on. */
+export function expectedGamesLeft(games: NflGame[], standings: NflStandingsResult, fromWeek: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const o of teamOutlooks(games, standings, fromWeek)) out[o.team] = Math.round(expectedGames(o) * 10) / 10;
   return out;
 }
 

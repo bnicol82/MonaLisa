@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Dices, Moon, Pause, Play, Printer, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Dices, Moon, Pause, Play, Printer, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -239,6 +239,16 @@ export function DraftPage() {
           </Card>
         )}
         <RoomCount present={d.present} total={current.length} />
+        <Link to={`/l/${league.id}/mock`} className="card mock-cta">
+          <span style={{ fontSize: 30 }} aria-hidden="true">
+            🤖
+          </span>
+          <span className="grow">
+            <strong>Practice with a mock draft</strong>
+            <span className="small muted block">Draft against computer teams with real strategies. Nothing counts.</span>
+          </span>
+          <ChevronRight size={18} />
+        </Link>
         <Card className="flush" title="Draft order">
           <ol className="order-list" style={{ padding: '0 16px' }}>
             {current.map((id, i) => {

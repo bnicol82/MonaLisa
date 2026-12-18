@@ -216,7 +216,21 @@ export interface RecapResponse {
   closest: { teamIds: [number, number]; gap: number } | null;
   /** The biggest climb in the standings. */
   riser: { teamId: number; from: number; to: number } | null;
+  /** The week's awards and alerts, with their wording, for the recap card and the chat post. */
+  awards: RecapAward[];
   players: Record<string, PlayerInfo>;
+}
+
+export type RecapAwardKey = 'top' | 'mvp' | 'benchwarmer' | 'bust' | 'boom' | 'low' | 'dead' | 'lifesupport';
+
+export interface RecapAward {
+  key: RecapAwardKey;
+  emoji: string;
+  title: string;
+  teamId: number;
+  playerId: string | null;
+  /** One line: "31.4 pts for The Smiling Sfumatos". */
+  detail: string;
 }
 
 export interface RosterPlayer extends PlayerInfo {
@@ -434,6 +448,8 @@ export interface ChatMessage {
   gif: ChatGif | null;
   /** A poll: `body` is the question. */
   poll: ChatPoll | null;
+  /** Posted by Mona Lisa when a week's games are final: that week's recap. */
+  awards: RecapResponse | null;
 }
 
 export interface ChatResponse {
@@ -633,4 +649,87 @@ export interface HistoryResponse {
   canEdit: boolean;
   /** The commissioner can start next season (this one is over and it hasn't been started). */
   canRenew: boolean;
+}
+
+/** One fantasy team's players lined up by their NFL team's next game. */
+export interface PathsGroup {
+  /** game: a scheduled game; bye: a #1 seed sitting out the Wild Card round; tbd: in the playoffs, opponent not set; out: no games left. */
+  kind: 'game' | 'bye' | 'tbd' | 'out';
+  gameId: string | null;
+  /** The NFL team, for bye / tbd / out groups. */
+  nflTeam: string | null;
+  playerIds: string[];
+}
+
+export interface PathsTeam {
+  teamId: number;
+  rank: number;
+  /** Points banked so far. */
+  points: number;
+  /** Expected points still to come, its likely range, and the best case. */
+  mean: number;
+  low: number;
+  high: number;
+  ceiling: number;
+  /** Share of simulated seasons this team finishes first. */
+  titleOdds: number;
+  /** Players with games left. */
+  alive: number;
+  total: number;
+  groups: PathsGroup[];
+}
+
+export interface PathsGame {
+  id: string;
+  week: number;
+  label: string;
+  date: string | null;
+  status: 'complete' | 'in_game' | 'pre_game';
+  home: string;
+  away: string;
+  /** Fantasy teams with players on each side. */
+  homeTeams: { teamId: number; playerIds: string[] }[];
+  awayTeams: { teamId: number; playerIds: string[] }[];
+}
+
+export interface PathsResponse {
+  phase: 'regular' | 'post' | 'done';
+  /** League weeks still to lock (the ones the projections cover). */
+  weeks: number[];
+  teams: PathsTeam[];
+  /** The next slate of NFL games with fantasy players in them. */
+  games: PathsGame[];
+  players: Record<string, PlayerInfo & { perGame: number; games: number; maxGames: number }>;
+  nfl: Record<string, { seed: number | null; conference: string; playoffChance: number; games: number; maxGames: number }>;
+  updatedAt: string;
+}
+
+/** A manager's season in review: the shareable "Wrapped" card. */
+export interface WrappedResponse {
+  leagueName: string;
+  season: number;
+  teamId: number;
+  /** Every week is over. */
+  final: boolean;
+  weeksPlayed: number;
+  rank: number;
+  teams: number;
+  total: number;
+  /** The league's average total, for comparison. */
+  leagueAverage: number;
+  bestWeek: { week: number; label: string; points: number } | null;
+  worstWeek: { week: number; label: string; points: number } | null;
+  /** The player who scored the most for this team as a starter. */
+  mvp: { playerId: string; points: number } | null;
+  firstPick: { playerId: string; pickNo: number; points: number } | null;
+  /** The drafted player (after the first round) who scored the most. */
+  gem: { playerId: string; pickNo: number; points: number } | null;
+  /** Points left on the bench across the season (best lineup minus the real one). */
+  benchPoints: number;
+  /** Adds, drops, waiver claims and trades. */
+  moves: number;
+  /** The team closest in the standings. */
+  rival: { teamId: number; gap: number } | null;
+  persona: { emoji: string; title: string; line: string };
+  players: Record<string, PlayerInfo>;
 }

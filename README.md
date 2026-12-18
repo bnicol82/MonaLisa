@@ -332,13 +332,39 @@ npm start            # serves the API and the built web app on $PORT (default 30
 Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
 requests use `HTTPS_PROXY`.
 
+- **Mock drafts** (league menu → *Mock draft*, or *Practice with a mock draft* in the draft lobby): a full practice
+  draft with this league's player pool, roster size and number of teams, against computer teams. Pick your slot,
+  how fast the computers pick (instant, quick or live) and your own clock. Each computer team plays one strategy:
+  *Spreadsheet Sue* (the Analyst: most expected points over every week left, weighing how many games each NFL team
+  should still play), *Captain Chalk* and *Stack Attack* (load up on players from one or two favorite contenders),
+  *Vegas Vic* (the Bettor: chases ceilings and long playoff runs), *Hedge Fund Hank* (spreads players over many
+  teams so one upset can't sink him), *Chaos Carl* (reaches for big upside) and *Old School Otis* (takes the best
+  player, waits on kickers and defenses). Every computer pick shows its reason. **Suggest a pick** shows what the
+  Analyst would take for you. At the end you get a report card and a simulated range of season totals for every
+  team. Mocks run on your phone only: nothing is saved to the league, and a mock in progress survives a reload.
+- **Playoff paths & title odds** (league menu, or the card on Standings, once the draft is done): the rest of the
+  season played out 500 times from today's NFL playoff odds and projections, giving each team's title odds, likely
+  final total and range, and a best case where every one of its NFL teams wins out. Tap a team to see its players
+  grouped by NFL game (with byes, not-yet-set playoff games and eliminated players), and the next slate of games
+  with who in the league is rooting for each side; games where two teams' players meet are tagged *Showdown*.
+  These are estimates, not promises.
+- **Weekly awards**: once every game of a week is final, the next time anyone opens chat, Mona Lisa posts that week's
+  awards there: top team, MVP, most points left on the bench, boom and bust players, lowest score, and alerts for
+  teams with no players left alive (or only one) in the playoffs. Tap **Open the recap card** to see or share the
+  full recap. Each week is posted once.
+- **Season Wrapped** (Standings or any team page): a shareable card for each team: final rank, total against the
+  league average, best and worst weeks, MVP, first pick, best late-round find, points left on the bench, moves made,
+  closest rival and a season persona. Share it or save it as a picture.
+
 ## Project layout
 
 ```
 src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts,
               waivers.ts (waiver clock), nfl.ts (NFL teams), standings.ts (NFL standings, seeds, clinch marks),
               profile.ts (team colors, logo choices, app color themes), lineup-check.ts (lineup problems),
-              chat.ts (@mentions, polls, GIF links), alerts.ts (alert kinds and settings)
+              chat.ts (@mentions, polls, GIF links), alerts.ts (alert kinds and settings),
+              outlook.ts (NFL team outlooks, games left), mock.ts (mock draft engine and computer strategies),
+              paths.ts (season simulation and title odds)
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
               db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function),
               alerts.ts + push.ts (phone alerts), media.ts (KLIPY search)

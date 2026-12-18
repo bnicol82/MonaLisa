@@ -42,6 +42,7 @@ export function RulesPage() {
       </Card>
 
       <Card title={league.lockMode === 'game' ? 'Week starts (first kickoff)' : 'Lock times'}>
+        <div className="table-scroll">
         <table className="table compact">
           <tbody>
             {league.weeks.map((w) => (
@@ -53,10 +54,13 @@ export function RulesPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </Card>
 
       <Card title={`Scoring · ${league.scoringSource.startsWith('sleeper:') ? 'from the linked Sleeper league' : 'preset'}`}>
-        <ScoringTable scoring={league.scoring} />
+        <div className="table-scroll">
+          <ScoringTable scoring={league.scoring} />
+        </div>
       </Card>
     </div>
   );

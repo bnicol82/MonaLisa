@@ -116,6 +116,16 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_messages_league ON chat_messages(league_id, id);
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS awards_json TEXT;
+
+-- The week whose awards have been posted to chat (once per league and week).
+CREATE TABLE IF NOT EXISTS weekly_awards (
+  league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  week      INTEGER NOT NULL,
+  posted_at TEXT NOT NULL,
+  PRIMARY KEY (league_id, week)
+);
+
 
 CREATE TABLE IF NOT EXISTS chat_reactions (
   message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,

@@ -714,6 +714,12 @@ export function createApp(opts: AppOptions) {
     if (teamId == null) throw forbidden('Sign in to your team first.');
     return { actor, teamId };
   };
+  // A mock draft's player pool (the mock runs in the browser; nothing is saved).
+  api.get('/leagues/:id/mock', async (req, res) => {
+    await requireMember(req, req.params.id);
+    res.json(await service.mockPool(req.params.id));
+  });
+
   api.get('/leagues/:id/draft/queue', async (req, res) => {
     const { actor, teamId } = await queueTeam(req);
     if (teamId !== actor.teamId && !actor.isCommissioner) throw forbidden();
@@ -870,6 +876,8 @@ export function createApp(opts: AppOptions) {
   api.get('/leagues/:id/chat', async (req, res) => {
     await requireMember(req, req.params.id);
     const limit = req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined;
+    // A week whose games are all final gets its awards posted (once) before the chat loads.
+    await service.postWeeklyAwards(req.params.id).catch(() => null);
     res.json(await service.chat(req.params.id, limit, gifs != null));
   });
 
@@ -995,6 +1003,14 @@ export function createApp(opts: AppOptions) {
 
   api.get('/leagues/:id/scores', async (req, res) => {
     res.json(await service.scores(req.params.id));
+  });
+
+  api.get('/leagues/:id/wrapped/:teamId', async (req, res) => {
+    res.json(await service.wrapped(req.params.id, intParam(req.params.teamId, 'team')));
+  });
+
+  api.get('/leagues/:id/paths', async (req, res) => {
+    res.json(await service.paths(req.params.id));
   });
 
   api.get('/leagues/:id/live', async (req, res) => {

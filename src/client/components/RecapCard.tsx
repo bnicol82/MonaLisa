@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import { Download, Share2 } from 'lucide-react';
-import { toBlob } from 'html-to-image';
 import { useApi, useAction } from '../hooks';
 import { Sheet } from './Sheet';
 import { ErrorNote, Loading, TeamAvatar } from './ui';
@@ -29,18 +28,7 @@ function RecapBody({ league, initialWeek }: { league: LeagueDetail; initialWeek:
   const data = recap.data;
   const fileName = `${league.name} ${data.label} recap.png`.replace(/[^\w .-]+/g, '');
 
-  const image = async () => {
-    const node = card.current!;
-    const blob = await toBlob(node, {
-      pixelRatio: 3,
-      cacheBust: true,
-      backgroundColor: '#0a0c15',
-      // Pictures from other sites can't go into the image; skip them.
-      filter: (el) => !(el instanceof HTMLImageElement && !el.src.startsWith(location.origin)),
-    });
-    if (!blob) throw new Error('Couldn’t draw the card. Try again.');
-    return new File([blob], fileName, { type: 'image/png' });
-  };
+  const image = () => cardToFile(card.current!, fileName);
 
   const share = () =>
     action.run(async () => {
@@ -89,7 +77,21 @@ function RecapBody({ league, initialWeek }: { league: LeagueDetail; initialWeek:
   );
 }
 
-function download(file: File) {
+/** Draw a card into a PNG file. The image library loads only when someone shares or saves. */
+export async function cardToFile(node: HTMLElement, fileName: string): Promise<File> {
+  const { toBlob } = await import('html-to-image');
+  const blob = await toBlob(node, {
+    pixelRatio: 3,
+    cacheBust: true,
+    backgroundColor: '#0a0c15',
+    // Pictures from other sites can't go into the image; skip them.
+    filter: (el) => !(el instanceof HTMLImageElement && !el.src.startsWith(location.origin)),
+  });
+  if (!blob) throw new Error('Couldn’t draw the card. Try again.');
+  return new File([blob], fileName, { type: 'image/png' });
+}
+
+export function download(file: File) {
   const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href = url;
@@ -99,7 +101,7 @@ function download(file: File) {
 }
 
 /** Sleeper avatars live on another site and can't be drawn into the image: use initials there. */
-const cardTeam = (t: TeamSummary): TeamSummary => (t.logo === 'sleeper' ? { ...t, logo: 'initials' } : t);
+export const cardTeam = (t: TeamSummary): TeamSummary => (t.logo === 'sleeper' ? { ...t, logo: 'initials' } : t);
 
 function RecapCard({ league, data, ref }: { league: LeagueDetail; data: RecapResponse; ref: React.Ref<HTMLDivElement> }) {
   const team = (id: number) => league.teams.find((t) => t.id === id);
@@ -201,6 +203,17 @@ function RecapCard({ league, data, ref }: { league: LeagueDetail; data: RecapRes
             </div>
           )
         )}
+        {data.awards
+          ?.filter((a) => a.key === 'benchwarmer' || a.key === 'boom' || a.key === 'bust' || a.key === 'dead' || a.key === 'lifesupport')
+          .map((a) => (
+            <div key={`${a.key}-${a.teamId}`} className="recap-award">
+              <small>
+                {a.emoji} {a.title}
+              </small>
+              <strong>{a.key === 'boom' || a.key === 'bust' ? player(a.playerId!) : name(a.teamId)}</strong>
+              <span>{a.key === 'boom' || a.key === 'bust' ? `${a.detail.split(': ').slice(1).join(': ')} for ${name(a.teamId)}` : a.detail}</span>
+            </div>
+          ))}
       </div>
       )}
       <div className="recap-foot">Season leader: {data.teams.length ? name([...data.teams].sort((a, b) => a.rank - b.rank)[0]!.teamId) : '–'}</div>

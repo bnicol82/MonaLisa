@@ -7,7 +7,9 @@ import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.
 import { EspnClient } from './espn.js';
 import { isEmoji, readLogo, teamColor, writeLogo, type LogoChoice } from '../shared/profile.js';
 import { isNflTeam } from '../shared/nfl.js';
-import { expectedGamesLeft, teamAlive } from '../shared/outlook.js';
+import { expectedGames, expectedGamesLeft, teamAlive, teamOutlooks, type TeamOutlook } from '../shared/outlook.js';
+import type { MockPlayer, MockPool } from '../shared/mock.js';
+import { maxGames, pathOdds, type PathPlayer } from '../shared/paths.js';
 import { draftReport, type DraftReportCore, type ReportPick } from '../shared/report.js';
 import { seasonAwards } from '../shared/history.js';
 import {
@@ -36,7 +38,7 @@ import {
 } from '../shared/scoring.js';
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { lockChecker, lockedMoveProblem, readLockMode, weekWindow } from '../shared/locks.js';
-import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
+import { fillLineup, optimalLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
 import { lineupProblems, type LineupProblem } from '../shared/lineup-check.js';
 import { POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX, chatImagePath, isKlipyUrl, mentionedTeams } from '../shared/chat.js';
 import {
@@ -82,6 +84,12 @@ import type {
   LiveState,
   LockMode,
   PlayerDetail,
+  PathsGame,
+  RecapAward,
+  WrappedResponse,
+  PathsGroup,
+  PathsResponse,
+  PathsTeam,
   PlayerInfo,
   RosterPlayer,
   SearchPlayer,
@@ -1487,6 +1495,214 @@ export class LeagueService {
     return { ...core, players: used };
   }
 
+  /**
+   * The player pool for a mock draft: the best few hundred players with points per game and
+   * games left, plus every NFL team's schedule and playoff odds. The mock itself runs in the
+   * browser and saves nothing.
+   */
+  async mockPool(leagueId: string): Promise<MockPool> {
+    const league = await this.league(leagueId);
+    const [players, weeks, teams] = await Promise.all([this.players(), this.weeks(league), this.teams(leagueId)]);
+    const open = weeks.filter((w) => !w.closed).map((w) => w.week);
+    const fromWeek = open[0] ?? league.start_week;
+    let outlooks: TeamOutlook[] = [];
+    try {
+      const core = await this.nflCore(league.season);
+      outlooks = teamOutlooks(core.games, core.standings, fromWeek);
+    } catch {
+      outlooks = [];
+    }
+    if (!outlooks.length) {
+      // No NFL schedule: everyone plays the regular weeks left and has even playoff odds.
+      const nflTeams = [...new Set([...players.values()].map((p) => p.team).filter((t): t is string => !!t))];
+      outlooks = nflTeams.map((team) => ({
+        team,
+        conference: 'AFC',
+        seed: null,
+        regularWeeks: open.filter((w) => w <= 18),
+        playoffChance: 0.4,
+        winChance: 0.5,
+        playoffWeeks: open.filter((w) => w > 18),
+      }));
+    }
+    const perGameOf = await this.perGameProjections(league, weeks, players);
+    const games = new Map(outlooks.map((o) => [o.team, expectedGames(o)]));
+    const all: MockPlayer[] = [];
+    for (const p of players.values()) {
+      if (!p.team || !p.positions.some((pos) => (POSITIONS as readonly string[]).includes(pos))) continue;
+      const g = games.get(p.team) ?? 0;
+      if (g <= 0) continue;
+      const perGame = perGameOf(p);
+      if (perGame <= 0) continue;
+      all.push({ ...p, perGame: Math.round(perGame * 100) / 100, games: Math.round(g * 10) / 10 });
+    }
+    all.sort((a, b) => b.perGame * b.games - a.perGame * a.games || (a.rank ?? 1e9) - (b.rank ?? 1e9));
+    const keep = new Set(all.slice(0, 260));
+    const perPos = new Map<string, number>();
+    for (const p of all) {
+      const c = perPos.get(p.position) ?? 0;
+      if (c < 24) keep.add(p);
+      perPos.set(p.position, c + 1);
+    }
+    return {
+      leagueName: league.name,
+      season: league.season,
+      weeks: open.length ? open : [fromWeek],
+      players: all.filter((p) => keep.has(p)),
+      outlooks,
+      // Before the draft, the league's planned size; after it, the teams that drafted.
+      ...(() => {
+        const teamCount = clampTeams(league.draft_status === 'pre' ? Math.max(league.max_teams, teams.length) : teams.length);
+        return { teamCount, benchSlots: league.bench_auto === 1 && league.draft_status === 'pre' ? defaultBenchSlots(teamCount) : league.bench_slots };
+      })(),
+    };
+  }
+
+  /**
+   * Projected points per game for each player: next week's projection, or the week after's
+   * when he has no game next week (a #1 seed's bye), or a guess from his overall rank.
+   */
+  private async perGameProjections(league: LeagueRow, weeks: WeekInfo[], players: Map<string, PlayerInfo>): Promise<(p: PlayerInfo) => number> {
+    const next = nextWeek(weeks);
+    const proj = await this.projectedPoints(league, next, players);
+    const later = next != null && next < 22 ? await this.projectedPoints(league, next + 1, players) : new Map<string, number>();
+    return (p) => proj.get(p.id) ?? later.get(p.id) ?? (p.rank != null ? Math.max(0, 300 - p.rank) / 20 : 0);
+  }
+
+  /**
+   * Playoff paths: each team's points so far, what's likely still to come, the best case, title
+   * odds, and its players lined up by their NFL team's next game; plus who's rooting for whom.
+   */
+  async paths(leagueId: string): Promise<PathsResponse> {
+    const league = await this.league(leagueId);
+    const [scores, players, weeks, rosterRows] = await Promise.all([
+      this.scores(leagueId),
+      this.playersOrEmpty(),
+      this.weeks(league),
+      this.db.query<{ team_id: number; player_id: string }>('SELECT team_id, player_id FROM roster_players WHERE league_id = $1', [leagueId]),
+    ]);
+    const remaining = weeks.filter((w) => !w.locked).map((w) => w.week);
+    const currentWeek = weeks.find((w) => !w.closed)?.week ?? null;
+    let core: NflCore | null = null;
+    try {
+      core = await this.nflCore(league.season);
+    } catch {
+      core = null;
+    }
+    const outlooks = core ? teamOutlooks(core.games, core.standings, remaining[0] ?? 99) : [];
+    const outlookOf = new Map(outlooks.map((o) => [o.team, o]));
+    const perGameOf = await this.perGameProjections(league, weeks, players);
+
+    const pathPlayers = new Map<string, PathPlayer>();
+    for (const r of rosterRows) {
+      const p = players.get(r.player_id);
+      if (!p) continue;
+      const o = p.team ? outlookOf.get(p.team) : undefined;
+      pathPlayers.set(p.id, {
+        ...p,
+        perGame: Math.round(perGameOf(p) * 10) / 10,
+        games: o ? Math.round(expectedGames(o) * 10) / 10 : 0,
+        maxGames: o ? maxGames(o) : 0,
+      });
+    }
+    const rosters = new Map<number, string[]>();
+    for (const r of rosterRows) rosters.set(r.team_id, [...(rosters.get(r.team_id) ?? []), r.player_id]);
+    const standing = new Map(scores.standings.map((s) => [s.teamId, s]));
+    const inputs = scores.standings.map((s) => ({ teamId: s.teamId, points: s.total, playerIds: rosters.get(s.teamId) ?? [] }));
+    const odds = new Map(pathOdds(inputs, pathPlayers, outlooks, remaining).map((o) => [o.teamId, o]));
+
+    // Each NFL team's next game (from the week under way on).
+    const upcoming = (core?.games ?? [])
+      .filter((g) => !isFinal(g) && currentWeek != null && g.week >= currentWeek)
+      .sort((a, b) => a.week - b.week || (a.date ?? '').localeCompare(b.date ?? ''));
+    const nextGame = new Map<string, NflGame>();
+    for (const g of upcoming) {
+      if (!nextGame.has(g.home)) nextGame.set(g.home, g);
+      if (!nextGame.has(g.away)) nextGame.set(g.away, g);
+    }
+    const phase = core?.standings.phase ?? 'regular';
+    const groupKey = (p: PathPlayer): Omit<PathsGroup, 'playerIds'> => {
+      const o = p.team ? outlookOf.get(p.team) : undefined;
+      const g = p.team ? nextGame.get(p.team) : undefined;
+      if (!o || maxGames(o) === 0) return { kind: 'out', gameId: null, nflTeam: p.team };
+      if (g && (g.week <= 18 || o.playoffWeeks.includes(g.week))) return { kind: 'game', gameId: g.id, nflTeam: null };
+      if (phase === 'post' && o.seed === 1 && !o.playoffWeeks.includes(19) && remaining.includes(19)) return { kind: 'bye', gameId: null, nflTeam: p.team };
+      return { kind: 'tbd', gameId: null, nflTeam: p.team };
+    };
+
+    const teams: PathsTeam[] = scores.standings.map((s) => {
+      const ids = (rosters.get(s.teamId) ?? []).filter((id) => pathPlayers.has(id));
+      const groups: PathsGroup[] = [];
+      for (const id of ids) {
+        const key = groupKey(pathPlayers.get(id)!);
+        const found = groups.find((g) => g.kind === key.kind && g.gameId === key.gameId && g.nflTeam === key.nflTeam);
+        if (found) found.playerIds.push(id);
+        else groups.push({ ...key, playerIds: [id] });
+      }
+      const order = { game: 0, bye: 1, tbd: 2, out: 3 } as const;
+      const gameIndex = (g: PathsGroup) => (g.gameId ? upcoming.findIndex((x) => x.id === g.gameId) : 0);
+      groups.sort((a, b) => order[a.kind] - order[b.kind] || gameIndex(a) - gameIndex(b));
+      for (const g of groups) g.playerIds.sort((a, b) => (pathPlayers.get(b)!.perGame ?? 0) - (pathPlayers.get(a)!.perGame ?? 0));
+      const o = odds.get(s.teamId)!;
+      return {
+        teamId: s.teamId,
+        rank: standing.get(s.teamId)?.rank ?? 0,
+        points: s.total,
+        mean: o.mean,
+        low: o.low,
+        high: o.high,
+        ceiling: o.ceiling,
+        titleOdds: o.titleOdds,
+        alive: ids.filter((id) => pathPlayers.get(id)!.maxGames > 0).length,
+        total: ids.length,
+        groups,
+      };
+    });
+
+    // The next slate: games in the earliest week still to be played, with who's rooting for whom.
+    const slateWeek = upcoming[0]?.week;
+    const sideTeams = (nfl: string) =>
+      teams
+        .map((t) => ({ teamId: t.teamId, playerIds: (rosters.get(t.teamId) ?? []).filter((id) => pathPlayers.get(id)?.team === nfl) }))
+        .filter((x) => x.playerIds.length > 0);
+    const games: PathsGame[] = upcoming
+      .filter((g) => g.week === slateWeek)
+      .map((g) => ({
+        id: g.id,
+        week: g.week,
+        label: weekLabel(g.week),
+        date: g.date,
+        status: g.status,
+        home: g.home,
+        away: g.away,
+        homeTeams: sideTeams(g.home),
+        awayTeams: sideTeams(g.away),
+      }));
+    // Games further out that players are grouped under still need their details.
+    for (const t of teams) {
+      for (const grp of t.groups) {
+        if (grp.gameId && !games.some((x) => x.id === grp.gameId)) {
+          const g = upcoming.find((x) => x.id === grp.gameId)!;
+          games.push({ id: g.id, week: g.week, label: weekLabel(g.week), date: g.date, status: g.status, home: g.home, away: g.away, homeTeams: sideTeams(g.home), awayTeams: sideTeams(g.away) });
+        }
+      }
+    }
+
+    const nfl: PathsResponse['nfl'] = {};
+    for (const o of outlooks) {
+      nfl[o.team] = { seed: o.seed, conference: o.conference, playoffChance: o.playoffChance, games: Math.round(expectedGames(o) * 10) / 10, maxGames: maxGames(o) };
+    }
+    return {
+      phase,
+      weeks: remaining,
+      teams,
+      games,
+      players: Object.fromEntries(pathPlayers),
+      nfl,
+      updatedAt: nowIso(),
+    };
+  }
+
   /** A manager's draft queue, best first, without players who are already taken. */
   async draftQueue(leagueId: string, teamId: number): Promise<DraftQueue> {
     await this.team(leagueId, teamId);
@@ -2763,8 +2979,8 @@ export class LeagueService {
 
   async chat(leagueId: string, limit = 150, gifs = false): Promise<ChatResponse> {
     await this.league(leagueId);
-    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null }>(
-      'SELECT id, team_id, body, created_at, gif_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null; awards_json: string | null }>(
+      'SELECT id, team_id, body, created_at, gif_json, awards_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
       [leagueId, Math.min(Math.max(limit, 1), 300)],
     );
     rows.reverse();
@@ -2814,6 +3030,7 @@ export class LeagueService {
         reactions: byMessage.get(r.id) ?? {},
         gif: r.gif_json ? (JSON.parse(r.gif_json) as ChatGif) : null,
         poll: pollFor.get(r.id) ?? null,
+        awards: r.awards_json ? (JSON.parse(r.awards_json) as RecapResponse) : null,
       })),
       reactions: CHAT_REACTIONS,
       gifs,
@@ -3092,6 +3309,154 @@ export class LeagueService {
     };
   }
 
+  /**
+   * Once a week's NFL games are all final, post that week's awards to the league chat, once.
+   * There's no background job, so this runs when someone opens the league. Returns the week
+   * posted, or null.
+   */
+  async postWeeklyAwards(leagueId: string): Promise<number | null> {
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'complete') return null;
+    let core: NflCore;
+    try {
+      core = await this.nflCore(league.season);
+    } catch {
+      return null;
+    }
+    const weeks = await this.weeks(league);
+    const finished = weeks.filter((w) => {
+      if (!w.locked) return false;
+      // Placeholder games (TBD) don't count.
+      const games = core.games.filter((g) => g.week === w.week && isNflTeam(g.home) && isNflTeam(g.away));
+      return games.length > 0 && games.every((g) => isFinal(g));
+    });
+    const week = finished[finished.length - 1]?.week;
+    if (week == null) return null;
+    if (await one(this.db, 'SELECT 1 FROM weekly_awards WHERE league_id = $1 AND week = $2', [leagueId, week])) return null;
+    // Claim the week first so two page loads can't both post.
+    const claimed = await this.db.query<{ week: number }>(
+      'INSERT INTO weekly_awards (league_id, week, posted_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING week',
+      [leagueId, week, nowIso()],
+    );
+    if (claimed.length === 0) return null;
+    try {
+      const recap = await this.recap(leagueId, week);
+      if (!recap.teams.some((t) => t.points !== 0)) {
+        await this.db.query('DELETE FROM weekly_awards WHERE league_id = $1 AND week = $2', [leagueId, week]);
+        return null;
+      }
+      await this.db.query('INSERT INTO chat_messages (league_id, team_id, body, created_at, awards_json) VALUES ($1, NULL, $2, $3, $4)', [
+        leagueId,
+        `🏆 ${recap.label} awards are in`,
+        nowIso(),
+        JSON.stringify({ ...recap, final: true }),
+      ]);
+      return week;
+    } catch (err) {
+      await this.db.query('DELETE FROM weekly_awards WHERE league_id = $1 AND week = $2', [leagueId, week]);
+      throw err;
+    }
+  }
+
+  /** A manager's season so far (or the whole season, once it's over), for the shareable Wrapped card. */
+  async wrapped(leagueId: string, teamId: number): Promise<WrappedResponse> {
+    const league = await this.league(leagueId);
+    await this.team(leagueId, teamId);
+    const scores = await this.scores(leagueId);
+    const started = scores.weeks.filter((w) => w.locked);
+    if (started.length === 0) throw conflict('Wrapped opens once the first week kicks off.');
+    const [players, weeks, rosters, picks, moves] = await Promise.all([
+      this.playersOrEmpty(),
+      this.weeks(league),
+      this.leagueRosters(leagueId),
+      this.db.query<{ pick_no: number; player_id: string }>('SELECT pick_no, player_id FROM draft_picks WHERE league_id = $1 AND team_id = $2 ORDER BY pick_no', [
+        leagueId,
+        teamId,
+      ]),
+      one<{ n: number | string }>(this.db, "SELECT COUNT(*) AS n FROM transactions WHERE league_id = $1 AND team_id = $2 AND type <> 'draft'", [leagueId, teamId]),
+    ]);
+    const { stats } = await this.lockedWeekStats(league, weeks);
+    const scoring = this.scoring(league);
+    const pointsIn = (week: number, id: string) => roundPoints(computePoints(stats.get(week)?.[id], scoring, players.get(id)?.positions ?? []));
+    const mine = scores.teamWeeks.filter((tw) => tw.teamId === teamId && started.some((w) => w.week === tw.week));
+    const label = (week: number) => scores.weeks.find((w) => w.week === week)?.label ?? weekLabel(week);
+    const row = scores.standings.find((s) => s.teamId === teamId)!;
+
+    const byPoints = [...mine].sort((a, b) => b.total - a.total);
+    const bestWeek = byPoints[0] ? { week: byPoints[0].week, label: label(byPoints[0].week), points: byPoints[0].total } : null;
+    const lowest = byPoints[byPoints.length - 1];
+    const worstWeek = lowest && byPoints.length > 1 ? { week: lowest.week, label: label(lowest.week), points: lowest.total } : null;
+
+    // Points as a starter for this team.
+    const asStarter = new Map<string, number>();
+    for (const tw of mine) for (const st of tw.starters) if (st.playerId) asStarter.set(st.playerId, (asStarter.get(st.playerId) ?? 0) + st.points);
+    const top = [...asStarter.entries()].sort((a, b) => b[1] - a[1])[0];
+    const mvp = top && top[1] > 0 ? { playerId: top[0], points: roundPoints(top[1]) } : null;
+
+    // Draft picks: everything they've scored in the league's weeks since.
+    const scored = (id: string) => roundPoints(started.reduce((sum, w) => sum + pointsIn(w.week, id), 0));
+    const first = picks[0];
+    const firstPick = first ? { playerId: first.player_id, pickNo: first.pick_no, points: scored(first.player_id) } : null;
+    const teamsCount = scores.standings.length;
+    const gemRow = picks
+      .filter((p) => p.pick_no > teamsCount)
+      .map((p) => ({ playerId: p.player_id, pickNo: p.pick_no, points: scored(p.player_id) }))
+      .sort((a, b) => b.points - a.points)[0];
+    const gem = gemRow && gemRow.points > 0 ? gemRow : null;
+
+    // Points left on the bench: each week's best lineup (from the roster and that week's starters) minus the real one.
+    const roster = (rosters.get(teamId) ?? []).map((r) => r.player_id);
+    let benchPoints = 0;
+    for (const tw of mine) {
+      const ids = [...new Set([...roster, ...tw.starters.map((s) => s.playerId).filter((x): x is string => x != null)])];
+      const entries = ids.map((id) => ({ playerId: id, positions: players.get(id)?.positions ?? [] }));
+      const best = optimalLineup(entries, (id) => pointsIn(tw.week, id)).reduce((sum, id) => sum + (id ? pointsIn(tw.week, id) : 0), 0);
+      benchPoints += Math.max(0, best - tw.total);
+    }
+    benchPoints = roundPoints(benchPoints);
+
+    const index = scores.standings.findIndex((s) => s.teamId === teamId);
+    const neighbors = [scores.standings[index - 1], scores.standings[index + 1]].filter((x): x is (typeof scores.standings)[number] => x != null);
+    const near = neighbors.sort((a, b) => Math.abs(a.total - row.total) - Math.abs(b.total - row.total))[0];
+    const rival = near ? { teamId: near.teamId, gap: roundPoints(Math.abs(near.total - row.total)) } : null;
+    const moveCount = Number(moves?.n ?? 0);
+    const final = weeks.every((w) => w.closed);
+    const leagueAverage = roundPoints(scores.standings.reduce((sum, s) => sum + s.total, 0) / Math.max(1, teamsCount));
+
+    let persona: WrappedResponse['persona'];
+    if (row.rank === 1) persona = final ? { emoji: '👑', title: 'The Champion', line: 'Top of the gallery. Frame this one.' } : { emoji: '👑', title: 'The Frontrunner', line: 'Everyone else is chasing you.' };
+    else if (row.rank === teamsCount && teamsCount > 2) persona = { emoji: '🐢', title: 'The Long Game', line: 'Slow and steady. Very, very steady.' };
+    else if (row.total > 0 && benchPoints > row.total * 0.2) persona = { emoji: '🪑', title: 'The Bench Hoarder', line: 'Your best points were sitting right there.' };
+    else if (moveCount >= 6) persona = { emoji: '🔧', title: 'The Tinkerer', line: 'Never met a waiver wire you didn’t like.' };
+    else if (moveCount === 0) persona = { emoji: '🧘', title: 'Set It & Forget It', line: 'Drafted a team and let it ride.' };
+    else if (row.total >= leagueAverage) persona = { emoji: '🎨', title: 'The Artist', line: 'A steady hand and a good eye.' };
+    else persona = { emoji: '🖌️', title: 'The Work in Progress', line: 'Every masterpiece starts as a sketch.' };
+
+    const used: Record<string, PlayerInfo> = {};
+    for (const id of [mvp?.playerId, firstPick?.playerId, gem?.playerId]) if (id && players.has(id)) used[id] = players.get(id)!;
+    return {
+      leagueName: league.name,
+      season: league.season,
+      teamId,
+      final,
+      weeksPlayed: started.length,
+      rank: row.rank,
+      teams: teamsCount,
+      total: row.total,
+      leagueAverage,
+      bestWeek,
+      worstWeek,
+      mvp,
+      firstPick,
+      gem,
+      benchPoints,
+      moves: moveCount,
+      rival,
+      persona,
+      players: used,
+    };
+  }
+
   /** A week in review (default: the latest week that has started). */
   async recap(leagueId: string, requested?: number): Promise<RecapResponse> {
     const league = await this.league(leagueId);
@@ -3169,8 +3534,56 @@ export class LeagueService {
       if (!riser || t.prevRank - t.rank > riser.from - riser.to) riser = { teamId: t.teamId, from: t.prevRank, to: t.rank };
     }
 
+    // Awards and alerts, worded once for the recap card and the chat post.
+    const teamName = new Map((await this.teams(leagueId)).map((t) => [t.id, t.name]));
+    const nameOf = (id: number) => teamName.get(id) ?? 'A team';
+    const playerName = (id: string) => players.get(id)?.name ?? 'Someone';
+    const pts = (n: number) => `${roundPoints(n).toFixed(1)}`;
+    const weekPoints = (id: string) => roundPoints(computePoints(stats.get(week)?.[id], scoring, players.get(id)?.positions ?? []));
+    const awards: RecapAward[] = [];
+    const scored = teams.some((t) => t.points !== 0);
+    if (scored) {
+      const top = teams[0]!;
+      awards.push({ key: 'top', emoji: '👑', title: 'Top score', teamId: top.teamId, playerId: null, detail: `${pts(top.points)} pts` });
+      if (mvp) awards.push({ key: 'mvp', emoji: '⭐', title: 'MVP', teamId: mvp.teamId, playerId: mvp.playerId, detail: `${playerName(mvp.playerId)}: ${pts(mvp.points)} pts` });
+      // Bench warmer: the most points left on the bench (best possible lineup minus the real one).
+      let warmer: { teamId: number; left: number } | null = null;
+      for (const r of rows) {
+        const roster = (rosters.get(r.teamId) ?? []).map((b) => ({ playerId: b.player_id, positions: players.get(b.player_id)?.positions ?? [] }));
+        const best = optimalLineup(roster, weekPoints).reduce((sum, id) => sum + (id ? weekPoints(id) : 0), 0);
+        const left = roundPoints(best - r.total);
+        if (left > 0.05 && (!warmer || left > warmer.left)) warmer = { teamId: r.teamId, left };
+      }
+      if (warmer) awards.push({ key: 'benchwarmer', emoji: '🪑', title: 'Bench warmer', teamId: warmer.teamId, playerId: null, detail: `${pts(warmer.left)} pts left on the bench` });
+      // Bust and boom: starters furthest below and above their projection.
+      const proj = await this.projectedPoints(league, week, players);
+      let bust: { teamId: number; playerId: string; points: number; proj: number } | null = null;
+      let boom: { teamId: number; playerId: string; points: number; proj: number } | null = null;
+      for (const r of rows) {
+        for (const st of r.starters) {
+          const p = st.playerId ? proj.get(st.playerId) : undefined;
+          if (!st.playerId || p == null) continue;
+          if (p >= 6 && p - st.points >= 6 && (!bust || p - st.points > bust.proj - bust.points)) bust = { teamId: r.teamId, playerId: st.playerId, points: st.points, proj: p };
+          if (st.points - p >= 8 && (!boom || st.points - p > boom.points - boom.proj)) boom = { teamId: r.teamId, playerId: st.playerId, points: st.points, proj: p };
+        }
+      }
+      if (boom && boom.playerId !== mvp?.playerId) awards.push({ key: 'boom', emoji: '💥', title: 'Out of nowhere', teamId: boom.teamId, playerId: boom.playerId, detail: `${playerName(boom.playerId)}: ${pts(boom.points)} pts (projected ${pts(boom.proj)})` });
+      if (bust) awards.push({ key: 'bust', emoji: '🧊', title: 'Biggest bust', teamId: bust.teamId, playerId: bust.playerId, detail: `${playerName(bust.playerId)}: ${pts(bust.points)} pts (projected ${pts(bust.proj)})` });
+      const low = teams[teams.length - 1]!;
+      if (teams.length > 2 && low.points < top.points) awards.push({ key: 'low', emoji: '🐌', title: 'Slow week', teamId: low.teamId, playerId: null, detail: `${pts(low.points)} pts. There’s always next week.` });
+    }
+    // In the NFL postseason: teams with no players left, or one.
+    if (scores.alive && scores.alive.phase !== 'regular') {
+      for (const [id, c] of Object.entries(scores.alive.counts)) {
+        const teamId = Number(id);
+        if (c.total === 0) continue;
+        if (c.alive === 0) awards.push({ key: 'dead', emoji: '💀', title: 'Dead roster', teamId, playerId: null, detail: `${nameOf(teamId)} has no players left in the playoffs` });
+        else if (c.alive === 1) awards.push({ key: 'lifesupport', emoji: '🫀', title: 'Life support', teamId, playerId: null, detail: `${nameOf(teamId)} is down to one player` });
+      }
+    }
+
     const used: Record<string, PlayerInfo> = {};
-    for (const id of [mvp?.playerId, benchBlunder?.benchId, benchBlunder?.starterId]) if (id && players.has(id)) used[id] = players.get(id)!;
+    for (const id of [mvp?.playerId, benchBlunder?.benchId, benchBlunder?.starterId, ...awards.map((a) => a.playerId)]) if (id && players.has(id)) used[id] = players.get(id)!;
     return {
       week,
       label: pick.label,
@@ -3182,6 +3595,7 @@ export class LeagueService {
       benchBlunder,
       closest,
       riser,
+      awards,
       players: used,
     };
   }
