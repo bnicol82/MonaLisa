@@ -125,11 +125,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
   a fresh draft and a new invite code, and carries the trophy room over with this year's champion added.
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
   can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
-  tagged manager gets a phone alert. The 📊 button starts a **poll** (2–6 choices, one vote per team, tap again to
-  take a vote back, changeable any time). The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
+  tagged manager gets a phone alert. The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
   🎬 Clips (short videos; they play silently, tap one for sound), 🏈 Football, ⭐ Favorites (tap the star on any tile)
   and 🕒 Recent (both kept on that phone), plus fantasy quick searches (Trash Talk, Bad Beats, Touchdown, Choke Job,
-  Injuries, Victory Lap, I'm Cooked, Referee Blunders, Eliminated, Championship). Search comes from **KLIPY** when it's
+  Injuries, Victory Lap, I'm Cooked, Referee Blunders, Eliminated, Championship). Tap a tile to see it big (clips play with sound), then **Send**. Search comes from **KLIPY** when it's
   set up (see *GIFs, memes and clips* below).
 - **Meme maker** (Reactions → *Make a meme*): original templates (Scoreboard, Eliminated, Breaking news, Wanted,
   Champion, I'm cooked) drawn with the league's own team names, logos and photos, points, standings and players left.

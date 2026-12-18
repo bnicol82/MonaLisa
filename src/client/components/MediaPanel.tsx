@@ -4,7 +4,7 @@
  * door to the meme maker. Also how a message's picture or clip is shown.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Search, Star, Volume2, VolumeX, Wand2 } from 'lucide-react';
+import { Search, SendHorizontal, Star, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { Sheet } from './Sheet';
 import { ErrorNote } from './ui';
@@ -124,6 +124,8 @@ function MediaBody({ enabled, onPick, onMeme }: { enabled: boolean; onPick: (ite
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [favorites, setFavorites] = useState<MediaItem[]>(() => readList(FAV_KEY));
+  /** Tapped once: shown big with Send / Cancel before it goes out. */
+  const [picked, setPicked] = useState<PickedMedia | null>(null);
   const recent = readList(RECENT_KEY);
   const local = tab === 'favorites' || tab === 'recent';
 
@@ -247,7 +249,12 @@ function MediaBody({ enabled, onPick, onMeme }: { enabled: boolean; onPick: (ite
       <div className="gif-grid">
         {shown.map((g) => (
           <div key={g.kind + g.id} className={`media-tile ${g.kind}`}>
-            <button type="button" className="media-pick" onClick={() => onPick({ ...g, query: local ? undefined : request(tab, q).q || undefined })}>
+            <button
+              type="button"
+              className={`media-pick ${picked?.url === g.url ? 'on' : ''}`}
+              aria-label={`Preview ${g.title || g.kind}`}
+              onClick={() => setPicked({ ...g, query: local ? undefined : request(tab, q).q || undefined })}
+            >
               <img src={g.previewUrl} alt={g.title || g.kind} loading="lazy" />
               {g.kind === 'clip' && (
                 <span className="media-badge">
@@ -267,6 +274,28 @@ function MediaBody({ enabled, onPick, onMeme }: { enabled: boolean; onPick: (ite
         </button>
       )}
       {enabled && <p className="tiny muted gif-credit">Powered by KLIPY</p>}
+      {picked && (
+        <div className="media-preview" role="dialog" aria-label="Send this?">
+          <div className="media-preview-art">
+            {picked.kind === 'clip' ? (
+              <video src={picked.url} poster={picked.previewUrl} autoPlay loop playsInline controls />
+            ) : (
+              <img src={picked.url} alt={picked.title || picked.kind} />
+            )}
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn btn-ghost" onClick={() => setPicked(null)}>
+              Cancel
+            </button>
+            <button type="button" className={`icon-btn media-fav-big ${isFav(picked) ? 'on' : ''}`} aria-label={isFav(picked) ? 'Remove from favorites' : 'Add to favorites'} onClick={() => toggleFav(picked)}>
+              <Star size={18} fill={isFav(picked) ? 'currentColor' : 'none'} />
+            </button>
+            <button type="button" className="btn btn-primary grow" onClick={() => onPick(picked)}>
+              <SendHorizontal size={17} /> Send
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

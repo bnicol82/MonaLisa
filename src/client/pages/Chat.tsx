@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
+import { ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -11,7 +11,7 @@ import { fmtDay, fmtTime } from '../format';
 import { markSeen } from '../chat-state';
 import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
-import { MentionSuggestions, MessageText, PollCard, PollComposer } from '../components/ChatExtras';
+import { MentionSuggestions, MessageText, PollCard } from '../components/ChatExtras';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
 import { MemeMaker } from '../components/MemeMaker';
 import { encodeMentions } from '../../shared/chat';
@@ -35,7 +35,6 @@ export function ChatPage() {
   const [picker, setPicker] = useState<number | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
   const [memeOpen, setMemeOpen] = useState(false);
-  const [pollOpen, setPollOpen] = useState(false);
   const send = useAction();
   const react = useAction();
   const toast = useToast();
@@ -265,9 +264,6 @@ export function ChatPage() {
                 if (text.trim()) void post(text);
               }}
             >
-              <button type="button" className="composer-tool" aria-label="Start a poll" onClick={() => setPollOpen(true)}>
-                <BarChart3 size={20} />
-              </button>
               <button type="button" className="composer-tool" aria-label="GIFs, memes and clips" onClick={() => setGifOpen(true)}>
                 <ImagePlay size={20} />
               </button>
@@ -315,7 +311,6 @@ export function ChatPage() {
               sounds.confirm();
             }}
           />
-          <PollComposer open={pollOpen} onClose={() => setPollOpen(false)} onPost={(q, options) => postNow(q, { poll: options })} />
         </div>
       )}
     </div>
