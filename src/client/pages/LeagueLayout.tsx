@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
+import { useTabSwipe } from '../swipe';
 import { ArrowLeftRight, BookOpen, Bot, Route, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Printer, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
@@ -101,6 +102,20 @@ function LeagueShell({
   const me = league.teams.find((t) => t.id === league.myTeamId);
   const slot = document.getElementById('topbar-slot');
 
+  // Swipe left / right to move along the tab bar.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tabs = ['', ...(me ? [`team/${me.id}`] : []), league.draftStatus === 'complete' ? 'live' : 'draft', 'players', 'playoffs', 'chat'];
+  const base = `/l/${league.id}`;
+  const rest = location.pathname.startsWith(base) ? location.pathname.slice(base.length).replace(/^\/|\/$/g, '') : null;
+  const tabIndex = rest == null ? -1 : tabs.indexOf(rest);
+  useTabSwipe((dir) => {
+    const next = tabIndex + (dir === 'next' ? 1 : -1);
+    if (next < 0 || next >= tabs.length) return;
+    navigate(`${base}/${tabs[next]}`, { state: { swipe: dir } });
+  }, tabIndex >= 0);
+  const swipe = (location.state as { swipe?: 'next' | 'prev' } | null)?.swipe;
+
   return (
     <NflContext.Provider value={{ data: nfl.data, error: nfl.error, reload: nfl.reload }}>
     <div className="stack">
@@ -183,7 +198,9 @@ function LeagueShell({
           )}
         </NavLink>
       </nav>
-      <Outlet context={{ league, reload } satisfies LeagueContext} />
+      <div key={location.pathname} className={`tab-pane ${swipe ? `swipe-${swipe}` : ''}`}>
+        <Outlet context={{ league, reload } satisfies LeagueContext} />
+      </div>
 
 
       <LeagueMenu

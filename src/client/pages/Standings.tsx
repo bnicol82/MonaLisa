@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DraftIcon } from '../components/DraftArt';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Camera, ChevronRight, Gift, ListOrdered, Printer, Share2 } from 'lucide-react';
 import { useApi } from '../hooks';
@@ -165,9 +166,7 @@ function DraftCallout({ league }: { league: LeagueDetail }) {
   return (
     <Card className="glow">
       <div className="row">
-        <span style={{ fontSize: 34 }} aria-hidden="true">
-          {drafting ? '⏱️' : '🎨'}
-        </span>
+        <DraftIcon size={46} live={drafting} />
         <div className="grow">
           <h2>{drafting ? 'The draft is live!' : 'Draft day is coming'}</h2>
           <p className="small muted">

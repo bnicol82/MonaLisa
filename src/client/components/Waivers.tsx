@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Check, CircleSlash, Hourglass, Moon, SkipForward, TimerReset } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ChevronDown, CircleSlash, Hourglass, Moon, SkipForward, TimerReset } from 'lucide-react';
 import { api } from '../api';
 import { useAction } from '../hooks';
 import { ErrorNote, TeamAvatar } from './ui';
@@ -12,7 +12,9 @@ import type { LeagueDetail, WaiverState, WaiverTurnResult } from '../../shared/t
 export function waiverRules(s: WaiverSettings): string {
   const zone = fmtWaiverTime(0, s).split(' ').pop();
   const day =
-    s.dayStartHour === 0 && s.dayEndHour === 24 ? 'around the clock' : `between ${fmtHour(s.dayStartHour)} and ${fmtHour(s.dayEndHour)} ${zone}`;
+    s.dayStartHour === 0 && s.dayEndHour === 24
+      ? 'around the clock'
+      : `between ${fmtHour(s.dayStartHour)} and ${fmtHour(s.dayEndHour)} ${zone}`;
   return `${s.hoursPerTurn} hour${s.hoursPerTurn === 1 ? '' : 's'} per team, ${day}`;
 }
 
@@ -48,6 +50,7 @@ export function WaiverCard({
     return () => window.clearTimeout(id);
   }, [left, reload]);
 
+  const [more, setMore] = useState(false);
   const teamName = (id: number) => league.teams.find((t) => t.id === id)?.name ?? 'Team';
 
   const post = (path: string, done: string, confirmText?: string) => {
@@ -59,8 +62,103 @@ export function WaiverCard({
     });
   };
 
+  const orderList = (
+    <>
+      {period && (
+        <ol className="waiver-order" aria-label="Waiver order">
+          {period.order.map((teamId, i) => {
+            const result = period.results[i];
+            const current = open && i === period.turn;
+            const team = league.teams.find((t) => t.id === teamId);
+            return (
+              <li
+                key={i}
+                className={`waiver-row ${current ? 'current' : ''} ${teamId === league.myTeamId ? 'me' : ''}`}
+              >
+                <span className="rank">{i + 1}</span>
+                {team && <TeamAvatar team={team} size={28} />}
+                <span className="grow ellipsis">{teamName(teamId)}</span>
+                <TurnStatus
+                  result={result}
+                  current={current}
+                  upNext={open && i === period.turn + 1}
+                  slot={open && i > period.turn ? (period.slots?.[i] ?? null) : null}
+                  state={state}
+                />
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </>
+  );
+  const rules = (
+    <p className="tiny faint" style={{ margin: 0 }}>
+      Lowest season points picks first · {waiverRules(s)}. Turns that don’t fit before {fmtHour(s.dayEndHour)} start the
+      next morning. Time slots are set when waivers open; when a team passes or picks early, the next team can start
+      sooner.
+    </p>
+  );
+
+  // Locked between windows: one small row; the rules and last week's order open from it.
+  if (!open) {
+    const canOpen = league.isCommissioner && league.draftStatus === 'complete';
+    const title = state.nextOpenAt || !period ? 'Waivers locked' : 'Waivers are done for the season';
+    const sub = state.nextOpenAt
+      ? `Opens ${fmtWaiverDate(Date.parse(state.nextOpenAt), s)}`
+      : league.draftStatus !== 'complete'
+        ? 'Start the week after the first games'
+        : 'No more windows this season';
+    return (
+      <section className="card waiver-mini" aria-label="Waivers">
+        <div className="waiver-mini-row">
+          <span className="waiver-lock sm" aria-hidden="true">
+            <Hourglass size={16} />
+          </span>
+          <div className="grow" style={{ minWidth: 0 }}>
+            <strong className="block">{title}</strong>
+            <span className="small muted block">{sub}</span>
+          </div>
+          {canOpen && (
+            <button
+              type="button"
+              className="icon-btn sm"
+              aria-label="Open waivers now"
+              title="Open waivers now"
+              disabled={action.busy}
+              onClick={() =>
+                post('open', 'Waivers are open', 'Open waivers now? Teams go from lowest to highest season points.')
+              }
+            >
+              <TimerReset size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`icon-btn sm waiver-more ${more ? 'on' : ''}`}
+            aria-expanded={more}
+            aria-label="How waivers work"
+            onClick={() => setMore((m) => !m)}
+          >
+            <ChevronDown size={16} />
+          </button>
+        </div>
+        {more && (
+          <div className="waiver-mini-more">
+            {orderList}
+            {rules}
+          </div>
+        )}
+        <ErrorNote error={action.error} />
+      </section>
+    );
+  }
+
   return (
-    <section className={`clock waiver-card ${mine ? 'mine' : ''} ${open && !period.clockRunning ? 'paused' : ''}`} aria-label="Waivers">
+    <section
+      className={`clock waiver-card ${mine ? 'mine' : ''} ${open && !period.clockRunning ? 'paused' : ''}`}
+      aria-label="Waivers"
+    >
       <div className="row between">
         <h3>{period ? `${period.label} waivers` : 'Waivers'}</h3>
         <span className={`pill ${open ? 'pill-open' : ''}`}>{open ? 'Open' : 'Locked'}</span>
@@ -97,7 +195,13 @@ export function WaiverCard({
             <Hourglass size={22} />
           </span>
           <div className="grow">
-            <strong>{state.nextOpenAt ? 'Rosters are locked' : period ? 'Waivers are done for the season' : 'Rosters are locked'}</strong>
+            <strong>
+              {state.nextOpenAt
+                ? 'Rosters are locked'
+                : period
+                  ? 'Waivers are done for the season'
+                  : 'Rosters are locked'}
+            </strong>
             <div className="small muted">
               {state.nextOpenAt
                 ? `Next waivers open ${fmtWaiverDate(Date.parse(state.nextOpenAt), s)}`
@@ -111,46 +215,23 @@ export function WaiverCard({
 
       {mine && (
         <p className="small" style={{ margin: 0 }}>
-          Tap <strong>+</strong> on any available player below to claim them. One pickup per turn — or pass if you don’t want
-          anyone, so the next team can go early.
+          Tap <strong>+</strong> on any available player below to claim them. One pickup per turn — or pass if you don’t
+          want anyone, so the next team can go early.
         </p>
       )}
 
-      {period && (
-        <ol className="waiver-order" aria-label="Waiver order">
-          {period.order.map((teamId, i) => {
-            const result = period.results[i];
-            const current = open && i === period.turn;
-            const team = league.teams.find((t) => t.id === teamId);
-            return (
-              <li key={i} className={`waiver-row ${current ? 'current' : ''} ${teamId === league.myTeamId ? 'me' : ''}`}>
-                <span className="rank">{i + 1}</span>
-                {team && <TeamAvatar team={team} size={28} />}
-                <span className="grow ellipsis">{teamName(teamId)}</span>
-                <TurnStatus
-                  result={result}
-                  current={current}
-                  upNext={open && i === period.turn + 1}
-                  slot={open && i > period.turn ? (period.slots?.[i] ?? null) : null}
-                  state={state}
-                />
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      <p className="tiny faint" style={{ margin: 0 }}>
-        Lowest season points picks first · {waiverRules(s)}. Turns that don’t fit before {fmtHour(s.dayEndHour)} start
-        the next morning. Time slots are set when waivers open; when a team passes or picks early, the next team can
-        start sooner.
-      </p>
+      {orderList}
+      {rules}
 
       <ErrorNote error={action.error} />
       {(mine || league.isCommissioner) && (
         <div className="clock-tools">
           {open && mine && (
-            <button className="btn btn-small btn-ghost" disabled={action.busy} onClick={() => post('pass', 'You passed', 'Pass your waiver turn?')}>
+            <button
+              className="btn btn-small btn-ghost"
+              disabled={action.busy}
+              onClick={() => post('pass', 'You passed', 'Pass your waiver turn?')}
+            >
               <SkipForward size={16} /> Pass my turn
             </button>
           )}
@@ -181,7 +262,11 @@ export function WaiverCard({
             </button>
           )}
           {open && league.isCommissioner && (
-            <button className="btn btn-small btn-ghost danger" disabled={action.busy} onClick={() => post('close', 'Waivers closed', 'Close waivers for everyone?')}>
+            <button
+              className="btn btn-small btn-ghost danger"
+              disabled={action.busy}
+              onClick={() => post('close', 'Waivers closed', 'Close waivers for everyone?')}
+            >
               <CircleSlash size={16} /> Close
             </button>
           )}

@@ -5533,12 +5533,135 @@ button.news-sum {
 .center {
   text-align: center;
 }
+/* "Run a mock draft": a turf-green practice card with a play diagram and the computer GMs. */
 .mock-cta {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius);
   color: var(--text);
   text-decoration: none;
+  overflow: hidden;
+  border: 1px solid rgba(47, 227, 168, 0.35);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 38px, rgba(255, 255, 255, 0.035) 38px 40px),
+    radial-gradient(120% 140% at 0% 0%, rgba(47, 227, 168, 0.22), transparent 60%),
+    linear-gradient(135deg, #10251f, #141a2e 70%);
+  box-shadow: 0 10px 30px -18px rgba(47, 227, 168, 0.6);
+  transition: transform 0.15s var(--ease), border-color 0.2s;
+}
+.mock-cta:active {
+  transform: scale(0.985);
+}
+.mock-cta:hover {
+  border-color: rgba(47, 227, 168, 0.6);
+}
+.mock-cta-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  background: rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.mock-cta-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mock-cta-eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mint);
+}
+.mock-cta-title {
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.mock-cta-sub {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.mock-cta-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mock-cta-gms {
+  display: flex;
+}
+.mock-gm {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  border-radius: 50%;
+  font-size: 14px;
+  background: var(--surface-3);
+  border: 2px solid #12201f;
+}
+.mock-gm:first-child {
+  margin-left: 0;
+}
+.mock-gm.more {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--muted);
+}
+.mock-cta-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #06261b;
+  background: linear-gradient(135deg, #7af0c6, var(--mint));
+}
+[data-mode='light'] .mock-cta {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 38px, rgba(0, 0, 0, 0.03) 38px 40px),
+    radial-gradient(120% 140% at 0% 0%, rgba(47, 227, 168, 0.25), transparent 60%),
+    linear-gradient(135deg, #e7f8f1, #f4f6fb 70%);
+}
+[data-mode='light'] .mock-gm {
+  border-color: #eef7f3;
+}
+.draft-icon {
+  flex: none;
+  filter: drop-shadow(0 6px 14px rgba(255, 150, 70, 0.35));
+}
+.draft-icon.live {
+  animation: draft-icon-bob 1.8s var(--ease) infinite;
+}
+@keyframes draft-icon-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  50% {
+    transform: translateY(-2px) rotate(-3deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .draft-icon.live {
+    animation: none;
+  }
 }
 
 /* ---------------------------------------------------------------- playoff paths */
@@ -5877,5 +6000,67 @@ button.news-sum {
   }
   .queue-tools .btn-small {
     padding: 0 11px;
+  }
+}
+
+/* Waivers between windows: one small row; the order and rules open from the arrow. */
+.waiver-mini {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.waiver-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.waiver-mini-row strong {
+  font-size: 14px;
+}
+.waiver-lock.sm {
+  width: 32px;
+  height: 32px;
+}
+.waiver-more svg {
+  transition: transform 0.2s var(--ease);
+}
+.waiver-more.on svg {
+  transform: rotate(180deg);
+}
+.waiver-mini-more {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* Swiping between tabs: the new page slides in from the side it came from. */
+.tab-pane {
+  min-width: 0;
+}
+.tab-pane.swipe-next {
+  animation: tab-in-right 0.24s var(--ease);
+}
+.tab-pane.swipe-prev {
+  animation: tab-in-left 0.24s var(--ease);
+}
+@keyframes tab-in-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(36px);
+  }
+}
+@keyframes tab-in-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-36px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-pane.swipe-next,
+  .tab-pane.swipe-prev {
+    animation: none;
   }
 }

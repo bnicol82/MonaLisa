@@ -220,6 +220,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
   whoop when one is dropped, a points jingle on the Live page when your team scores, and an alert when your waiver
   turn starts. **Sounds** and **Play on silent** (iPhone ring switch) are in the league menu; the speaker button in
   the draft room mutes quickly. Saved per device. Sounds start after your first tap on the page (a browser rule).
+- **Swipe between tabs**: on a phone, swipe left or right on a page to go to the next or previous tab in the bottom
+  bar. Swipes on rows that scroll sideways (filter chips, the week strip, trending players) scroll the row instead,
+  and swipes that start at the screen edge are left to the browser's back gesture.
 - **Light mode**: a switch in the account menu (also on the home page and under App colors) turns the app light, for
   bright rooms or for screenshots you'll print. Saved per device; printing from the browser always uses light mode.
 
