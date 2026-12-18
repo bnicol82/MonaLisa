@@ -383,8 +383,14 @@ function LeagueMenu({
             <p className="small">
               Signed in as <strong>{account.username}</strong>, with no team in this league yet.
             </p>
-            <TeamPinForm league={league} presetTeamId={presetTeamId} onDone={afterSignIn} intro="Is one of these teams yours from before? Enter its team PIN once and it joins your account." />
-            <p className="small muted">New here? Ask the commissioner for the invite link.</p>
+            <ClaimTeamList league={league} onDone={afterSignIn} />
+            <TeamPinForm
+              league={league}
+              presetTeamId={presetTeamId}
+              onDone={afterSignIn}
+              intro="Already set a team PIN for your team? Pick it and enter that PIN once: it joins your account."
+            />
+            <p className="small muted">Team not listed? Ask the commissioner to add it or unlink it.</p>
           </div>
         ) : (
           <div className="stack-sm">
@@ -449,6 +455,49 @@ function LeagueMenu({
         <ErrorNote error={action.error} />
       </div>
     </Sheet>
+  );
+}
+
+/** Unclaimed teams (imported from Sleeper, added by the commissioner or unlinked): tap yours to take it. */
+function ClaimTeamList({ league, onDone }: { league: LeagueDetail; onDone: () => Promise<void> }) {
+  const open = league.teams.filter((t) => !t.claimed);
+  const action = useAction();
+  const toast = useToast();
+  const { reload: reloadAccount } = useAccount();
+  if (open.length === 0) return null;
+  return (
+    <div className="stack-sm">
+      <p className="small">
+        <strong>Find your team</strong> and tap <em>This is me</em>.
+      </p>
+      <ul className="list">
+        {open.map((t) => (
+          <li key={t.id} className="list-row">
+            <TeamAvatar team={t} />
+            <div className="grow" style={{ minWidth: 0 }}>
+              <strong className="block ellipsis">{t.name}</strong>
+              <span className="small muted ellipsis block">{t.managerName}</span>
+            </div>
+            <button
+              className="btn btn-small"
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  if (!window.confirm(`Claim ${t.name} (${t.managerName}) as your team?`)) return;
+                  await api(`/leagues/${league.id}/claim`, { body: { teamId: t.id } });
+                  await reloadAccount();
+                  await onDone();
+                  toast(`${t.name} is yours`, '✅');
+                })
+              }
+            >
+              This is me
+            </button>
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={action.error} />
+    </div>
   );
 }
 

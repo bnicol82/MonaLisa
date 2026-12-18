@@ -1530,4 +1530,27 @@ describe('Mona Lisa API', () => {
     expect(recap.players.QB1.name).toBeTruthy();
     await c.get(`${base}/recap?week=17`).expect(400);
   });
+
+  it('lets a signed-in manager claim an open team from inside the league', async () => {
+    const { app } = await setup();
+    const c = request.agent(app);
+    await c.post('/api/account/signup').send({ username: 'Leo', pin: '1503' }).expect(201);
+    const { leagueId } = (
+      await c.post('/api/leagues').send({ name: 'L', season: 2026, maxTeams: 4, team: { name: 'Easels', managerName: 'Leo' } }).expect(201)
+    ).body;
+    const base = `/api/leagues/${leagueId}`;
+    const { teamIds } = (await c.post(`${base}/teams`).send({ fill: true }).expect(201)).body;
+    const g = request.agent(app);
+    await g.post(`${base}/claim`).send({ teamId: teamIds[0] }).expect(401);
+    await g.post('/api/account/signup').send({ username: 'Graham', pin: '2222' }).expect(201);
+    expect((await g.get(base)).body.myTeamId).toBeNull();
+    await g.post(`${base}/claim`).send({ teamId: teamIds[0] }).expect(200);
+    expect((await g.get(base)).body.myTeamId).toBe(teamIds[0]);
+    // One team per account, and a claimed team can't be taken.
+    await g.post(`${base}/claim`).send({ teamId: teamIds[1] }).expect(409);
+    const j = request.agent(app);
+    await j.post('/api/account/signup').send({ username: 'John', pin: '3333' }).expect(201);
+    await j.post(`${base}/claim`).send({ teamId: teamIds[0] }).expect(409);
+    await j.post(`${base}/claim`).send({ teamId: teamIds[1] }).expect(200);
+  });
 });

@@ -323,6 +323,16 @@ export function createApp(opts: AppOptions) {
     res.status(201).json({ leagueId, teamId });
   });
 
+  /** Claim an unclaimed team from inside the league (same as "This is me" on the invite page). Needs an account. */
+  api.post('/leagues/:id/claim', async (req, res) => {
+    const body = parse(z.object({ teamId: z.number().int() }), req.body);
+    const accountId = await sessionAccountId(db, req);
+    if (!accountId) throw unauthorized('Sign in to your Mona Lisa account first.');
+    const league = await service.league(req.params.id);
+    const joined = await service.join(league.invite_code, { claimTeamId: body.teamId }, accountId);
+    res.json(joined);
+  });
+
   api.post('/leagues/:id/login', async (req, res) => {
     const body = parse(z.object({ teamId: z.number().int(), pin }), req.body);
     const key = `${req.params.id}:${body.teamId}`;
