@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeftRight, Info, Lock, Minus, Pencil, Plus, Wand2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Info, Lock, Minus, Pencil, Plus, Wand2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -18,6 +18,7 @@ import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../..
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
 import { teamColor } from '../../shared/profile';
 import { fillLineup, optimalLineup } from '../../shared/lineup';
+import { lineupProblems } from '../../shared/lineup-check';
 import { fmtCountdown, fmtDateTime, fmtPts1, nameHues } from '../format';
 import { buzz } from '../fun';
 
@@ -203,6 +204,14 @@ export function TeamPage() {
     });
 
   // The commissioner manages any roster once the draft is done.
+  const problems = lineupProblems({
+    slots,
+    roster: data.roster.map((p) => p.id),
+    players: { ...data.players, ...Object.fromEntries(data.roster.map((p) => [p.id, p])) },
+    games: view.games,
+    lockedIds: view.lockedIds,
+    projected: view.projected,
+  });
   const canManage = league.isCommissioner && canMovePlayers(league, teamId);
   const managingOther = league.isCommissioner && teamId !== league.myTeamId;
   const quickRemove = canDrop && managingOther && removing;
@@ -370,6 +379,33 @@ export function TeamPage() {
           </button>
         ))}
       </div>
+
+      {editable && data.roster.length > 0 && problems.length > 0 && (
+        <div className={`lineup-warn ${problems.some((p) => p.severity === 'high') ? 'high' : ''}`} role="status">
+          <strong className="lineup-warn-title">
+            <AlertTriangle size={16} /> Lineup check
+          </strong>
+          {problems.map((p) => (
+            <div key={`${p.slot}:${p.kind}`} className="lineup-warn-row">
+              <span className={`dot ${p.severity}`} aria-hidden="true" />
+              <span className="grow">{p.message}</span>
+              {p.swapId && lookup(p.swapId) && (
+                <button
+                  className="btn btn-small btn-ghost"
+                  onClick={() => {
+                    const next = [...slots];
+                    next[p.slot] = p.swapId;
+                    change(next);
+                  }}
+                >
+                  Start {lookup(p.swapId)!.name.split(' ').slice(-1)[0]}
+                </button>
+              )}
+            </div>
+          ))}
+          {dirty && <span className="small muted">Save your lineup to lock in the change.</span>}
+        </div>
+      )}
 
       <Card
         className="flush"

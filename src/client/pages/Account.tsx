@@ -6,6 +6,7 @@ import { useAction } from '../hooks';
 import { setAccountView, signOutAccount, useAccount } from '../account';
 import { AccountGate, DeviceTeamsCard, useFreshAccount } from '../components/AccountForms';
 import { FindLeagues } from '../components/MyLeagues';
+import { AlertsCard } from '../components/AlertsCard';
 import { Card, ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { ACCOUNT_PIN_MAX, PHONE_HINT, USERNAME_MAX, accountPinProblem, normalizePhone, usernameProblem } from '../../shared/account';
@@ -75,6 +76,8 @@ export function AccountPage() {
         </p>
         <FindLeagues />
       </Card>
+
+      <AlertsCard />
 
       <SignInSettings account={account} sms={view.sms} />
 

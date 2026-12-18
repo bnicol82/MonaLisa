@@ -190,6 +190,41 @@ CREATE TABLE IF NOT EXISTS team_photos (
   data       TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- Phone alerts (web push). One row per device that turned alerts on, owned by an account.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint   TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_account ON push_subscriptions(account_id);
+-- Which alerts an account wants (JSON; NULL = the defaults in shared/alerts.ts).
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS alert_prefs TEXT;
+-- Alerts already sent, so each one goes out once (on the clock for pick 14, lineup check for a day…).
+CREATE TABLE IF NOT EXISTS alerts_sent (
+  key TEXT PRIMARY KEY,
+  at  TEXT NOT NULL
+);
+-- Server settings that live in the database (the web push signing keys).
+CREATE TABLE IF NOT EXISTS app_settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Chat extras: polls, and GIFs (a GIPHY image on the message).
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS gif_json TEXT;
+CREATE TABLE IF NOT EXISTS chat_polls (
+  message_id   INTEGER PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,
+  options_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_poll_votes (
+  message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  choice     INTEGER NOT NULL,
+  PRIMARY KEY (message_id, team_id)
+);
 `;
 
 // COUNT(*) and other int8 values come back as strings by default; they are small here.

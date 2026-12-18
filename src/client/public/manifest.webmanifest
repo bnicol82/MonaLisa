@@ -2,7 +2,7 @@
   "name": "Mona Lisa · Playoff Fantasy Football",
   "short_name": "Mona Lisa",
   "start_url": "/",
-  "display": "browser",
+  "display": "standalone",
   "background_color": "#0a0c15",
   "theme_color": "#0a0c15",
   "icons": [

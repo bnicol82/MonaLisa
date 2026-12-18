@@ -2,7 +2,7 @@
  * Writes a Vercel "Build Output API" bundle to .vercel/output:
  *   static/          the built web app (from dist/client)
  *   functions/api.func/  the Express API bundled into one file
- *   config.json      routes: /api/* → function, files, then the SPA fallback
+ *   config.json      routes: /api/* → function, files, then the SPA fallback; the daily cron
  * Vercel uses .vercel/output as-is when the build command creates it.
  * Run after `vite build` (npm run build:vercel does both).
  */
@@ -59,9 +59,14 @@ fs.writeFileSync(
         // The original path is also passed along, so the API can route even if Vercel hands it /api.
         { src: '^/api/(.*)$', dest: '/api?__path=$1' },
         { src: '^/assets/(.*)$', headers: { 'cache-control': 'public, max-age=31536000, immutable' }, continue: true },
+        // The service worker (phone alerts) must always be fresh.
+        { src: '^/sw\\.js$', headers: { 'cache-control': 'no-cache' }, continue: true },
         { handle: 'filesystem' },
         { src: '^/(.*)$', dest: '/index.html' },
       ],
+      // Daily alerts run (lineup checks, draft day, overdue picks): 15:00 UTC = 10 AM Eastern.
+      // Once a day works on every Vercel plan.
+      crons: [{ path: '/api/cron/daily', schedule: '0 15 * * *' }],
     },
     null,
     2,

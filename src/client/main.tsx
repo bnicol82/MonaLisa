@@ -8,10 +8,12 @@ import { ToastProvider } from './components/Toast';
 import './styles.css';
 import { applyMode, printInLight, savedMode } from './theme';
 import { unlockSoundOnFirstTouch } from './sound';
+import { refreshServiceWorker } from './push';
 
 applyMode(savedMode());
 printInLight();
 unlockSoundOnFirstTouch();
+refreshServiceWorker();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

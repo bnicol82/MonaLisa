@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ListOrdered, Share2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ListOrdered, Share2 } from 'lucide-react';
 import { useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
 import { PlayerRow } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { CountUp } from '../components/CountUp';
+import { RecapSheet } from '../components/RecapCard';
 import type { LeagueDetail, PlayerInfo, ScoresResponse, TeamSummary } from '../../shared/types';
 import { STARTER_SLOTS } from '../../shared/rules';
 import { fmtPoints, fmtPts1 } from '../format';
@@ -16,6 +17,7 @@ export function StandingsPage() {
   const scores = useApi<ScoresResponse>(`/leagues/${league.id}/scores`, 2 * 60_000);
   const [week, setWeek] = useState<number | null>(null);
   const [sheetPlayer, setSheetPlayer] = useState<PlayerInfo | null>(null);
+  const [recapOpen, setRecapOpen] = useState(false);
   const lockedWeeks = scores.data?.weeks.filter((w) => w.locked) ?? [];
 
   useEffect(() => {
@@ -49,6 +51,13 @@ export function StandingsPage() {
       >
         <Leaderboard league={league} data={data} teamById={teamById} ranked={anyPoints} />
       </Card>
+
+      {lockedWeeks.length > 0 && (
+        <button className="btn btn-gold btn-block recap-open" onClick={() => setRecapOpen(true)}>
+          <Camera size={18} /> {labelFor(data, week ?? lockedWeeks[lockedWeeks.length - 1]!.week)} recap card
+        </button>
+      )}
+      <RecapSheet league={league} open={recapOpen} onClose={() => setRecapOpen(false)} week={week} />
 
       {week != null && <Awards data={data} week={week} teamById={teamById} />}
 

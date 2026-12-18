@@ -89,7 +89,22 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Draft room**: an "on the clock" card, the next picks, a ticker of recent picks, a color-coded board and
   confetti when the draft wraps up.
 - **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
-  can be deleted by their author or the commissioner.
+  can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
+  tagged manager gets a phone alert. The 📊 button starts a **poll** (2–6 choices, one vote per team, tap again to
+  take a vote back, changeable any time). The GIF button searches **GIPHY** when it's set up (see *GIFs* below).
+- **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
+  Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
+  Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.
+- **Phone alerts** (Account page → *Phone alerts*): a notification when you're on the clock in the draft (with your
+  deadline in a slow draft) and when it starts, on draft day, when your waiver turn comes up, on game day when your
+  lineup has a real problem (once a day, when the week's next game is within 30 hours), when someone @mentions you or
+  starts a poll, and, if you switch it on, for every chat message. Each kind can be turned off. They need an account.
+  On iPhone, add Mona Lisa to the Home Screen first (Share → *Add to Home Screen*), open it from there and tap
+  **Turn on alerts**; Android and desktop Chrome work in the browser. Each device is turned on separately.
+- **Week recap card** (League tab → *Week … recap card*): the week's top score, every team's points with standings
+  movement, the MVP, the **bench blunder** (the bench player who outscored a starter he could have replaced), the
+  photo finish (closest scores) and the biggest climb (or the roughest week). **Share to the group chat** makes a
+  picture of it (the phone's share sheet, or a download on a computer). Earlier weeks are a tap away.
 - Tap any player for a sheet with their weekly points and projections, who rosters them, their injury and
   practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, **ESPN news**
   (the latest ESPN Fantasy note on top: what happened plus RotoWire's analysis, tap to read it all; then ESPN
@@ -197,6 +212,22 @@ the first request.
 Every push to the branch Vercel watches redeploys the site. Nothing else needs configuring; `SLEEPER_BASE_URL` is
 only for testing.
 
+### Phone alerts and the daily run
+
+Alerts are web push notifications; they need no setup. The signing keys are made the first time someone turns alerts
+on and kept in the database (`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` override them). There's no background worker, so
+alerts go out when something happens (a pick, a message), whenever anyone has the league open, and from a **daily
+run** at 15:00 UTC (10 AM Eastern) that Vercel calls at `/api/cron/daily`: it starts drafts whose time has come, makes
+overdue autopicks, reminds about drafts happening that day and sends the game-day lineup checks. Every alert has a key
+and goes out once. Optional: add a `CRON_SECRET` environment variable (any long random text) so only Vercel can call
+the daily run; without it the run is open but does its work at most once an hour.
+
+### GIFs (optional)
+
+GIF search uses GIPHY. Get a free API key at [developers.giphy.com](https://developers.giphy.com) (create an app,
+choose *API*), add it in Vercel as `GIPHY_API_KEY` and redeploy. Searches go through the server so the key stays
+private; messages keep only the GIPHY image link. Without the key the GIF button is hidden.
+
 ### Texting (PIN resets by text, optional)
 
 PIN resets use [Twilio Verify](https://www.twilio.com/docs/verify), which creates, texts and checks the codes (about
@@ -242,6 +273,9 @@ npm start            # serves the API and the built web app on $PORT (default 30
 | `ESPN_BASE_URL` | `https://site.api.espn.com/apis` | ESPN's public news feeds |
 | `COOKIE_SECURE` | `0` | Set to `1` behind HTTPS (always on for Vercel) |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` | — | Optional: PIN resets by text through Twilio Verify |
+| `GIPHY_API_KEY` | — | Optional: GIF search in chat |
+| `CRON_SECRET` | — | Optional: only Vercel may call the daily alerts run |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | made and stored in the database | Optional: web push signing keys |
 
 Behind an outbound HTTPS proxy, run Node with `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21) so the server's Sleeper
 requests use `HTTPS_PROXY`.
@@ -251,12 +285,15 @@ requests use `HTTPS_PROXY`.
 ```
 src/shared/   rules.ts (roster & slots), weeks.ts (week numbering, lock times), scoring.ts, lineup.ts, draft.ts,
               waivers.ts (waiver clock), nfl.ts (NFL teams), standings.ts (NFL standings, seeds, clinch marks),
-              profile.ts (team colors, logo choices, app color themes)
+              profile.ts (team colors, logo choices, app color themes), lineup-check.ts (lineup problems),
+              chat.ts (@mentions, polls, GIF links), alerts.ts (alert kinds and settings)
 src/server/   Express API: app.ts (routes), service.ts (league logic), sleeper.ts (cached Sleeper client),
-              db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function)
+              db.ts (Postgres: Neon via pg, or embedded PGlite), index.ts (local server), vercel.ts (Vercel function),
+              alerts.ts + push.ts (phone alerts), gifs.ts (GIPHY search)
 src/client/   React app (Vite): pages for create/import, join, standings, team & lineups, draft room, players, chat,
               settings, team profile; components/ (player rows, bottom sheets, toasts); styles.css (design tokens
-              and layout); assets/logo.png (the app logo); public/ (favicon, home-screen icons, web manifest)
+              and layout); assets/logo.png (the app logo); public/ (favicon, home-screen icons, web manifest,
+              sw.js: the service worker that shows phone alerts)
 tests/        Vitest: rules, weeks, scoring, lineups, and end-to-end API tests against a fake Sleeper
 scripts/      mock-sleeper.ts — fake Sleeper API for local development; build-vercel.mjs — Vercel build output
 ```

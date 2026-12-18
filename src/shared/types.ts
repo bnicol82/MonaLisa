@@ -111,6 +111,8 @@ export interface WaiverSummary {
   open: boolean;
   week: number | null;
   onClockTeamId: number | null;
+  /** The turn number in this week's order (for alerts), null when closed. */
+  turn: number | null;
   nextOpenAt: string | null;
 }
 
@@ -182,6 +184,28 @@ export interface ScoresResponse {
   players: Record<string, PlayerInfo>;
   warnings: string[];
   updatedAt: string;
+}
+
+/** One week in review, for the shareable recap card. */
+export interface RecapResponse {
+  week: number;
+  label: string;
+  /** All the week's games are over and its points are final. */
+  final: boolean;
+  /** Weeks that have started, for the week picker. */
+  weeks: { week: number; label: string }[];
+  leagueName: string;
+  /** Every team, best week first. `rank` / `prevRank` are season standings after / before this week. */
+  teams: { teamId: number; points: number; total: number; rank: number; prevRank: number | null }[];
+  /** The week's best starter. */
+  mvp: { teamId: number; playerId: string; points: number } | null;
+  /** The bench player who outscored a starter in his slot by the most. */
+  benchBlunder: { teamId: number; benchId: string; benchPoints: number; starterId: string; starterPoints: number } | null;
+  /** The two teams with the closest scores this week. */
+  closest: { teamIds: [number, number]; gap: number } | null;
+  /** The biggest climb in the standings. */
+  riser: { teamId: number; from: number; to: number } | null;
+  players: Record<string, PlayerInfo>;
 }
 
 export interface RosterPlayer extends PlayerInfo {
@@ -349,17 +373,42 @@ export interface TrendingResponse {
   drops: TrendingPlayer[];
 }
 
+export interface ChatGif {
+  id: string;
+  /** An image on GIPHY's media servers. */
+  url: string;
+  width: number;
+  height: number;
+  title: string;
+}
+
+export interface ChatPoll {
+  options: string[];
+  /** Option index → team ids that picked it. */
+  votes: Record<number, number[]>;
+}
+
 export interface ChatMessage {
   id: number;
   teamId: number | null; // null once the author's team has been removed
+  /** Text; @mentions are written <@12> (a team id) or <@all>. */
   body: string;
   createdAt: string;
   reactions: Record<string, number[]>; // emoji → team ids
+  gif: ChatGif | null;
+  /** A poll: `body` is the question. */
+  poll: ChatPoll | null;
 }
 
 export interface ChatResponse {
   messages: ChatMessage[]; // oldest first
   reactions: readonly string[];
+  /** GIF search is set up (GIPHY_API_KEY). */
+  gifs: boolean;
+}
+
+export interface GifSearchResult {
+  gifs: (ChatGif & { previewUrl: string })[];
 }
 
 // ------------------------------------------------------------------ NFL playoff picture

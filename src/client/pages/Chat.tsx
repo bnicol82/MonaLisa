@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
+import { BarChart3, ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -11,6 +11,9 @@ import { fmtDay, fmtTime } from '../format';
 import { markSeen } from '../chat-state';
 import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
+import { GifImage, GifPicker, MentionSuggestions, MessageText, PollCard, PollComposer } from '../components/ChatExtras';
+import { encodeMentions } from '../../shared/chat';
+import type { ChatGif } from '../../shared/types';
 
 interface Activity {
   transactions: { id: number; teamId: number; type: string; addPlayerId: string | null; dropPlayerId: string | null; createdAt: string }[];
@@ -28,10 +31,13 @@ export function ChatPage() {
   const activity = useApi<Activity>(`/leagues/${league.id}/transactions`, 30_000);
   const [text, setText] = useState('');
   const [picker, setPicker] = useState<number | null>(null);
+  const [gifOpen, setGifOpen] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
   const send = useAction();
   const react = useAction();
   const toast = useToast();
   const bottom = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const lastCount = useRef(0);
 
   const teamById = useMemo(() => new Map(league.teams.map((t) => [t.id, t])), [league.teams]);
@@ -65,13 +71,18 @@ export function ChatPage() {
     }
   }, [feed.length]);
 
-  const post = (body: string) =>
+  const postNow = async (body: string, extra: { gif?: ChatGif; poll?: string[] } = {}) => {
+    const res = await api<ChatResponse>(`/leagues/${league.id}/chat`, {
+      body: { body: encodeMentions(body, league.teams), ...extra },
+    });
+    chat.setData(res);
+    buzz(15);
+    sounds.confirm();
+  };
+  const post = (body: string, extra: { gif?: ChatGif } = {}) =>
     send.run(async () => {
-      const res = await api<ChatResponse>(`/leagues/${league.id}/chat`, { body: { body } });
-      chat.setData(res);
+      await postNow(body, extra);
       setText('');
-      buzz(15);
-      sounds.confirm();
     });
 
   const toggle = (messageId: number, emoji: string) =>
@@ -79,6 +90,13 @@ export function ChatPage() {
       const res = await api<ChatResponse>(`/leagues/${league.id}/chat/${messageId}/reactions`, { body: { emoji } });
       chat.setData(res);
       setPicker(null);
+      buzz(10);
+    });
+
+  const vote = (messageId: number, choice: number) =>
+    react.run(async () => {
+      const res = await api<ChatResponse>(`/leagues/${league.id}/chat/${messageId}/vote`, { body: { choice } });
+      chat.setData(res);
       buzz(10);
     });
 
@@ -142,7 +160,7 @@ export function ChatPage() {
         const m = item.msg;
         const mine = m.teamId === league.myTeamId;
         const team = m.teamId != null ? teamById.get(m.teamId) : undefined;
-        const big = ONLY_EMOJI.test(m.body) && [...m.body.replace(/\s/g, '')].length <= 6;
+        const big = !m.gif && !m.poll && ONLY_EMOJI.test(m.body) && [...m.body.replace(/\s/g, '')].length <= 6;
         const reactions = Object.entries(m.reactions);
         const canDelete = mine || league.isCommissioner;
         // Messages from one manager a few minutes apart read as one group:
@@ -156,8 +174,19 @@ export function ChatPage() {
               {!mine && <span className="avatar-slot">{team && !joinsNext ? <TeamAvatar team={team} size={30} /> : null}</span>}
               <div className="bubble-wrap">
                 {!mine && !joinsPrev && <span className="msg-author">{team?.name ?? 'Former manager'}</span>}
-                <div className="bubble" onClick={() => setPicker(picker === m.id ? null : m.id)} title="Tap to react">
-                  {m.body}
+                <div
+                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll ? 'has-poll' : ''}`}
+                  onClick={() => setPicker(picker === m.id ? null : m.id)}
+                  title="Tap to react"
+                >
+                  {m.poll ? (
+                    <PollCard message={m} teamById={teamById} myTeamId={league.myTeamId} busy={react.busy} onVote={(c) => void vote(m.id, c)} />
+                  ) : (
+                    <>
+                      {m.gif && <GifImage gif={m.gif} />}
+                      {m.body && <MessageText body={m.body} teamById={teamById} myTeamId={league.myTeamId} />}
+                    </>
+                  )}
                 </div>
                 {picker === m.id && (
                   <div className="react-picker" role="group" aria-label="React">
@@ -197,7 +226,7 @@ export function ChatPage() {
         );
       })}
       <ErrorNote error={react.error} />
-      <div ref={bottom} />
+      <div ref={bottom} className="chat-end" />
 
       {member && (
         <div className="composer">
@@ -211,6 +240,21 @@ export function ChatPage() {
                 ))}
               </div>
             )}
+            <MentionSuggestions
+              text={text}
+              teams={league.teams}
+              myTeamId={league.myTeamId}
+              onPick={(next) => {
+                setText(next);
+                // The box keeps focus on a tap; put it back if it didn't (keyboard users).
+                requestAnimationFrame(() => {
+                  const el = inputRef.current;
+                  if (!el || document.activeElement === el) return;
+                  el.focus();
+                  el.setSelectionRange(el.value.length, el.value.length);
+                });
+              }}
+            />
             <ErrorNote error={send.error} />
             <form
               onSubmit={(e) => {
@@ -218,9 +262,18 @@ export function ChatPage() {
                 if (text.trim()) void post(text);
               }}
             >
+              <button type="button" className="composer-tool" aria-label="Start a poll" onClick={() => setPollOpen(true)}>
+                <BarChart3 size={20} />
+              </button>
+              {chat.data?.gifs && (
+                <button type="button" className="composer-tool" aria-label="Send a GIF" onClick={() => setGifOpen(true)}>
+                  <ImagePlay size={20} />
+                </button>
+              )}
               <input
+                ref={inputRef}
                 aria-label="Message"
-                placeholder="Talk your trash…"
+                placeholder="Talk your trash… @ to tag"
                 value={text}
                 maxLength={CHAT_MAX_LENGTH}
                 onChange={(e) => setText(e.target.value)}
@@ -231,6 +284,15 @@ export function ChatPage() {
               </button>
             </form>
           </div>
+          <GifPicker
+            open={gifOpen}
+            onClose={() => setGifOpen(false)}
+            onPick={(gif) => {
+              setGifOpen(false);
+              void post(text, { gif });
+            }}
+          />
+          <PollComposer open={pollOpen} onClose={() => setPollOpen(false)} onPost={(q, options) => postNow(q, { poll: options })} />
         </div>
       )}
     </div>

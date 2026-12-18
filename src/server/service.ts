@@ -11,7 +11,7 @@ import { computeStandings, fmtRecord, isFinal, type NflGame, type NflStandingsRe
 import { hashPin, randomCode, randomId, verifyPin } from './auth.js';
 import { badRequest, conflict, forbidden, notFound } from './errors.js';
 import { ACCOUNT_TEAM_MESSAGE } from '../shared/account.js';
-import { CHAT_MAX_LENGTH, CHAT_REACTIONS, POSITIONS, clampTeams, defaultBenchSlots, rosterSize } from '../shared/rules.js';
+import { CHAT_MAX_LENGTH, CHAT_REACTIONS, POSITIONS, clampTeams, defaultBenchSlots, isEligibleForSlot, rosterSize } from '../shared/rules.js';
 import {
   computePoints,
   roundPoints,
@@ -24,6 +24,8 @@ import {
 import { defaultLockTime, leagueWeeks, weekLabel, weekShortLabel } from '../shared/weeks.js';
 import { lockChecker, lockedMoveProblem, readLockMode, weekWindow } from '../shared/locks.js';
 import { fillLineup, sanitizeLineup, validateLineup, type LineupSlots, type RosterEntry } from '../shared/lineup.js';
+import { lineupProblems, type LineupProblem } from '../shared/lineup-check.js';
+import { POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX, isGiphyUrl, mentionedTeams } from '../shared/chat.js';
 import {
   MAX_PICK_SECONDS,
   MIN_PICK_SECONDS,
@@ -48,7 +50,10 @@ import {
   type WaiverSettings,
 } from '../shared/waivers.js';
 import type {
+  ChatGif,
+  ChatPoll,
   ChatResponse,
+  RecapResponse,
   DraftState,
   DraftStatus,
   GameStatus,
@@ -1694,7 +1699,7 @@ export class LeagueService {
 
   async waiverSummary(league: LeagueRow, weeks?: WeekInfo[]): Promise<WaiverSummary> {
     const mode = this.waiverMode(league);
-    if (mode !== 'waivers') return { mode, open: false, week: null, onClockTeamId: null, nextOpenAt: null };
+    if (mode !== 'waivers') return { mode, open: false, week: null, onClockTeamId: null, turn: null, nextOpenAt: null };
     const row = await this.syncWaivers(league, weeks);
     const open = row != null && row.closed_at == null;
     const next = open ? null : await this.nextWaiverOpen(league, row, this.waiverSettings(league), weeks);
@@ -1703,6 +1708,7 @@ export class LeagueService {
       open,
       week: row?.week ?? null,
       onClockTeamId: open ? waiverTurnTeam(row!) : null,
+      turn: open ? row!.turn : null,
       nextOpenAt: next != null ? new Date(next).toISOString() : null,
     };
   }
@@ -2041,27 +2047,49 @@ export class LeagueService {
 
   // ---------------------------------------------------------------- chat
 
-  async chat(leagueId: string, limit = 150): Promise<ChatResponse> {
+  async chat(leagueId: string, limit = 150, gifs = false): Promise<ChatResponse> {
     await this.league(leagueId);
-    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string }>(
-      'SELECT id, team_id, body, created_at FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null }>(
+      'SELECT id, team_id, body, created_at, gif_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
       [leagueId, Math.min(Math.max(limit, 1), 300)],
     );
     rows.reverse();
-    const reactions = rows.length
-      ? await this.db.query<{ message_id: number; team_id: number; emoji: string }>(
-          `SELECT r.message_id, r.team_id, r.emoji FROM chat_reactions r
-             JOIN chat_messages m ON m.id = r.message_id
-            WHERE m.league_id = $1 AND m.id >= $2
-            ORDER BY r.team_id`,
-          [leagueId, rows[0].id],
-        )
-      : [];
+    const since = rows[0]?.id ?? 0;
+    const [reactions, polls, votes] = rows.length
+      ? await Promise.all([
+          this.db.query<{ message_id: number; team_id: number; emoji: string }>(
+            `SELECT r.message_id, r.team_id, r.emoji FROM chat_reactions r
+               JOIN chat_messages m ON m.id = r.message_id
+              WHERE m.league_id = $1 AND m.id >= $2
+              ORDER BY r.team_id`,
+            [leagueId, since],
+          ),
+          this.db.query<{ message_id: number; options_json: string }>(
+            `SELECT p.message_id, p.options_json FROM chat_polls p
+               JOIN chat_messages m ON m.id = p.message_id
+              WHERE m.league_id = $1 AND m.id >= $2`,
+            [leagueId, since],
+          ),
+          this.db.query<{ message_id: number; team_id: number; choice: number }>(
+            `SELECT v.message_id, v.team_id, v.choice FROM chat_poll_votes v
+               JOIN chat_messages m ON m.id = v.message_id
+              WHERE m.league_id = $1 AND m.id >= $2
+              ORDER BY v.team_id`,
+            [leagueId, since],
+          ),
+        ])
+      : [[], [], []];
     const byMessage = new Map<number, Record<string, number[]>>();
     for (const r of reactions) {
       const entry = byMessage.get(r.message_id) ?? {};
       (entry[r.emoji] ??= []).push(r.team_id);
       byMessage.set(r.message_id, entry);
+    }
+    const pollFor = new Map<number, ChatPoll>();
+    for (const p of polls) pollFor.set(p.message_id, { options: JSON.parse(p.options_json) as string[], votes: {} });
+    for (const v of votes) {
+      const poll = pollFor.get(v.message_id);
+      if (poll) (poll.votes[v.choice] ??= []).push(v.team_id);
     }
     return {
       messages: rows.map((r) => ({
@@ -2070,23 +2098,82 @@ export class LeagueService {
         body: r.body,
         createdAt: r.created_at,
         reactions: byMessage.get(r.id) ?? {},
+        gif: r.gif_json ? (JSON.parse(r.gif_json) as ChatGif) : null,
+        poll: pollFor.get(r.id) ?? null,
       })),
       reactions: CHAT_REACTIONS,
+      gifs,
     };
   }
 
-  async postChat(leagueId: string, actor: Actor, body: string): Promise<void> {
+  /**
+   * Post a message: text, optionally with a GIF, or a poll (the text is its question).
+   * Returns what the alerts need: the new id and who was @mentioned.
+   */
+  async postChat(
+    leagueId: string,
+    actor: Actor,
+    body: string,
+    extra: { gif?: ChatGif | null; poll?: string[] | null } = {},
+  ): Promise<{ id: number; mentions: number[] | 'all' }> {
     if (actor.teamId == null) throw forbidden('Sign in to your team to chat.');
     const text = body.trim();
-    if (!text) throw badRequest('Write something first.');
+    const gif = extra.gif ?? null;
+    if (!text && !gif) throw badRequest('Write something first.');
     if (text.length > CHAT_MAX_LENGTH) throw badRequest(`Keep messages under ${CHAT_MAX_LENGTH} characters.`);
+    if (gif && !isGiphyUrl(gif.url)) throw badRequest('GIFs come from GIPHY.');
+    let options: string[] | null = null;
+    if (extra.poll) {
+      if (!text) throw badRequest('Ask a question for the poll.');
+      const seen = new Set<string>();
+      options = extra.poll
+        .map((o) => o.trim())
+        .filter((o) => o && !seen.has(o.toLowerCase()) && seen.add(o.toLowerCase()));
+      if (options.length < POLL_MIN_OPTIONS) throw badRequest(`A poll needs at least ${POLL_MIN_OPTIONS} different choices.`);
+      if (options.length > POLL_MAX_OPTIONS) throw badRequest(`A poll can have up to ${POLL_MAX_OPTIONS} choices.`);
+      if (options.some((o) => o.length > POLL_OPTION_MAX)) throw badRequest(`Keep each choice under ${POLL_OPTION_MAX} characters.`);
+    }
     await this.league(leagueId);
-    await this.db.query('INSERT INTO chat_messages (league_id, team_id, body, created_at) VALUES ($1, $2, $3, $4)', [
-      leagueId,
-      actor.teamId,
-      text,
-      this.now().toISOString(),
-    ]);
+    const teamIds = (await this.teams(leagueId)).map((t) => t.id);
+    const id = await this.db.tx(async (q) => {
+      const [row] = await q.query<{ id: number }>(
+        'INSERT INTO chat_messages (league_id, team_id, body, created_at, gif_json) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+        [
+          leagueId,
+          actor.teamId,
+          text,
+          this.now().toISOString(),
+          gif ? JSON.stringify({ id: gif.id, url: gif.url, width: gif.width, height: gif.height, title: gif.title.slice(0, 120) }) : null,
+        ],
+      );
+      if (options) await q.query('INSERT INTO chat_polls (message_id, options_json) VALUES ($1, $2)', [row!.id, JSON.stringify(options)]);
+      return row!.id;
+    });
+    return { id, mentions: mentionedTeams(text, teamIds) };
+  }
+
+  /** Vote in a poll; voting for the same choice again takes the vote back. */
+  async votePoll(leagueId: string, actor: Actor, messageId: number, choice: number): Promise<void> {
+    if (actor.teamId == null) throw forbidden('Sign in to your team to vote.');
+    const poll = await one<{ options_json: string }>(
+      this.db,
+      `SELECT p.options_json FROM chat_polls p JOIN chat_messages m ON m.id = p.message_id WHERE p.message_id = $1 AND m.league_id = $2`,
+      [messageId, leagueId],
+    );
+    if (!poll) throw notFound('Poll not found.');
+    const options = JSON.parse(poll.options_json) as string[];
+    if (!Number.isInteger(choice) || choice < 0 || choice >= options.length) throw badRequest('Pick one of the poll’s choices.');
+    const removed = await this.db.query(
+      'DELETE FROM chat_poll_votes WHERE message_id = $1 AND team_id = $2 AND choice = $3 RETURNING choice',
+      [messageId, actor.teamId, choice],
+    );
+    if (removed.length === 0) {
+      await this.db.query(
+        `INSERT INTO chat_poll_votes (message_id, team_id, choice) VALUES ($1, $2, $3)
+         ON CONFLICT (message_id, team_id) DO UPDATE SET choice = EXCLUDED.choice`,
+        [messageId, actor.teamId, choice],
+      );
+    }
   }
 
   /** Add a reaction, or take it back if this team already left that emoji. */
@@ -2227,6 +2314,100 @@ export class LeagueService {
     };
   }
 
+  /** A week in review (default: the latest week that has started). */
+  async recap(leagueId: string, requested?: number): Promise<RecapResponse> {
+    const league = await this.league(leagueId);
+    const scores = await this.scores(leagueId);
+    const started = scores.weeks.filter((w) => w.locked);
+    if (started.length === 0) throw conflict('The first week hasn’t started yet, so there’s nothing to recap.');
+    const pick = requested != null ? started.find((w) => w.week === requested) : started[started.length - 1];
+    if (!pick) throw badRequest('That week hasn’t started yet.');
+    const week = pick.week;
+    const allWeeks = await this.weeks(league);
+    const info = allWeeks.find((w) => w.week === week)!;
+
+    const rows = scores.teamWeeks.filter((tw) => tw.week === week);
+    const through = (upTo: number) => {
+      const totals = new Map<number, number>();
+      for (const tw of scores.teamWeeks) if (tw.week <= upTo) totals.set(tw.teamId, (totals.get(tw.teamId) ?? 0) + tw.total);
+      const sorted = [...totals.entries()].sort((a, b) => b[1] - a[1]);
+      const rank = new Map<number, number>();
+      sorted.forEach(([id, total], i) => rank.set(id, i > 0 && sorted[i - 1]![1] === total ? rank.get(sorted[i - 1]![0])! : i + 1));
+      return { totals, rank };
+    };
+    const after = through(week);
+    const firstWeek = started[0]!.week;
+    const before = week > firstWeek ? through(week - 1) : null;
+    const teams = rows
+      .map((r) => ({
+        teamId: r.teamId,
+        points: r.total,
+        total: roundPoints(after.totals.get(r.teamId) ?? 0),
+        rank: after.rank.get(r.teamId) ?? 0,
+        prevRank: before ? (before.rank.get(r.teamId) ?? null) : null,
+      }))
+      .sort((a, b) => b.points - a.points);
+
+    // Best starter.
+    let mvp: RecapResponse['mvp'] = null;
+    for (const r of rows) {
+      for (const st of r.starters) {
+        if (st.playerId && (!mvp || st.points > mvp.points)) mvp = { teamId: r.teamId, playerId: st.playerId, points: st.points };
+      }
+    }
+    if (mvp && mvp.points <= 0) mvp = null;
+
+    // Bench blunder: a bench player who could have played a slot and outscored its starter.
+    const players = await this.playersOrEmpty();
+    const { stats } = await this.lockedWeekStats(league, allWeeks);
+    const scoring = this.scoring(league);
+    const rosters = await this.leagueRosters(leagueId);
+    let benchBlunder: RecapResponse['benchBlunder'] = null;
+    for (const r of rows) {
+      const starters = new Set(r.starters.map((s) => s.playerId).filter((x): x is string => x != null));
+      for (const b of rosters.get(r.teamId) ?? []) {
+        if (starters.has(b.player_id)) continue;
+        const bp = players.get(b.player_id);
+        const benchPoints = roundPoints(computePoints(stats.get(week)?.[b.player_id], scoring, bp?.positions ?? []));
+        for (const st of r.starters) {
+          if (!st.playerId || !isEligibleForSlot(st.slot, bp?.positions ?? [])) continue;
+          const lost = benchPoints - st.points;
+          if (lost > 0 && (!benchBlunder || lost > benchBlunder.benchPoints - benchBlunder.starterPoints)) {
+            benchBlunder = { teamId: r.teamId, benchId: b.player_id, benchPoints, starterId: st.playerId, starterPoints: st.points };
+          }
+        }
+      }
+    }
+
+    let closest: RecapResponse['closest'] = null;
+    for (let i = 1; i < teams.length; i++) {
+      const gap = roundPoints(teams[i - 1]!.points - teams[i]!.points);
+      if (!closest || gap < closest.gap) closest = { teamIds: [teams[i - 1]!.teamId, teams[i]!.teamId], gap };
+    }
+
+    let riser: RecapResponse['riser'] = null;
+    for (const t of teams) {
+      if (t.prevRank == null || t.prevRank <= t.rank) continue;
+      if (!riser || t.prevRank - t.rank > riser.from - riser.to) riser = { teamId: t.teamId, from: t.prevRank, to: t.rank };
+    }
+
+    const used: Record<string, PlayerInfo> = {};
+    for (const id of [mvp?.playerId, benchBlunder?.benchId, benchBlunder?.starterId]) if (id && players.has(id)) used[id] = players.get(id)!;
+    return {
+      week,
+      label: pick.label,
+      final: info.closed && !pick.live,
+      weeks: started.map((w) => ({ week: w.week, label: w.label })),
+      leagueName: league.name,
+      teams,
+      mvp,
+      benchBlunder,
+      closest,
+      riser,
+      players: used,
+    };
+  }
+
   async teamDetail(leagueId: string, teamId: number, actor: Actor): Promise<TeamDetail> {
     const league = await this.league(leagueId);
     const team = await this.team(leagueId, teamId);
@@ -2299,6 +2480,48 @@ export class LeagueService {
       canEdit: actor.teamId === teamId || actor.isCommissioner,
       players: known,
     };
+  }
+
+  /**
+   * Lineup problems for every team in the week lineups are being set for, and when that
+   * week's next game kicks off (for the game-day lineup alerts). Null when no week is open.
+   */
+  async lineupCheck(leagueId: string): Promise<{
+    week: number;
+    label: string;
+    nextKickoff: number | null;
+    teams: { teamId: number; problems: (LineupProblem & { swapName: string | null })[] }[];
+  } | null> {
+    const teams = await this.teams(leagueId);
+    const nobody: Actor = { teamId: null, isCommissioner: false };
+    const now = this.now().getTime();
+    let head: { week: number; label: string; nextKickoff: number | null } | null = null;
+    const out: { teamId: number; problems: (LineupProblem & { swapName: string | null })[] }[] = [];
+    for (const t of teams) {
+      const detail = await this.teamDetail(leagueId, t.id, nobody);
+      const view = detail.weeks.find((w) => !w.closed);
+      if (!view) return null;
+      if (!head) {
+        const kickoffs = Object.values(view.games ?? {})
+          .filter((g) => g.state === 'pre')
+          .map((g) => Date.parse(g.kickoff))
+          .filter((ms) => Number.isFinite(ms) && ms > now);
+        head = { week: view.week, label: view.label, nextKickoff: kickoffs.length ? Math.min(...kickoffs) : null };
+      }
+      const problems = lineupProblems({
+        slots: view.slots,
+        roster: detail.roster.map((p) => p.id),
+        players: detail.players,
+        games: view.games,
+        lockedIds: view.lockedIds,
+        projected: view.projected,
+      });
+      out.push({
+        teamId: t.id,
+        problems: problems.map((p) => ({ ...p, swapName: p.swapId ? (detail.players[p.swapId]?.name ?? null) : null })),
+      });
+    }
+    return head ? { ...head, teams: out } : null;
   }
 
   // ------------------------------------------------------------------ NFL playoff picture

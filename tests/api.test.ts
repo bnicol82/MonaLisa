@@ -5,6 +5,10 @@ import { SleeperClient, type FetchJson } from '../src/server/sleeper';
 import { EspnClient } from '../src/server/espn';
 import { createApp } from '../src/server/app';
 import type { SmsVerifier } from '../src/server/sms';
+import type { PushSender } from '../src/server/push';
+import type { AlertService } from '../src/server/alerts';
+import type { GifSearch } from '../src/server/gifs';
+import type { AlertPayload } from '../src/shared/alerts';
 
 /** A tiny fake of the Sleeper API: 24 players, a Sleeper league, and week stats. */
 function fakeSleeper() {
@@ -191,7 +195,34 @@ function fakeSms() {
   return { sms, sent };
 }
 
-async function setup(nowIso = '2026-12-17T12:00:00Z', extra: { sms?: SmsVerifier | null } = {}) {
+/** Phone alerts that never leave the test. Endpoints in `gone` answer like an uninstalled app. */
+function fakePush() {
+  const sent: { endpoint: string; payload: AlertPayload }[] = [];
+  const gone = new Set<string>();
+  const push: PushSender = {
+    publicKey: async () => 'BTestPublicKey',
+    send: async (t, payload) => {
+      if (gone.has(t.endpoint)) return 'gone';
+      sent.push({ endpoint: t.endpoint, payload: JSON.parse(payload) as AlertPayload });
+      return 'ok';
+    },
+  };
+  /** Alerts sent to one phone since the last call. */
+  const take = (endpoint: string) => {
+    const mine = sent.filter((x) => x.endpoint === endpoint).map((x) => x.payload);
+    for (let i = sent.length - 1; i >= 0; i--) if (sent[i]!.endpoint === endpoint) sent.splice(i, 1);
+    return mine;
+  };
+  return { push, sent, gone, take };
+}
+
+const settle = (app: { locals: Record<string, unknown> }) => (app.locals.alerts as AlertService).settle();
+const subscription = (name: string) => ({ endpoint: `https://push.example.com/${name}`, keys: { p256dh: 'p'.repeat(40), auth: 'a'.repeat(16) } });
+
+async function setup(
+  nowIso = '2026-12-17T12:00:00Z',
+  extra: { sms?: SmsVerifier | null; push?: PushSender | null; gifs?: GifSearch | null; cronSecret?: string | null } = {},
+) {
   const db = await freshDatabase();
   open.push(db);
   const fake = fakeSleeper();
@@ -199,7 +230,16 @@ async function setup(nowIso = '2026-12-17T12:00:00Z', extra: { sms?: SmsVerifier
   let now = new Date(nowIso);
   const sleeper = new SleeperClient(db, 'https://api.sleeper.app/v1', fake.fetchJson, () => now.getTime());
   const espn = new EspnClient(db, 'https://site.api.espn.com/apis', espnFake.fetchJson, () => now.getTime());
-  const app = createApp({ db, sleeper, espn, now: () => now, sms: extra.sms ?? null });
+  const app = createApp({
+    db,
+    sleeper,
+    espn,
+    now: () => now,
+    sms: extra.sms ?? null,
+    push: extra.push ?? null,
+    gifs: extra.gifs ?? null,
+    cronSecret: extra.cronSecret ?? null,
+  });
   return { app, db, fake, espnFake, setNow: (iso: string) => (now = new Date(iso)) };
 }
 
@@ -1283,5 +1323,211 @@ describe('Mona Lisa API', () => {
     ]);
     await c.get(`/api/leagues/${leagueId}/scores`).expect(200);
     expect(fake.calls.filter((p) => p.startsWith('/stats/'))).toHaveLength(4);
+  });
+
+  it('sends phone alerts: on the clock, chat mentions and polls, and game-day lineup checks', async () => {
+    const { push, take, gone } = fakePush();
+    const { app, espnFake, setNow } = await setup('2026-12-17T12:00:00Z', { push });
+    // Week 16: Chiefs Thursday night, Bills Sunday, Eagles Monday; the Lions are on bye.
+    espnFake.scoreboards['2:16'] = [
+      espnGame('1', '2026-12-25T01:15Z', 'DEN', 'KC'),
+      espnGame('2', '2026-12-27T18:00Z', 'NE', 'BUF'),
+      espnGame('3', '2026-12-29T01:15Z', 'DAL', 'PHI'),
+    ];
+    const c = request.agent(app);
+    const m = request.agent(app);
+    // Alerts belong to accounts.
+    await c.post('/api/push/subscribe').send(subscription('c')).expect(401);
+    await c.post('/api/account/signup').send({ username: 'Leo', pin: '1503' }).expect(201);
+    await m.post('/api/account/signup').send({ username: 'Lisa', pin: '0000' }).expect(201);
+    const { leagueId } = (
+      await c.post('/api/leagues').send({ name: 'Gallery', season: 2026, maxTeams: 2, team: { name: 'Easels', managerName: 'Leo' } }).expect(201)
+    ).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    await c.patch(base).send({ benchSlots: 1, waivers: { mode: 'open' } }).expect(200);
+    await m.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => !t.isCommissioner)!.id;
+
+    let status = (await c.get('/api/push').expect(200)).body;
+    expect(status).toMatchObject({ publicKey: 'BTestPublicKey', devices: 0, thisDevice: false, prefs: { draft: true, chat: false } });
+    await c.post('/api/push/subscribe').send({ endpoint: 'http://not-secure', keys: subscription('c').keys }).expect(400);
+    status = (await c.post('/api/push/subscribe').send(subscription('c')).expect(200)).body;
+    expect(status).toMatchObject({ devices: 1, thisDevice: true });
+    await m.post('/api/push/subscribe').send(subscription('m')).expect(200);
+    const ce = subscription('c').endpoint;
+    const me = subscription('m').endpoint;
+
+    expect((await c.post('/api/push/test').expect(200)).body.sent).toBe(1);
+    expect(take(ce)[0]!.title).toMatch(/alerts are on/);
+
+    // The draft starts: the first pick hears they're up, everyone else that it's on.
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    await settle(app);
+    expect(take(ce)).toMatchObject([{ title: 'Gallery: the draft is on, and you pick first!', url: `/l/${leagueId}/draft` }]);
+    expect(take(me)).toMatchObject([{ title: 'Gallery: the draft is on 🏈' }]);
+
+    // Each pick alerts the next team once, however often the board is polled.
+    await c.post(`${base}/draft/pick`).send({ playerId: 'QB1' }).expect(200);
+    for (let i = 0; i < 3; i++) await c.get(`${base}/draft`).expect(200);
+    await settle(app);
+    expect(take(me)).toMatchObject([{ title: 'You’re on the clock in Gallery', body: 'Round 1, pick 2.' }]);
+    expect(take(ce)).toEqual([]);
+    // M picks twice in a row (snake): one alert for pick 3 too.
+    await m.post(`${base}/draft/pick`).send({ playerId: 'QB2' }).expect(200);
+    await settle(app);
+    expect(take(me)).toMatchObject([{ body: 'Round 2, pick 3.' }]);
+    // Turning draft alerts off stops them.
+    expect((await c.patch('/api/push/prefs').send({ draft: false }).expect(200)).body.prefs.draft).toBe(false);
+    const rest: [request.Agent, string][] = [[m, 'RB2'], [c, 'K1'], [c, 'PHI'], [m, 'WR2'], [m, 'TE2'], [c, 'DET'], [c, 'K2'], [m, 'K3']];
+    for (const [agent, playerId] of rest) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    await settle(app);
+    expect(take(ce)).toEqual([]);
+    take(me);
+
+    // Chat: an @mention reaches the team mentioned; a poll reaches everyone; plain chat only if wanted.
+    await m.post(`${base}/chat`).send({ body: `<@${C}> nice reach on a kicker` }).expect(201);
+    await settle(app);
+    expect(take(ce)).toMatchObject([{ title: 'Sfumato mentioned you in Gallery', body: '@Easels nice reach on a kicker' }]);
+    await m.post(`${base}/chat`).send({ body: 'Plain message' }).expect(201);
+    await settle(app);
+    expect(take(ce)).toEqual([]);
+    await c.patch('/api/push/prefs').send({ chat: true }).expect(200);
+    await m.post(`${base}/chat`).send({ body: 'Now you hear me' }).expect(201);
+    await m.post(`${base}/chat`).send({ body: 'Best name?', poll: ['Easels', 'Sfumato'] }).expect(201);
+    await settle(app);
+    expect(take(ce).map((a) => a.title)).toEqual(['Sfumato · Gallery', '📊 Sfumato started a poll in Gallery']);
+    expect(take(me)).toEqual([]); // nobody hears their own messages
+
+    // Game day: the Lions are on bye but start for C. The daily run sends one lineup check.
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'PHI', 'DET'] }).expect(200);
+    await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'RB2', 'WR2', 'TE2'] }).expect(200);
+    await request(app).get('/api/cron/daily').expect(200); // more than a day before kickoff: nothing yet
+    await settle(app);
+    expect(take(ce)).toEqual([]);
+    setNow('2026-12-24T15:00:00Z');
+    const run = (await request(app).get('/api/cron/daily').expect(200)).body;
+    expect(run).toMatchObject({ lineupAlerts: 1 });
+    expect(take(ce)).toMatchObject([
+      {
+        title: expect.stringMatching(/^Lineup check: Week 16 kicks off 8:15 PM EST$/),
+        body: 'DET Defense’s team doesn’t play this week. Kicker 2 is ready on your bench.',
+        url: `/l/${leagueId}/team/${C}`,
+      },
+    ]);
+    expect(take(me)).toEqual([]);
+    // Once an hour without a cron secret, and each alert only once.
+    expect((await request(app).get('/api/cron/daily').expect(200)).body.skipped).toBeTruthy();
+    setNow('2026-12-24T16:30:00Z');
+    expect((await request(app).get('/api/cron/daily').expect(200)).body.lineupAlerts).toBe(0);
+
+    // A phone that dropped alerts is forgotten.
+    gone.add(me);
+    await c.post(`${base}/chat`).send({ body: `<@${M}> see you Thursday` }).expect(201);
+    await settle(app);
+    expect((await m.get('/api/push').expect(200)).body.devices).toBe(0);
+    await c.post('/api/push/unsubscribe').send({ endpoint: ce }).expect(200);
+    expect((await c.get('/api/push').expect(200)).body.devices).toBe(0);
+  });
+
+  it('protects the daily alerts run with CRON_SECRET when it is set', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z', { push: fakePush().push, cronSecret: 's3cret' });
+    await request(app).get('/api/cron/daily').expect(401);
+    await request(app).get('/api/cron/daily').set('authorization', 'Bearer s3cret').expect(200);
+  });
+
+  it('runs chat polls, @mentions and GIFs', async () => {
+    const searches: string[] = [];
+    const gifs: GifSearch = {
+      search: async (q) => {
+        searches.push(q);
+        return { gifs: [{ id: 'g1', url: 'https://media1.giphy.com/media/g1/200w.gif', previewUrl: 'https://media1.giphy.com/media/g1/100w.gif', width: 200, height: 150, title: 'Touchdown' }] };
+      },
+    };
+    const { app } = await setup('2026-12-17T12:00:00Z', { gifs });
+    const c = request.agent(app);
+    const { leagueId, teamId: C } = (await c.post('/api/leagues').send({ name: 'L', season: 2026, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const m = request.agent(app);
+    await m.post(`/api/join/${(await c.get(base)).body.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const M = (await m.get(base)).body.myTeamId;
+
+    // GIFs: search through the server, post only GIPHY images.
+    await request(app).get('/api/gifs?q=td').expect(401);
+    expect((await m.get('/api/gifs?q=touchdown').expect(200)).body.gifs[0].id).toBe('g1');
+    expect(searches).toEqual(['touchdown']);
+    const gif = { id: 'g1', url: 'https://media1.giphy.com/media/g1/200w.gif', width: 200, height: 150, title: 'Touchdown' };
+    await m.post(`${base}/chat`).send({ gif: { ...gif, url: 'https://evil.example.com/x.gif' } }).expect(400);
+    let chat = (await m.post(`${base}/chat`).send({ gif }).expect(201)).body;
+    expect(chat.gifs).toBe(true);
+    expect(chat.messages[0]).toMatchObject({ teamId: M, body: '', gif, poll: null });
+
+    // Polls: 2–6 different choices; one vote per team, changeable, tap again to take it back.
+    await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us'] }).expect(400);
+    await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us', 'us '] }).expect(400);
+    await c.post(`${base}/chat`).send({ body: '', poll: ['A', 'B'] }).expect(400);
+    chat = (await c.post(`${base}/chat`).send({ body: `Who wins, <@${M}>?`, poll: ['Us', 'Them', ''] }).expect(201)).body;
+    const poll = chat.messages[1];
+    expect(poll.poll).toEqual({ options: ['Us', 'Them'], votes: {} });
+    await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 5 }).expect(400);
+    await m.post(`${base}/chat/${chat.messages[0].id}/vote`).send({ choice: 0 }).expect(404);
+    await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 0 }).expect(200);
+    await c.post(`${base}/chat/${poll.id}/vote`).send({ choice: 0 }).expect(200);
+    chat = (await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 1 }).expect(200)).body;
+    expect(chat.messages[1].poll.votes).toEqual({ 0: [C], 1: [M] });
+    chat = (await m.post(`${base}/chat/${poll.id}/vote`).send({ choice: 1 }).expect(200)).body;
+    expect(chat.messages[1].poll.votes).toEqual({ 0: [C] });
+    // Without GIPHY set up, there's no GIF search.
+    const plain = await setup();
+    const p = request.agent(plain.app);
+    const l2 = (await p.post('/api/leagues').send({ name: 'L2', season: 2026, team: commish }).expect(201)).body;
+    expect((await p.get(`/api/leagues/${l2.leagueId}/chat`).expect(200)).body.gifs).toBe(false);
+    await p.get('/api/gifs?q=x').expect(503);
+    await p.post(`/api/leagues/${l2.leagueId}/chat`).send({ gif }).expect(400);
+  });
+
+  it('recaps a week: top score, MVP, bench blunder, closest race', async () => {
+    const { app, setNow } = await setup();
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Gallery', season: 2026, maxTeams: 2, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 1, waivers: { mode: 'open' } }).expect(200);
+    const m = request.agent(app);
+    await m.post(`/api/join/${(await c.get(base)).body.inviteCode}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M = teams.find((t) => !t.isCommissioner)!.id;
+    await c.get(`${base}/recap`).expect(409); // nothing has started
+    await c.post(`${base}/draft/order`).send({ order: [C, M] }).expect(200);
+    await c.post(`${base}/draft/start`).expect(200);
+    const picks: [request.Agent, string][] = [
+      [c, 'QB1'], [m, 'QB2'], [m, 'WR2'], [c, 'RB1'], [c, 'K1'], [m, 'RB2'], [m, 'TE2'], [c, 'KC'], [c, 'TE1'], [m, 'K3'],
+    ];
+    for (const [agent, playerId] of picks) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    // C benches RB1 (10 points) for a kicker who scores nothing.
+    await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'KC', 'TE1'] }).expect(200);
+    await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'WR2', 'RB2', 'TE2'] }).expect(200);
+
+    setNow('2026-12-26T12:00:00Z');
+    const recap = (await c.get(`${base}/recap`).expect(200)).body;
+    expect(recap).toMatchObject({
+      week: 16,
+      leagueName: 'Gallery',
+      final: false,
+      weeks: [{ week: 16 }],
+      teams: [
+        { teamId: C, points: 22, rank: 1, prevRank: null },
+        { teamId: M, points: 10, rank: 2, prevRank: null },
+      ],
+      mvp: { teamId: C, playerId: 'QB1', points: 22 },
+      benchBlunder: { teamId: C, benchId: 'RB1', benchPoints: 10, starterId: 'K1', starterPoints: 0 },
+      closest: { teamIds: [C, M], gap: 12 },
+      riser: null,
+    });
+    expect(recap.players.QB1.name).toBeTruthy();
+    await c.get(`${base}/recap?week=17`).expect(400);
   });
 });

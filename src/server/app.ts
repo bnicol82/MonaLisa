@@ -22,6 +22,11 @@ import {
 } from './auth.js';
 import { AccountService } from './accounts.js';
 import { twilioVerifyFromEnv, type SmsVerifier } from './sms.js';
+import { webPushSender, type PushSender } from './push.js';
+import { AlertService } from './alerts.js';
+import { giphyFromEnv, type GifSearch } from './gifs.js';
+import { ALERT_KINDS } from '../shared/alerts.js';
+import { mentionsAsText } from '../shared/chat.js';
 import { PHONE_HINT, accountPinProblem, maskPhone, normalizePhone, usernameKey, usernameProblem } from '../shared/account.js';
 import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots } from '../shared/rules.js';
 import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks.js';
@@ -38,6 +43,12 @@ export interface AppOptions {
   clientDir?: string | null;
   /** Texted codes for PIN resets; defaults to Twilio Verify when its variables are set, else off. */
   sms?: SmsVerifier | null;
+  /** Phone alerts; defaults to web push with keys kept in the database. null = off. */
+  push?: PushSender | null;
+  /** GIF search for chat; defaults to GIPHY when GIPHY_API_KEY is set, else off. */
+  gifs?: GifSearch | null;
+  /** Protects the daily alerts run (Vercel sends it as a bearer token). Defaults to CRON_SECRET. */
+  cronSecret?: string | null;
 }
 
 const pin = z.string().trim().min(4, 'PIN must be at least 4 characters.').max(64);
@@ -113,6 +124,9 @@ export function createApp(opts: AppOptions) {
   const accounts = new AccountService(db, service);
   const sms = opts.sms === undefined ? twilioVerifyFromEnv() : opts.sms;
   const secure = opts.secureCookies ?? false;
+  const alerts = new AlertService(db, service, opts.push === undefined ? webPushSender(db) : opts.push, now);
+  const gifs = opts.gifs === undefined ? giphyFromEnv() : opts.gifs;
+  const cronSecret = opts.cronSecret === undefined ? (process.env.CRON_SECRET ?? null) : opts.cronSecret;
 
   const app = express();
   app.disable('x-powered-by');
@@ -131,7 +145,33 @@ export function createApp(opts: AppOptions) {
     if (actor.teamId == null) throw unauthorized();
     return actor;
   };
-  const detail = async (req: Request, leagueId: string) => service.leagueDetail(leagueId, await myTeam(req, leagueId));
+  const detail = async (req: Request, leagueId: string) => {
+    const d = await service.leagueDetail(leagueId, await myTeam(req, leagueId));
+    alerts.waivers(leagueId, d.waivers);
+    return d;
+  };
+  /** The draft board, and an alert for whoever is on the clock. */
+  const draftOut = async (leagueId: string) => {
+    const state = await service.draftState(leagueId);
+    alerts.draft(leagueId, state);
+    return state;
+  };
+  /** The waiver board, and an alert for whoever's turn it is. */
+  const waiversOut = async (leagueId: string) => {
+    const state = await service.waiverState(leagueId);
+    const p = state.period;
+    if (p) {
+      alerts.waivers(leagueId, {
+        mode: state.mode,
+        open: p.closedAt == null,
+        week: p.week,
+        onClockTeamId: p.onClockTeamId,
+        turn: p.closedAt == null ? p.turn : null,
+        nextOpenAt: state.nextOpenAt,
+      });
+    }
+    return state;
+  };
 
   // ------------------------------------------------------------------ meta
 
@@ -546,7 +586,7 @@ export function createApp(opts: AppOptions) {
   // ------------------------------------------------------------------ draft
 
   api.get('/leagues/:id/draft', async (req, res) => {
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/order', async (req, res) => {
@@ -558,48 +598,48 @@ export function createApp(opts: AppOptions) {
 
   api.post('/leagues/:id/draft/start', async (req, res) => {
     await service.startDraft(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/pick', async (req, res) => {
     const body = parse(z.object({ playerId: z.string().min(1), pickNo: z.number().int().positive().optional() }), req.body);
     await service.makePick(req.params.id, await requireMember(req, req.params.id), body.playerId, body.pickNo);
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/undo', async (req, res) => {
     await service.undoPick(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/clock', async (req, res) => {
     const body = parse(z.object({ pickSeconds: z.number().int().nullable() }), req.body);
     await service.setPickClock(req.params.id, await requireMember(req, req.params.id), body.pickSeconds);
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/schedule', async (req, res) => {
     const body = parse(z.object({ at: z.string().max(64).nullable() }), req.body);
     await service.scheduleDraft(req.params.id, await requireMember(req, req.params.id), body.at);
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/window', async (req, res) => {
     const window = z.object({ dayStartHour: z.number().int().min(0).max(24), dayEndHour: z.number().int().min(0).max(24), timeZone: z.string().max(64) });
     const body = parse(z.object({ window: window.nullable() }), req.body);
     await service.setDraftWindow(req.params.id, await requireMember(req, req.params.id), body.window);
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/pause', async (req, res) => {
     const body = parse(z.object({ paused: z.boolean() }), req.body);
     await service.pauseDraft(req.params.id, await requireMember(req, req.params.id), body.paused);
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   api.post('/leagues/:id/draft/reset', async (req, res) => {
     await service.resetDraft(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.draftState(req.params.id));
+    res.json(await draftOut(req.params.id));
   });
 
   // --------------------------------------------------- players & moves
@@ -667,22 +707,22 @@ export function createApp(opts: AppOptions) {
   // ------------------------------------------------------------------ waivers
 
   api.get('/leagues/:id/waivers', async (req, res) => {
-    res.json(await service.waiverState(req.params.id));
+    res.json(await waiversOut(req.params.id));
   });
 
   api.post('/leagues/:id/waivers/pass', async (req, res) => {
     await service.waiverPass(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.waiverState(req.params.id));
+    res.json(await waiversOut(req.params.id));
   });
 
   api.post('/leagues/:id/waivers/open', async (req, res) => {
     await service.openWaivers(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.waiverState(req.params.id));
+    res.json(await waiversOut(req.params.id));
   });
 
   api.post('/leagues/:id/waivers/close', async (req, res) => {
     await service.closeWaivers(req.params.id, await requireMember(req, req.params.id));
-    res.json(await service.waiverState(req.params.id));
+    res.json(await waiversOut(req.params.id));
   });
 
   api.get('/leagues/:id/transactions', async (req, res) => {
@@ -694,25 +734,68 @@ export function createApp(opts: AppOptions) {
   api.get('/leagues/:id/chat', async (req, res) => {
     await requireMember(req, req.params.id);
     const limit = req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined;
-    res.json(await service.chat(req.params.id, limit));
+    res.json(await service.chat(req.params.id, limit, gifs != null));
+  });
+
+  const gifBody = z.object({
+    id: z.string().max(64),
+    url: z.string().max(500),
+    width: z.number().int().min(1).max(2000),
+    height: z.number().int().min(1).max(2000),
+    title: z.string().max(300).default(''),
   });
 
   api.post('/leagues/:id/chat', async (req, res) => {
-    const body = parse(z.object({ body: z.string() }), req.body);
-    await service.postChat(req.params.id, await requireMember(req, req.params.id), body.body);
-    res.status(201).json(await service.chat(req.params.id));
+    const body = parse(
+      z.object({
+        body: z.string().max(2000).default(''),
+        gif: gifBody.nullable().optional(),
+        poll: z.array(z.string().max(200)).max(10).nullable().optional(),
+      }),
+      req.body,
+    );
+    const actor = await requireMember(req, req.params.id);
+    if (body.gif && !gifs) throw badRequest('GIFs aren’t set up on this server.');
+    const posted = await service.postChat(req.params.id, actor, body.body, { gif: body.gif, poll: body.poll });
+    const teams = await service.teams(req.params.id);
+    const name = (id: number) => teams.find((t) => t.id === id)?.name;
+    const text = mentionsAsText(body.body.trim(), name) || (body.gif ? 'sent a GIF' : '');
+    alerts.chat(req.params.id, {
+      id: posted.id,
+      authorTeamId: actor.teamId!,
+      author: name(actor.teamId!) ?? 'Someone',
+      text,
+      mentions: posted.mentions,
+      poll: Boolean(body.poll),
+    });
+    res.status(201).json(await service.chat(req.params.id, undefined, gifs != null));
+  });
+
+  api.post('/leagues/:id/chat/:messageId/vote', async (req, res) => {
+    const body = parse(z.object({ choice: z.number().int().min(0).max(20) }), req.body);
+    const actor = await requireMember(req, req.params.id);
+    await service.votePoll(req.params.id, actor, intParam(req.params.messageId, 'message'), body.choice);
+    res.json(await service.chat(req.params.id, undefined, gifs != null));
+  });
+
+  api.get('/gifs', async (req, res) => {
+    if ((await sessionLeagueIds(db, req)).length === 0) throw unauthorized();
+    if (!gifs) throw new HttpError(503, 'GIFs aren’t set up on this server.');
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    res.set('cache-control', 'private, max-age=300');
+    res.json(await gifs.search(q));
   });
 
   api.post('/leagues/:id/chat/:messageId/reactions', async (req, res) => {
     const body = parse(z.object({ emoji: z.string() }), req.body);
     const actor = await requireMember(req, req.params.id);
     await service.reactToChat(req.params.id, actor, intParam(req.params.messageId, 'message'), body.emoji);
-    res.json(await service.chat(req.params.id));
+    res.json(await service.chat(req.params.id, undefined, gifs != null));
   });
 
   api.delete('/leagues/:id/chat/:messageId', async (req, res) => {
     await service.deleteChat(req.params.id, await requireMember(req, req.params.id), intParam(req.params.messageId, 'message'));
-    res.json(await service.chat(req.params.id));
+    res.json(await service.chat(req.params.id, undefined, gifs != null));
   });
 
   // ---------------------------------------------------------------- scores
@@ -726,9 +809,76 @@ export function createApp(opts: AppOptions) {
     res.json(await service.live(req.params.id, week));
   });
 
+  api.get('/leagues/:id/recap', async (req, res) => {
+    const week = typeof req.query.week === 'string' && req.query.week ? intParam(req.query.week, 'week') : undefined;
+    res.json(await service.recap(req.params.id, week));
+  });
+
+  // ------------------------------------------------------------ phone alerts
+
+  const endpoint = z.string().min(10).max(1000);
+
+  api.get('/push', async (req, res) => {
+    const accountId = (await requireAccount(req)).id;
+    const ep = typeof req.query.endpoint === 'string' && req.query.endpoint ? req.query.endpoint : null;
+    res.json(await alerts.status(accountId, ep));
+  });
+
+  api.post('/push/subscribe', async (req, res) => {
+    const accountId = (await requireAccount(req)).id;
+    const body = parse(
+      z.object({ endpoint, keys: z.object({ p256dh: z.string().min(10).max(200), auth: z.string().min(4).max(100) }) }),
+      req.body,
+    );
+    await alerts.subscribe(accountId, { endpoint: body.endpoint, p256dh: body.keys.p256dh, auth: body.keys.auth });
+    res.json(await alerts.status(accountId, body.endpoint));
+  });
+
+  api.post('/push/unsubscribe', async (req, res) => {
+    const body = parse(z.object({ endpoint }), req.body);
+    const accountId = await sessionAccountId(db, req);
+    await alerts.unsubscribe(accountId, body.endpoint);
+    res.json({ ok: true });
+  });
+
+  api.patch('/push/prefs', async (req, res) => {
+    const accountId = (await requireAccount(req)).id;
+    const shape = Object.fromEntries(ALERT_KINDS.map((k) => [k.id, z.boolean().optional()]));
+    const prefs = await alerts.setPrefs(accountId, parse(z.object(shape), req.body));
+    res.json({ prefs });
+  });
+
+  api.post('/push/test', async (req, res) => {
+    const accountId = (await requireAccount(req)).id;
+    res.json({ sent: await alerts.test(accountId) });
+  });
+
+  /**
+   * The daily alerts run (vercel cron). With CRON_SECRET set it needs that secret; without it,
+   * anyone may call it but it runs at most once an hour (every alert is sent once anyway).
+   */
+  api.get('/cron/daily', async (req, res) => {
+    if (cronSecret) {
+      if (req.get('authorization') !== `Bearer ${cronSecret}`) throw unauthorized('Not allowed.');
+    } else {
+      const hour = now().toISOString().slice(0, 13);
+      const claimed = await db.query(
+        `INSERT INTO app_settings (key, value) VALUES ('cron:last', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE app_settings.value <> EXCLUDED.value RETURNING key`,
+        [hour],
+      );
+      if (claimed.length === 0) {
+        res.json({ skipped: 'Already ran this hour.' });
+        return;
+      }
+    }
+    res.json(await alerts.daily());
+  });
+
   api.use((_req, _res, next) => next(notFound('Unknown API route.')));
 
   app.use('/api', api);
+  app.locals.alerts = alerts;
 
   // --------------------------------------------------------- web client
   const clientDir = opts.clientDir;
