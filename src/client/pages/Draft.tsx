@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Dices, Moon, Pause, Play, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Dices, Moon, Pause, Play, Printer, RotateCcw, Settings2, Share2, Undo2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -21,7 +21,7 @@ import { PickCallout, speakPick, type AnnouncedPick } from '../components/PickAn
 import { pickAnnouncement } from '../../shared/announce';
 import { QueueList, QueueStar, useDraftQueue } from '../components/DraftQueue';
 import { DraftReportCard } from '../components/DraftReportCard';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 type View = 'players' | 'queue' | 'board' | 'rosters' | 'grades';
 
@@ -556,7 +556,14 @@ export function DraftPage() {
       )}
 
       {view === 'board' && (
-        <Card>
+        <Card
+          title="Draft board"
+          actions={
+            <Link className="btn btn-ghost btn-small" to={`/l/${league.id}/boards?view=draft`}>
+              <Printer size={15} /> Print or save
+            </Link>
+          }
+        >
           <div className="board-wrap">
             <div className="board" style={{ gridTemplateColumns: `28px repeat(${teams}, 104px)` }}>
               <span />

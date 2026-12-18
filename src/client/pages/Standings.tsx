@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Camera, ListOrdered, Share2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ListOrdered, Printer, Share2 } from 'lucide-react';
 import { useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
@@ -59,6 +59,16 @@ export function StandingsPage() {
       >
         <Leaderboard league={league} data={data} teamById={teamById} ranked={anyPoints} />
       </Card>
+      {league.draftStatus === 'complete' && (
+        <div className="row" style={{ gap: 8 }}>
+          <Link className="btn btn-ghost btn-small grow" to={`/l/${league.id}/boards?view=standings`}>
+            <Printer size={15} /> Standings picture
+          </Link>
+          <Link className="btn btn-ghost btn-small grow" to={`/l/${league.id}/boards?view=rosters`}>
+            <Printer size={15} /> All rosters board
+          </Link>
+        </div>
+      )}
 
       {lockedWeeks.length > 0 && (
         <button className="btn btn-gold btn-block recap-open" onClick={() => setRecapOpen(true)}>

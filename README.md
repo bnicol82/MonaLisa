@@ -113,6 +113,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
   veto any trade under review. Trades whose players have moved, don't fit the rosters, or are in a game under way
   are refused. Managers get a phone alert for offers, reviews and results, and the menu shows a badge when a trade
   is waiting on you.
+- **Print & share boards** (league menu, *Print or save* on the draft board, or the buttons under the leaderboard):
+  the **draft board**, an **all-rosters board** laid out like it (every team's starters for the week being set, then
+  the bench, with how each player was added and his points as a starter; eliminated players greyed out), and the
+  **standings** (points each week, players alive, total and points back). Each comes in **Paper** (for printing) or
+  **Night** (for group chats) and can be shared as a picture, saved, or printed on one page. Tap a board to see it
+  full size.
 - **Trophy room** (league menu): this season's champion (or leader so far), top scorer, best single game and highest
   week, and a list of past champions. The commissioner can add older seasons by hand. When the season is over,
   **Start the next season** makes a new league with the same name, teams, managers (accounts and PINs) and settings,

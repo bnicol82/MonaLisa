@@ -13,6 +13,7 @@ import { PlayoffsPage } from './pages/Playoffs';
 import { ChatPage } from './pages/Chat';
 import { TradesPage } from './pages/Trades';
 import { HistoryPage } from './pages/History';
+import { BoardsPage } from './pages/Boards';
 import { SettingsPage } from './pages/Settings';
 import { RulesPage } from './pages/Rules';
 import { ProfilePage } from './pages/Profile';
@@ -47,6 +48,7 @@ export function App() {
             <Route path="chat" element={<ChatPage />} />
             <Route path="trades" element={<TradesPage />} />
             <Route path="history" element={<HistoryPage />} />
+            <Route path="boards" element={<BoardsPage />} />
             <Route path="activity" element={<Navigate to="../chat" replace />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="rules" element={<RulesPage />} />
