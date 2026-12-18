@@ -4490,3 +4490,113 @@ button.news-sum {
   flex: 1 1 170px;
   min-width: 0;
 }
+
+/* Draft-night pick announcements */
+.announce-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--nav-h) + var(--safe-b) + 12px);
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+.announce {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  width: min(440px, 100%);
+  padding: 14px 16px 16px;
+  border-radius: var(--radius);
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(141, 123, 255, 0.28), transparent 60%),
+    radial-gradient(90% 80% at 0% 100%, rgba(255, 93, 115, 0.22), transparent 60%),
+    var(--surface-2);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.7);
+  animation: announce-in 0.45s var(--ease) both;
+  cursor: pointer;
+}
+.announce.mine {
+  border-color: rgba(255, 201, 77, 0.6);
+}
+@keyframes announce-in {
+  from { transform: translateY(24px) scale(0.97); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.announce-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.announce-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: var(--grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.announce-lead {
+  margin: 8px 0 6px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.announce-team {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.announce-team strong {
+  color: var(--text);
+}
+.announce-player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.announce-name {
+  font-family: var(--display);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+.announce-detail {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+.announce-tag {
+  margin-top: 6px;
+  display: inline-block;
+}
+.announce-timer {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: var(--grad);
+  transform-origin: left;
+  animation: announce-timer linear forwards;
+}
+@keyframes announce-timer {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .announce { animation: none; }
+}
