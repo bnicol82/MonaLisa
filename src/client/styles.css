@@ -6064,3 +6064,46 @@ button.news-sum {
     animation: none;
   }
 }
+
+/* The draft recap post in chat. */
+.draft-recap-post {
+  min-width: 250px;
+  max-width: 320px;
+}
+.draft-recap-grades {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+.draft-recap-grades li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+  min-width: 0;
+}
+.draft-recap-grades li.me .grow {
+  font-weight: 800;
+}
+.draft-recap-grades .rank {
+  width: 14px;
+  flex: none;
+  text-align: center;
+  font-weight: 800;
+  color: var(--faint);
+  font-size: 12px;
+}
+.report-grade.sm {
+  width: 32px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.draft-recap-value small {
+  color: var(--mint) !important;
+}
+.draft-recap-value.reach small {
+  color: var(--coral) !important;
+}

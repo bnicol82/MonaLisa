@@ -363,6 +363,7 @@ export class AlertService {
           this.draft(l.id, await this.service.draftState(l.id));
         }
         if (l.draft_status === 'complete') {
+          await this.service.postDraftRecap(l.id);
           await this.service.settleTrades(l.id);
           this.waivers(l.id, await this.service.waiverSummary(await this.service.league(l.id)));
           lineupAlerts += await this.lineups(l.id);

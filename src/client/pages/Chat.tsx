@@ -13,6 +13,7 @@ import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
 import { MentionSuggestions, MessageText, PollCard } from '../components/ChatExtras';
 import { AwardsPost } from '../components/AwardsPost';
+import { DraftRecapPost } from '../components/DraftRecapPost';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
@@ -178,7 +179,7 @@ export function ChatPage() {
             <div className={`msg ${mine ? 'mine' : ''} ${big ? 'big' : ''} ${joinsPrev ? 'joined' : ''}`}>
               {!mine && (
                 <span className="avatar-slot">
-                  {m.awards ? (
+                  {m.awards || m.draftRecap ? (
                     <span className="avatar-initials avatar-emoji" style={{ width: 30, height: 30, fontSize: 17, background: 'linear-gradient(135deg, #ffc94d, #ff7a59)' }}>
                       🎨
                     </span>
@@ -188,14 +189,16 @@ export function ChatPage() {
                 </span>
               )}
               <div className="bubble-wrap">
-                {!mine && !joinsPrev && <span className="msg-author">{m.awards ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>}
+                {!mine && !joinsPrev && <span className="msg-author">{m.awards || m.draftRecap ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>}
                 <div
-                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards ? 'has-poll' : ''}`}
+                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards || m.draftRecap ? 'has-poll' : ''}`}
                   onClick={() => setPicker(picker === m.id ? null : m.id)}
                   title="Tap to react"
                 >
                   {m.awards ? (
                     <AwardsPost league={league} recap={m.awards} teamById={teamById} />
+                  ) : m.draftRecap ? (
+                    <DraftRecapPost league={league} report={m.draftRecap} teamById={teamById} />
                   ) : m.poll ? (
                     <PollCard message={m} teamById={teamById} myTeamId={league.myTeamId} busy={react.busy} onVote={(c) => void vote(m.id, c)} />
                   ) : (

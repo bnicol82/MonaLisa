@@ -256,6 +256,9 @@ CREATE TABLE IF NOT EXISTS chat_poll_votes (
 
 -- The draft report card, worked out once when the draft is over (JSON).
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_report_json TEXT;
+-- When the draft recap went up in chat (cleared if the draft is undone or reset).
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_recap_at TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS draft_json TEXT;
 
 -- Trades. trade_mode on the league: off, open, commissioner (NULL = commissioner) or vote.
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS trade_mode TEXT;

@@ -150,6 +150,7 @@ export interface LeagueRow {
   draft_at: string | null;
   draft_window_json: string | null;
   draft_report_json: string | null;
+  draft_recap_at: string | null;
   trade_mode: string | null;
   previous_league_id: string | null;
 }
@@ -1752,7 +1753,7 @@ export class LeagueService {
       );
       // The team gets a full clock back (still frozen if the draft is paused).
       await q.query(
-        `UPDATE leagues SET draft_status = 'drafting', pick_started_at = $1, draft_report_json = NULL,
+        `UPDATE leagues SET draft_status = 'drafting', pick_started_at = $1, draft_report_json = NULL, draft_recap_at = NULL,
            draft_paused_at = CASE WHEN draft_paused_at IS NULL THEN NULL ELSE $1 END
          WHERE id = $2`,
         [now, leagueId],
@@ -1845,7 +1846,7 @@ export class LeagueService {
       await q.query('DELETE FROM waiver_periods WHERE league_id = $1', [leagueId]);
       await q.query('DELETE FROM trades WHERE league_id = $1', [leagueId]);
       await q.query(
-        `UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL, draft_report_json = NULL WHERE id = $1`,
+        `UPDATE leagues SET draft_status = 'pre', pick_started_at = NULL, draft_paused_at = NULL, draft_report_json = NULL, draft_recap_at = NULL WHERE id = $1`,
         [leagueId],
       );
     });
@@ -2984,8 +2985,8 @@ export class LeagueService {
 
   async chat(leagueId: string, limit = 150, gifs = false): Promise<ChatResponse> {
     await this.league(leagueId);
-    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null; awards_json: string | null }>(
-      'SELECT id, team_id, body, created_at, gif_json, awards_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null; awards_json: string | null; draft_json: string | null }>(
+      'SELECT id, team_id, body, created_at, gif_json, awards_json, draft_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
       [leagueId, Math.min(Math.max(limit, 1), 300)],
     );
     rows.reverse();
@@ -3036,6 +3037,7 @@ export class LeagueService {
         gif: r.gif_json ? (JSON.parse(r.gif_json) as ChatGif) : null,
         poll: pollFor.get(r.id) ?? null,
         awards: r.awards_json ? (JSON.parse(r.awards_json) as RecapResponse) : null,
+        draftRecap: r.draft_json ? (JSON.parse(r.draft_json) as DraftReport) : null,
       })),
       reactions: CHAT_REACTIONS,
       gifs,
@@ -3312,6 +3314,36 @@ export class LeagueService {
       warnings,
       updatedAt: nowIso(),
     };
+  }
+
+  /**
+   * When the last pick is in, post the draft recap (grades, the steal and the reach) to the league
+   * chat, once. Leagues imported from Sleeper (no picks here) and drafts that ended more than two
+   * days ago get none. Returns whether it posted.
+   */
+  async postDraftRecap(leagueId: string): Promise<boolean> {
+    const league = await this.league(leagueId);
+    if (league.draft_status !== 'complete' || league.draft_recap_at) return false;
+    const last = await one<{ at: string | null }>(this.db, 'SELECT MAX(made_at) AS at FROM draft_picks WHERE league_id = $1', [leagueId]);
+    if (!last?.at || this.now().getTime() - Date.parse(last.at) > 2 * 86_400_000) return false;
+    const claimed = await this.db.query<{ id: string }>(
+      "UPDATE leagues SET draft_recap_at = $1 WHERE id = $2 AND draft_status = 'complete' AND draft_recap_at IS NULL RETURNING id",
+      [nowIso(), leagueId],
+    );
+    if (claimed.length === 0) return false;
+    try {
+      const report = await this.draftReport(leagueId);
+      await this.db.query('INSERT INTO chat_messages (league_id, team_id, body, created_at, draft_json) VALUES ($1, NULL, $2, $3, $4)', [
+        leagueId,
+        '🏈 The draft is in the books',
+        nowIso(),
+        JSON.stringify(report),
+      ]);
+      return true;
+    } catch (err) {
+      await this.db.query('UPDATE leagues SET draft_recap_at = NULL WHERE id = $1', [leagueId]);
+      throw err;
+    }
   }
 
   /**

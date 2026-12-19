@@ -1623,6 +1623,13 @@ describe('Mona Lisa API', () => {
       [c, 'QB1'], [m, 'QB2'], [x, 'QB3'], [x, 'WR3'], [m, 'WR2'], [c, 'RB1'], [c, 'K1'], [m, 'RB2'], [x, 'RB3'], [x, 'TE3'], [m, 'TE2'], [c, 'KC'], [c, 'TE1'], [m, 'K3'], [x, 'K4'],
     ];
     for (const [agent, playerId] of order) await agent.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+    // The last pick is in: the draft recap goes up in chat, once, with every team's grade.
+    await c.get(`${base}/draft`).expect(200);
+    const recaps = (await m.get(`${base}/chat`).expect(200)).body.messages.filter((msg: { draftRecap: unknown }) => msg.draftRecap);
+    expect(recaps).toHaveLength(1);
+    expect(recaps[0]).toMatchObject({ teamId: null, body: '🏈 The draft is in the books' });
+    expect(recaps[0].draftRecap.teams.map((t: { teamId: number }) => t.teamId).sort()).toEqual([C, M, X].sort());
+    expect(recaps[0].draftRecap.teams[0].grade).toMatch(/^[A-D][+-]?$/);
     // C benches RB1 (10 points) for a kicker who scores nothing.
     await c.put(`${base}/teams/${C}/lineup/16`).send({ slots: ['QB1', 'K1', 'KC', 'TE1'] }).expect(200);
     await m.put(`${base}/teams/${M}/lineup/16`).send({ slots: ['QB2', 'WR2', 'RB2', 'TE2'] }).expect(200);

@@ -355,6 +355,9 @@ requests use `HTTPS_PROXY`.
   grouped by NFL game (with byes, not-yet-set playoff games and eliminated players), and the next slate of games
   with who in the league is rooting for each side; games where two teams' players meet are tagged *Showdown*.
   These are estimates, not promises.
+- **Draft recap in chat**: when the last pick is in, Mona Lisa posts the draft's report card to chat: every team's grade
+  and projected points, best first, plus the steal of the draft and the biggest reach, with links to the full report
+  card and the printable draft board. Posted once (again if the draft is reset and redone).
 - **Weekly awards**: once every game of a week is final (at the next daily run, or sooner if anyone opens chat), Mona Lisa posts that week's
   awards there: top team, MVP, most points left on the bench, boom and bust players, lowest score, and alerts for
   teams with no players left alive (or only one) in the playoffs. Tap **Open the recap card** to see or share the

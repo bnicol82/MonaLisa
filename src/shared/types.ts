@@ -450,6 +450,8 @@ export interface ChatMessage {
   poll: ChatPoll | null;
   /** Posted by Mona Lisa when a week's games are final: that week's recap. */
   awards: RecapResponse | null;
+  /** Posted by Mona Lisa when the draft ends: the draft report card. */
+  draftRecap: DraftReport | null;
 }
 
 export interface ChatResponse {

@@ -159,6 +159,8 @@ export function createApp(opts: AppOptions) {
   const draftOut = async (leagueId: string) => {
     const state = await service.draftState(leagueId);
     alerts.draft(leagueId, state);
+    // The last pick is in: the draft recap goes up in chat (once).
+    if (state.status === 'complete') await service.postDraftRecap(leagueId).catch(() => false);
     return state;
   };
   /** The waiver board, and an alert for whoever's turn it is. */
@@ -878,6 +880,7 @@ export function createApp(opts: AppOptions) {
     await requireMember(req, req.params.id);
     const limit = req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined;
     // A week whose games are all final gets its awards posted (once) before the chat loads.
+    await service.postDraftRecap(req.params.id).catch(() => false);
     const week = await service.postWeeklyAwards(req.params.id).catch(() => null);
     if (week != null) alerts.results(req.params.id, week);
     res.json(await service.chat(req.params.id, limit, gifs != null));
