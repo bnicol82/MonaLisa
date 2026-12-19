@@ -452,6 +452,40 @@ export interface ChatMessage {
   awards: RecapResponse | null;
   /** Posted by Mona Lisa when the draft ends: the draft report card. */
   draftRecap: DraftReport | null;
+  /** Posted by Mona Lisa when a team picks up or drops a player. */
+  move: ChatMove | null;
+  /** Posted by Mona Lisa when a team's waiver turn starts, or when the week's waivers are done. */
+  waiverTurn: ChatWaiverTurn | null;
+}
+
+export interface ChatWaiverTurn {
+  week: number;
+  /** The team on the clock (null: this week's waivers are done). */
+  teamId: number | null;
+  /** When its turn runs out. */
+  deadline: string | null;
+  /** When the turn started (the clock's full length is deadline − startedAt). */
+  startedAt: string;
+  /** The team after it, if any. */
+  nextTeamId: number | null;
+  /** 1-based turn number, of `turns`. */
+  turn: number;
+  turns: number;
+  /** Once done: when the next waivers open, if scheduled. */
+  nextOpenAt: string | null;
+  /** The league's waiver time zone, for showing times. */
+  timeZone: string;
+}
+
+/** A pickup or drop, as its chat post shows it (players as they were at the time). */
+export interface ChatMove {
+  /** The transactions row, so the chat doesn't show the same move twice. */
+  txId: number;
+  teamId: number;
+  /** add | drop | add_drop, with a waiver_ or commish_ prefix. */
+  type: string;
+  add: PlayerInfo | null;
+  drop: PlayerInfo | null;
 }
 
 export interface ChatResponse {

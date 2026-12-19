@@ -150,6 +150,8 @@ export function createApp(opts: AppOptions) {
   const detail = async (req: Request, leagueId: string) => {
     const d = await service.leagueDetail(leagueId, await myTeam(req, leagueId));
     alerts.waivers(leagueId, d.waivers);
+    // A waiver turn that started (or timed out) while nobody was in the chat.
+    if (d.waivers.mode === 'waivers' && (d.waivers.open || d.waivers.week != null)) await service.postWaiverTurn(leagueId).catch(() => {});
     // A scheduled draft that started (or is about to) while nobody was in the draft room.
     if (d.draftStatus === 'pre') alerts.draftSoon(leagueId, d.draftAt);
     if (d.draftStatus === 'drafting') void service.draftState(leagueId).then((state) => alerts.draft(leagueId, state)).catch(() => {});
@@ -883,6 +885,7 @@ export function createApp(opts: AppOptions) {
     const limit = req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined;
     // A week whose games are all final gets its awards posted (once) before the chat loads.
     await service.postDraftRecap(req.params.id).catch(() => false);
+    await service.postWaiverTurn(req.params.id).catch(() => {});
     const week = await service.postWeeklyAwards(req.params.id).catch(() => null);
     if (week != null) alerts.results(req.params.id, week);
     res.json(await service.chat(req.params.id, limit, gifs != null));

@@ -5,7 +5,7 @@ import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Empty, ErrorNote, Loading, PlayerLabel, TeamAvatar } from '../components/ui';
 import { useToast } from '../components/Toast';
-import type { ChatMessage, ChatResponse, PlayerInfo } from '../../shared/types';
+import type { ChatMessage, ChatMove, ChatResponse, ChatWaiverTurn, LeagueDetail, TeamSummary, PlayerInfo } from '../../shared/types';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
 import { fmtDay, fmtTime } from '../format';
 import { markSeen } from '../chat-state';
@@ -17,6 +17,9 @@ import { DraftRecapPost } from '../components/DraftRecapPost';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
+import { Link } from 'react-router-dom';
+import { weekLabel } from '../../shared/weeks';
+import { fmtWaiverDate, type WaiverSettings } from '../../shared/waivers';
 
 interface Activity {
   transactions: { id: number; teamId: number; type: string; addPlayerId: string | null; dropPlayerId: string | null; createdAt: string }[];
@@ -49,14 +52,18 @@ export function ChatPage() {
   const teamById = useMemo(() => new Map(league.teams.map((t) => [t.id, t])), [league.teams]);
 
   const feed = useMemo<FeedItem[]>(() => {
+    // Pickups and drops are posted in chat; older ones (and trades) come from the activity feed.
+    const posted = new Set((chat.data?.messages ?? []).flatMap((m) => (m.move ? [m.move.txId] : [])));
     const items: FeedItem[] = [
       ...(chat.data?.messages ?? []).map((msg) => ({ kind: 'msg' as const, at: msg.createdAt, msg })),
-      ...(activity.data?.transactions ?? []).map((tx) => ({ kind: 'tx' as const, at: tx.createdAt, tx })),
+      ...(activity.data?.transactions ?? []).filter((tx) => !posted.has(tx.id)).map((tx) => ({ kind: 'tx' as const, at: tx.createdAt, tx })),
     ];
     return items.sort((a, b) => a.at.localeCompare(b.at));
   }, [chat.data, activity.data]);
 
   const latestId = chat.data?.messages.at(-1)?.id ?? 0;
+  // Only the newest waiver post's clock is still running.
+  const latestWaiverPost = chat.data?.messages.findLast((m) => m.waiverTurn)?.id ?? null;
   useEffect(() => {
     if (latestId) markSeen(league.id, latestId);
   }, [latestId, league.id]);
@@ -166,6 +173,7 @@ export function ChatPage() {
         const m = item.msg;
         const mine = m.teamId != null && m.teamId === league.myTeamId;
         const team = m.teamId != null ? teamById.get(m.teamId) : undefined;
+        const moveTeam = m.move ? teamById.get(m.move.teamId) : undefined;
         const big = !m.gif && !m.poll && ONLY_EMOJI.test(m.body) && [...m.body.replace(/\s/g, '')].length <= 6;
         const reactions = Object.entries(m.reactions);
         const canDelete = mine || league.isCommissioner;
@@ -179,7 +187,9 @@ export function ChatPage() {
             <div className={`msg ${mine ? 'mine' : ''} ${big ? 'big' : ''} ${joinsPrev ? 'joined' : ''}`}>
               {!mine && (
                 <span className="avatar-slot">
-                  {m.awards || m.draftRecap ? (
+                  {m.move ? (
+                    moveTeam && !joinsNext ? <TeamAvatar team={moveTeam} size={30} /> : null
+                  ) : m.awards || m.draftRecap || m.waiverTurn ? (
                     <span className="avatar-initials avatar-emoji" style={{ width: 30, height: 30, fontSize: 17, background: 'linear-gradient(135deg, #ffc94d, #ff7a59)' }}>
                       🎨
                     </span>
@@ -189,13 +199,19 @@ export function ChatPage() {
                 </span>
               )}
               <div className="bubble-wrap">
-                {!mine && !joinsPrev && <span className="msg-author">{m.awards || m.draftRecap ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>}
+                {!mine && !joinsPrev && (
+                  <span className="msg-author">{m.move ? (moveTeam?.name ?? 'Former manager') : m.awards || m.draftRecap || m.waiverTurn ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>
+                )}
                 <div
-                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards || m.draftRecap ? 'has-poll' : ''}`}
+                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards || m.draftRecap || m.waiverTurn ? 'has-poll' : ''} ${m.move ? 'move-bubble' : ''}`}
                   onClick={() => setPicker(picker === m.id ? null : m.id)}
                   title="Tap to react"
                 >
-                  {m.awards ? (
+                  {m.move ? (
+                    <MoveLines move={m.move} at={m.createdAt} />
+                  ) : m.waiverTurn ? (
+                    <WaiverTurnPost league={league} post={m.waiverTurn} current={m.id === latestWaiverPost} teamById={teamById} />
+                  ) : m.awards ? (
                     <AwardsPost league={league} recap={m.awards} teamById={teamById} />
                   ) : m.draftRecap ? (
                     <DraftRecapPost league={league} report={m.draftRecap} teamById={teamById} />
@@ -341,10 +357,90 @@ export function ChatPage() {
 
 const GROUP_GAP_MS = 5 * 60_000;
 
+/** Who a message reads as from: a team, a team's pickup/drop post, or Mona Lisa. */
+function senderOf(m: ChatMessage): string {
+  return m.move ? `move:${m.move.teamId}` : String(m.teamId);
+}
+
+/** "3h 12m": time left on a waiver turn. */
+function timeLeft(ms: number): string {
+  const min = Math.max(1, Math.ceil(ms / 60_000));
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** Mona Lisa's waiver post: who's up, until when, and who's next (or that the week's waivers are done). */
+function WaiverTurnPost({ league, post, current, teamById }: { league: LeagueDetail; post: ChatWaiverTurn; current: boolean; teamById: Map<number, TeamSummary> }) {
+  const zone = { timeZone: post.timeZone } as WaiverSettings;
+  const label = weekLabel(post.week);
+  if (post.teamId == null) {
+    return (
+      <div className="waiver-post">
+        <span className="tiny muted">⏳ Waivers · {label}</span>
+        <strong>✅ Waivers are done for the week</strong>
+        {post.nextOpenAt && <span className="small muted">Next waivers open {fmtWaiverDate(Date.parse(post.nextOpenAt), zone)}</span>}
+      </div>
+    );
+  }
+  const team = teamById.get(post.teamId);
+  const next = post.nextTeamId != null ? teamById.get(post.nextTeamId) : undefined;
+  const mine = post.teamId === league.myTeamId;
+  const deadline = post.deadline ? Date.parse(post.deadline) : null;
+  const left = deadline != null ? deadline - Date.now() : 0;
+  return (
+    <div className="waiver-post">
+      <span className="tiny muted">
+        ⏳ Waivers · {label} · turn {post.turn} of {post.turns}
+      </span>
+      <span className="waiver-post-team">
+        {team && <TeamAvatar team={team} size={26} />}
+        <strong>{mine ? 'You’re up!' : `${team?.name ?? 'A team'} is up`}</strong>
+      </span>
+      {deadline != null && (
+        <span className="small">
+          Deadline <strong>{fmtWaiverDate(deadline, zone)}</strong>
+        </span>
+      )}
+      {deadline != null && (
+        <span className={`small waiver-post-left ${current && left > 0 ? '' : 'over'}`}>{current && left > 0 ? `⏱ ${timeLeft(left)} left to make an add/drop` : 'Turn over'}</span>
+      )}
+      {next && <span className="small muted">Next up: {next.id === league.myTeamId ? 'you' : next.name}</span>}
+      {mine && current && left > 0 && (
+        <Link className="btn btn-small btn-gold" to={`/l/${league.id}/players`} onClick={(e) => e.stopPropagation()}>
+          Make your add/drop
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** A pickup or drop post: what came in and what went out. */
+function MoveLines({ move, at }: { move: ChatMove; at: string }) {
+  const how = move.type.startsWith('commish_') ? 'By the commissioner' : move.type.startsWith('waiver_') ? 'Waiver claim' : 'Free agent move';
+  return (
+    <div className="move-post">
+      <span className="tiny muted">
+        🔄 {how} · {fmtTime(at)}
+      </span>
+      {move.add && (
+        <span>
+          <span className="tx tx-add">+ ADD</span> <PlayerLabel player={move.add} />
+        </span>
+      )}
+      {move.drop && (
+        <span>
+          <span className="tx tx-drop">− DROP</span> <PlayerLabel player={move.drop} />
+        </span>
+      )}
+    </div>
+  );
+}
+
 function sameSender(other: FeedItem | undefined, m: ChatMessage): boolean {
   return (
     other?.kind === 'msg' &&
-    other.msg.teamId === m.teamId &&
+    senderOf(other.msg) === senderOf(m) &&
     Math.abs(Date.parse(other.msg.createdAt) - Date.parse(m.createdAt)) < GROUP_GAP_MS
   );
 }

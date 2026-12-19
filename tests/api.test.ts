@@ -385,6 +385,14 @@ describe('Mona Lisa API', () => {
 
     const tx = (await c.get(`/api/leagues/${leagueId}/transactions`)).body;
     expect(tx.transactions[0]).toMatchObject({ type: 'add_drop', addPlayerId: 'WR1', dropPlayerId: 'RB1' });
+    // The move is posted in chat for the league.
+    const posts = (await c.get(`/api/leagues/${leagueId}/chat`)).body.messages.filter((x: { move: unknown }) => x.move);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({
+      teamId: null,
+      move: { txId: tx.transactions[0].id, teamId: cTeam, type: 'add_drop', add: { id: 'WR1' }, drop: { id: 'RB1' } },
+    });
+    expect(posts[0].body).toMatch(/ added .+ \(WR, \w+\) and dropped .+ \(RB, \w+\)$/);
 
     // The commissioner can edit any roster; those moves are labeled. Managers can't touch other rosters.
     await m.post(`/api/leagues/${leagueId}/transactions`).send({ teamId: cTeam, dropPlayerId: 'K1' }).expect(403);
@@ -396,6 +404,14 @@ describe('Mona Lisa API', () => {
       { type: 'commish_add', teamId: mTeam, addPlayerId: 'RB3' },
       { type: 'commish_drop', teamId: mTeam, dropPlayerId: 'TE2' },
     ]);
+    // A drop alone and an add alone are posted too.
+    const solo = (await c.get(`/api/leagues/${leagueId}/chat`)).body.messages.filter((x: { move: unknown }) => x.move).slice(-2);
+    expect(solo).toMatchObject([
+      { move: { type: 'commish_drop', teamId: mTeam, add: null, drop: { id: 'TE2' } } },
+      { move: { type: 'commish_add', teamId: mTeam, add: { id: 'RB3' }, drop: null } },
+    ]);
+    expect(solo[0].body).toMatch(/ dropped .+ \(TE, \w+\)$/);
+    expect(solo[1].body).toMatch(/ added .+ \(RB, \w+\)$/);
     expect((await m.get(`/api/leagues/${leagueId}/teams/${mTeam}`)).body.roster.map((p: { id: string }) => p.id)).toContain('RB3');
 
     // Available-player search hides rostered players and retired ones.
@@ -756,6 +772,20 @@ describe('Mona Lisa API', () => {
     expect(state.players.WR1.name).toBeTruthy();
     const feed = (await c.get(`${base}/transactions`)).body.transactions;
     expect(feed[0]).toMatchObject({ type: 'waiver_add_drop', teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' });
+    // Chat says who's up on waivers, the deadline (time and how long) and who's next, once per turn.
+    const waiverPosts = async () =>
+      (await m1.get(`${base}/chat`)).body.messages.filter((x: { waiverTurn: unknown }) => x.waiverTurn) as { body: string; waiverTurn: Record<string, unknown> }[];
+    let wp = await waiverPosts();
+    expect(wp.map((x) => x.waiverTurn.teamId)).toEqual([M2, M1]);
+    expect(wp[0].waiverTurn).toMatchObject({ week: 17, turn: 1, turns: 3, nextTeamId: M1, deadline: '2026-12-29T17:00:00.000Z' });
+    expect(wp[1].waiverTurn).toMatchObject({ turn: 2, nextTeamId: C, deadline: '2026-12-29T21:00:00.000Z', startedAt: '2026-12-29T13:30:00.000Z' });
+    expect(wp[1].body).toBe(
+      'Sfumato is up on waivers (Week 17, turn 2 of 3). Deadline Tue, Dec 29 · 4:00 PM ET, 7h 30m to make an add/drop. Next up: Mona Lisa’s team.'.replace(
+        'Mona Lisa’s team',
+        teams.find((t) => t.id === C)!.name,
+      ),
+    );
+    expect((await waiverPosts()).length).toBe(2);
     const done = await m2.post(`${base}/transactions`).send({ teamId: M2, addPlayerId: 'WR3', dropPlayerId: 'QB2' }).expect(409);
     expect(done.body.error).toBe('It’s Sfumato’s turn on waivers. Your turn this week is done.');
 
@@ -773,6 +803,9 @@ describe('Mona Lisa API', () => {
     state = (await c.get(`${base}/waivers`)).body;
     expect(state.period).toMatchObject({ onClockTeamId: null, closedAt: '2026-12-30T01:00:00.000Z', deadline: null });
     expect(state.period.results[2]).toEqual({ teamId: C, outcome: 'timeout', at: '2026-12-30T01:00:00.000Z' });
+    wp = await waiverPosts();
+    expect(wp.map((x) => x.waiverTurn.teamId)).toEqual([M2, M1, C, null]);
+    expect(wp[3].body).toMatch(/^Waivers are done for Week 17\. Next waivers open Tue, Jan 5 · 8:00 AM ET\.$/);
     const next = new Date(state.nextOpenAt);
     expect([next.getUTCDay(), next.getUTCHours()]).toEqual([2, 13]); // a Tuesday, 8 AM ET
     await c.post(`${base}/transactions`).send({ teamId: C, addPlayerId: 'WR4', dropPlayerId: 'PHI' }).expect(409);

@@ -42,5 +42,5 @@ export function useUnreadChat(leagueId: string, myTeamId: number | null): number
     };
   }, [leagueId, myTeamId]);
 
-  return messages.filter((m) => m.id > seen && m.teamId !== myTeamId).length;
+  return messages.filter((m) => m.id > seen && (m.move?.teamId ?? m.teamId) !== myTeamId).length;
 }

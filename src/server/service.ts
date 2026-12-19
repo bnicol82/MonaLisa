@@ -58,6 +58,7 @@ import {
   clockTimeBetween,
   subtractClockTime,
   fmtWaiverTime,
+  fmtWaiverDate,
   nextOpenTime,
   nextRunning,
   turnSlots,
@@ -66,6 +67,8 @@ import {
 } from '../shared/waivers.js';
 import type {
   ChatGif,
+  ChatMove,
+  ChatWaiverTurn,
   ChatPoll,
   ChatResponse,
   RecapResponse,
@@ -1863,7 +1866,7 @@ export class LeagueService {
   ): Promise<void> {
     this.requireOwnerOrCommish(actor, teamId);
     const league = await this.league(leagueId);
-    await this.team(leagueId, teamId);
+    const team = await this.team(leagueId, teamId);
     if (!addPlayerId && !dropPlayerId) throw badRequest('Pick a player to add or drop.');
     if (league.draft_status !== 'complete') throw conflict('Free agency opens after the draft.');
     if (league.allow_free_agency !== 1 && !actor.isCommissioner) throw conflict('Free agency is turned off in this league.');
@@ -1911,16 +1914,29 @@ export class LeagueService {
         const kind = addPlayerId && dropPlayerId ? 'add_drop' : addPlayerId ? 'add' : 'drop';
         // Moves the commissioner makes on someone else's roster are labeled in the league feed.
         const type = override ? `commish_${kind}` : claim ? `waiver_${kind}` : kind;
-        await q.query(
-          'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
+        const tx = await one<{ id: number }>(
+          q,
+          'INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
           [leagueId, teamId, type, addPlayerId, dropPlayerId, at],
         );
+        // Tell the league in chat.
+        const info = (id: string | null) => (id ? (players.get(id) ?? null) : null);
+        const move: ChatMove = { txId: tx!.id, teamId, type, add: info(addPlayerId), drop: info(dropPlayerId) };
+        const said = (p: PlayerInfo | null, id: string) => (p ? `${p.name} (${p.position}${p.team && p.position !== 'DEF' ? `, ${p.team}` : ''})` : `player ${id}`);
+        const parts = [addPlayerId && `added ${said(move.add, addPlayerId)}`, dropPlayerId && `dropped ${said(move.drop, dropPlayerId)}`].filter(Boolean);
+        await q.query('INSERT INTO chat_messages (league_id, team_id, body, created_at, move_json) VALUES ($1, NULL, $2, $3, $4)', [
+          leagueId,
+          `${team.name} ${parts.join(' and ')}`,
+          at,
+          JSON.stringify(move),
+        ]);
       });
     } catch (err) {
       if (isUniqueViolation(err)) throw conflict('That player was just picked up by someone else.');
       throw err;
     }
     if (dropPlayerId) await this.releaseFromOpenLineups(league, teamId, dropPlayerId, players);
+    if (onWaivers) await this.postWaiverTurn(leagueId, true);
   }
 
   /**
@@ -2684,6 +2700,7 @@ export class LeagueService {
       if (onClock !== actor.teamId && !actor.isCommissioner) throw forbidden('It’s not your turn.');
       await this.finishWaiverTurn(q, row, { teamId: onClock, outcome: onClock === actor.teamId ? 'pass' : 'skip' });
     });
+    await this.postWaiverTurn(leagueId, true);
   }
 
   /**
@@ -2711,12 +2728,64 @@ export class LeagueService {
         [leagueId, week, JSON.stringify(order), now],
       );
     });
+    await this.postWaiverTurn(leagueId, true);
   }
 
   async closeWaivers(leagueId: string, actor: Actor): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     await this.league(leagueId);
     await this.db.query('UPDATE waiver_periods SET closed_at = $1 WHERE league_id = $2 AND closed_at IS NULL', [this.now().toISOString(), leagueId]);
+    await this.postWaiverTurn(leagueId, true);
+  }
+
+  private waiverPostChecked = new Map<string, number>();
+
+  /**
+   * Post in chat who's up on waivers (with the deadline and who's next) when a turn starts, and
+   * that the week's waivers are done when the last turn ends: once each. Turns that time out move
+   * on when someone looks, so the chat checks too (at most every 20 seconds per league).
+   */
+  async postWaiverTurn(leagueId: string, now = false): Promise<void> {
+    const at = this.now().getTime();
+    if (!now && at - (this.waiverPostChecked.get(leagueId) ?? 0) < 20_000) return;
+    this.waiverPostChecked.set(leagueId, at);
+    const league = await this.league(leagueId);
+    if (this.waiverMode(league) !== 'waivers' || league.draft_status !== 'complete') return;
+    const row = await this.syncWaivers(league);
+    if (!row) return;
+    const s = this.waiverSettings(league);
+    const order = JSON.parse(row.order_json) as number[];
+    const done = row.closed_at != null;
+    // Old news stays out: a week that closed more than a day ago.
+    if (done && at - Date.parse(row.closed_at!) > 86_400_000) return;
+    const teams = await this.teams(leagueId);
+    const name = (id: number | null) => teams.find((t) => t.id === id)?.name ?? 'A team';
+    const teamId = done ? null : (order[row.turn] ?? null);
+    const deadline = done ? null : this.waiverDeadline(row, s);
+    const nextOpen = done ? await this.nextWaiverOpen(league, row, s) : null;
+    const post: ChatWaiverTurn = {
+      week: row.week,
+      teamId,
+      deadline: deadline != null ? new Date(deadline).toISOString() : null,
+      startedAt: done ? row.closed_at! : row.turn_started_at,
+      nextTeamId: done ? null : (order[row.turn + 1] ?? null),
+      turn: Math.min(row.turn + 1, order.length),
+      turns: order.length,
+      nextOpenAt: nextOpen != null ? new Date(nextOpen).toISOString() : null,
+      timeZone: s.timeZone,
+    };
+    const label = weekLabel(row.week);
+    const body = done
+      ? `Waivers are done for ${label}.${nextOpen != null ? ` Next waivers open ${fmtWaiverDate(nextOpen, s)}.` : ''}`
+      : `${name(teamId)} is up on waivers (${label}, turn ${post.turn} of ${post.turns}). Deadline ${fmtWaiverDate(deadline!, s)}, ${fmtSpan(deadline! - at)} to make an add/drop.${
+          post.nextTeamId != null ? ` Next up: ${name(post.nextTeamId)}.` : ''
+        }`;
+    const key = `${row.week}:${row.opened_at}:${done ? 'done' : row.turn}`;
+    await this.db.query(
+      `INSERT INTO chat_messages (league_id, team_id, body, created_at, waiver_json, waiver_key) VALUES ($1, NULL, $2, $3, $4, $5)
+       ON CONFLICT (league_id, waiver_key) DO NOTHING`,
+      [leagueId, body, new Date(at).toISOString(), JSON.stringify(post), key],
+    );
   }
 
   async transactions(leagueId: string) {
@@ -2985,8 +3054,18 @@ export class LeagueService {
 
   async chat(leagueId: string, limit = 150, gifs = false): Promise<ChatResponse> {
     await this.league(leagueId);
-    const rows = await this.db.query<{ id: number; team_id: number | null; body: string; created_at: string; gif_json: string | null; awards_json: string | null; draft_json: string | null }>(
-      'SELECT id, team_id, body, created_at, gif_json, awards_json, draft_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+    const rows = await this.db.query<{
+      id: number;
+      team_id: number | null;
+      body: string;
+      created_at: string;
+      gif_json: string | null;
+      awards_json: string | null;
+      draft_json: string | null;
+      move_json: string | null;
+      waiver_json: string | null;
+    }>(
+      'SELECT id, team_id, body, created_at, gif_json, awards_json, draft_json, move_json, waiver_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
       [leagueId, Math.min(Math.max(limit, 1), 300)],
     );
     rows.reverse();
@@ -3038,6 +3117,8 @@ export class LeagueService {
         poll: pollFor.get(r.id) ?? null,
         awards: r.awards_json ? (JSON.parse(r.awards_json) as RecapResponse) : null,
         draftRecap: r.draft_json ? (JSON.parse(r.draft_json) as DraftReport) : null,
+        move: r.move_json ? (JSON.parse(r.move_json) as ChatMove) : null,
+        waiverTurn: r.waiver_json ? (JSON.parse(r.waiver_json) as ChatWaiverTurn) : null,
       })),
       reactions: CHAT_REACTIONS,
       gifs,
@@ -4068,6 +4149,17 @@ interface NflCore {
   standings: NflStandingsResult;
   week: number | null;
   at: string;
+}
+
+/** "3h 45m", "45m", "1d 2h": how long until a deadline. */
+function fmtSpan(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  if (d) return h ? `${d}d ${h}h` : `${d}d`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
 }
 
 /** The team whose waiver turn it is, or null once everyone has gone. */

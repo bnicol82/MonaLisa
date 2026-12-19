@@ -259,6 +259,11 @@ ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_report_json TEXT;
 -- When the draft recap went up in chat (cleared if the draft is undone or reset).
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_recap_at TEXT;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS draft_json TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS move_json TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS waiver_json TEXT;
+-- One "who's up on waivers" post per turn (NULLs, every other message, don't collide).
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS waiver_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_waiver_key ON chat_messages(league_id, waiver_key);
 
 -- Trades. trade_mode on the league: off, open, commissioner (NULL = commissioner) or vote.
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS trade_mode TEXT;

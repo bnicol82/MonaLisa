@@ -125,7 +125,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
   week, and a list of past champions. The commissioner can add older seasons by hand. When the season is over,
   **Start the next season** makes a new league with the same name, teams, managers (accounts and PINs) and settings,
   a fresh draft and a new invite code, and carries the trophy room over with this year's champion added.
-- **Chat**: league chat with emoji reactions, mixed with adds and drops, and an unread badge on the tab. Messages
+- **Chat**: league chat with emoji reactions and an unread badge on the tab. Mona Lisa posts every pickup and drop (add and drop, add only or drop only), and on waiver weeks who's up, their deadline (time and time left) and who's next, then when the week's waivers are done. Messages
   can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
   🎬 Clips (short videos; they play silently, tap one for sound), 🏈 Football, ⭐ Favorites (tap the star on any tile)
