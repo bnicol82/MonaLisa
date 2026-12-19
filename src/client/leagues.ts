@@ -76,9 +76,31 @@ interface MineResponse {
   leagues: { id: string; name: string; season: number; startWeek: number; team: TeamSummary | null }[];
 }
 
+const MINE_KEY = 'monalisa:leagues-mine';
+
+/** The last /leagues/mine answer, shown while the new one loads so the home screen opens filled in. */
+function cachedMine(): MineResponse | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(MINE_KEY) ?? 'null') as MineResponse | null;
+    return v && Array.isArray(v.leagues) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Signed-in leagues plus the ones this device has opened, most recently opened first. */
 export function useMyLeagues() {
   const mine = useApi<MineResponse>('/leagues/mine');
+  const [stale] = useState(cachedMine);
+  useEffect(() => {
+    if (!mine.data) return;
+    try {
+      localStorage.setItem(MINE_KEY, JSON.stringify(mine.data));
+    } catch {
+      // Not remembered; harmless.
+    }
+  }, [mine.data]);
+  const mineData = mine.data ?? (mine.loading ? stale : null);
   const [known, setKnown] = useState(knownLeagues);
   // Signing in or out of the account (or adding teams to it) changes the list.
   const { view } = useAccount();
@@ -104,12 +126,12 @@ export function useMyLeagues() {
   const leagues = useMemo(() => {
     const byId = new Map<string, MyLeague>();
     for (const k of known) byId.set(k.id, { id: k.id, name: k.name, team: null, season: null, startWeek: null, seenAt: k.seenAt });
-    for (const l of mine.data?.leagues ?? []) {
+    for (const l of mineData?.leagues ?? []) {
       const seen = byId.get(l.id)?.seenAt ?? 0;
       byId.set(l.id, { id: l.id, name: l.name, team: l.team, season: l.season, startWeek: l.startWeek, seenAt: seen });
     }
     return [...byId.values()].sort((a, b) => b.seenAt - a.seenAt || a.name.localeCompare(b.name));
-  }, [known, mine.data]);
+  }, [known, mineData]);
 
-  return { leagues, loading: mine.loading && known.length === 0, reload: mine.reload };
+  return { leagues, loading: mine.loading && known.length === 0 && !stale, reload: mine.reload };
 }

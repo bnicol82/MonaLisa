@@ -88,6 +88,12 @@ export function HomePage() {
           <InviteCodeCard />
           {hero}
         </>
+      ) : loading ? (
+        // First visit on this device: wait for the server rather than flash the sign-in form.
+        <div className="stack" aria-busy="true" aria-label="Loading your account">
+          <div className="skeleton" style={{ height: 140 }} />
+          <div className="skeleton" style={{ height: 96 }} />
+        </div>
       ) : leagues.length > 0 ? (
         <>
           <Card title="One sign-in for every league">
