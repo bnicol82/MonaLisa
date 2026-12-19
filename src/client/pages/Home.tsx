@@ -143,6 +143,13 @@ export function HomePage() {
             <span className="small muted">Most total points through the Super Bowl takes the gallery.</span>
           </div>
         </div>
+        <div className="step">
+          <span className="emoji">🔄</span>
+          <div>
+            <strong>One move a week</strong>
+            <span className="small muted">Waivers allow one add/drop per week, worst record picks first.</span>
+          </div>
+        </div>
       </div>
     </div>
   );
