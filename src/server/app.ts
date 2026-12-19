@@ -830,6 +830,9 @@ export function createApp(opts: AppOptions) {
       body.addPlayerId ?? null,
       body.dropPlayerId ?? null,
     );
+    // A waiver claim ends the turn: tell the next team right away.
+    const league = await service.league(req.params.id);
+    alerts.waivers(req.params.id, await service.waiverSummary(league));
     res.json({ ok: true });
   });
 
@@ -1092,6 +1095,26 @@ export function createApp(opts: AppOptions) {
       }
     }
     res.json(await alerts.daily());
+  });
+
+  /** Every 15 minutes (a Vercel schedule): waiver turns that started while nobody had the app open. */
+  api.get('/cron/waivers', async (req, res) => {
+    if (cronSecret) {
+      if (req.get('authorization') !== `Bearer ${cronSecret}`) throw unauthorized('Not allowed.');
+    } else {
+      // No secret: at most once every 5 minutes, whoever calls.
+      const slot = String(Math.floor(now().getTime() / 300_000));
+      const claimed = await db.query(
+        `INSERT INTO app_settings (key, value) VALUES ('cron:waivers', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE app_settings.value <> EXCLUDED.value RETURNING key`,
+        [slot],
+      );
+      if (claimed.length === 0) {
+        res.json({ skipped: 'Ran in the last few minutes.' });
+        return;
+      }
+    }
+    res.json(await alerts.waiverTick());
   });
 
   api.use((_req, _res, next) => next(notFound('Unknown API route.')));

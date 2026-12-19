@@ -803,6 +803,9 @@ describe('Mona Lisa API', () => {
     state = (await c.get(`${base}/waivers`)).body;
     expect(state.period).toMatchObject({ onClockTeamId: null, closedAt: '2026-12-30T01:00:00.000Z', deadline: null });
     expect(state.period.results[2]).toEqual({ teamId: C, outcome: 'timeout', at: '2026-12-30T01:00:00.000Z' });
+    // The 15-minute waiver check runs at most every 5 minutes without a secret.
+    expect((await c.get('/api/cron/waivers').expect(200)).body).toEqual({ leagues: 1 });
+    expect((await c.get('/api/cron/waivers').expect(200)).body.skipped).toBeTruthy();
     wp = await waiverPosts();
     expect(wp.map((x) => x.waiverTurn.teamId)).toEqual([M2, M1, C, null]);
     expect(wp[3].body).toMatch(/^Waivers are done for Week 17\. Next waivers open Tue, Jan 5 · 8:00 AM ET\.$/);

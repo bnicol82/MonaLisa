@@ -67,6 +67,11 @@ fs.writeFileSync(
       // Daily alerts run (lineup checks, draft day, overdue picks): 15:00 UTC = 10 AM Eastern.
       // Once a day works on every Vercel plan.
       crons: [{ path: '/api/cron/daily', schedule: '0 15 * * *' }],
+      // Waiver turns can start when the last team's clock runs out with nobody in the app: check
+      // every 15 minutes so the team that's up gets its phone alert (Schedules allow this on Hobby).
+      schedules: {
+        'waiver-turns': { schedule: '*/15 * * * *', path: '/api/cron/waivers', requestMethod: 'GET' },
+      },
     },
     null,
     2,

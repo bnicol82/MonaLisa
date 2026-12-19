@@ -16,6 +16,7 @@ import { ALERT_KINDS, readAlertPrefs, type AlertKind, type AlertPayload, type Al
 import { lineupProblemsText } from '../shared/lineup-check.js';
 import type { DraftState, TradeView, WaiverSummary } from '../shared/types.js';
 import { readTradeMode } from '../shared/trades.js';
+import { fmtWaiverDate } from '../shared/waivers.js';
 
 /** Let a send finish after the response on Vercel (Fluid compute's waitUntil), or just run locally. */
 function inBackground(task: Promise<unknown>): void {
@@ -272,10 +273,14 @@ export class AlertService {
     const teamId = summary.onClockTeamId;
     // A team can have more than one turn (rounds), so the key is the turn.
     this.once(`waivers:${leagueId}`, `waivers:${leagueId}:${summary.week}:${summary.turn}`, async () => {
-      const league = await this.service.league(leagueId);
+      const [league, state] = await Promise.all([this.service.league(leagueId), this.service.waiverState(leagueId)]);
+      const p = state.period;
+      const when = p?.deadline ? `Deadline ${fmtWaiverDate(Date.parse(p.deadline), state.settings)}` : null;
+      const left = p?.deadline ? fmtLeft(Date.parse(p.deadline) - this.now().getTime()) : null;
+      const paused = p && !p.clockRunning && p.resumesAt ? ` The clock starts ${fmtWaiverDate(Date.parse(p.resumesAt), state.settings)}.` : '';
       await this.sendToTeams([teamId], 'waivers', {
-        title: `Your waiver turn in ${league.name}`,
-        body: 'Grab a free agent or pass. Your turn has a clock.',
+        title: `⏳ You’re up on waivers · ${league.name}`,
+        body: `${when ? `${when} (${left} left). ` : ''}Make your add/drop or pass.${paused}`,
         url: `/l/${leagueId}/players`,
         tag: `waivers:${leagueId}`,
       });
@@ -360,6 +365,30 @@ export class AlertService {
         }
       })(),
     );
+  }
+
+  /**
+   * The waiver check (a Vercel schedule, every 15 minutes): waivers that opened, or a turn that
+   * started because the last team's clock ran out, with nobody in the app, still get the phone
+   * alert for the team that's up and the chat post.
+   */
+  async waiverTick(): Promise<{ leagues: number }> {
+    // Leagues past their draft this season: waivers may have just opened, or a turn moved on.
+    const season = this.now().getUTCMonth() < 6 ? this.now().getUTCFullYear() - 1 : this.now().getUTCFullYear();
+    const rows = await this.db.query<{ league_id: string }>(
+      `SELECT id AS league_id FROM leagues WHERE draft_status = 'complete' AND season >= $1`,
+      [season],
+    );
+    for (const r of rows) {
+      try {
+        this.waivers(r.league_id, await this.service.waiverSummary(await this.service.league(r.league_id)));
+        await this.service.postWaiverTurn(r.league_id, true);
+      } catch (err) {
+        console.warn(`Waiver check for ${r.league_id} failed:`, (err as Error).message);
+      }
+    }
+    await this.settle();
+    return { leagues: rows.length };
   }
 
   /**
@@ -470,4 +499,15 @@ function ordinal(n: number): string {
 function listText(items: string[]): string {
   if (items.length <= 1) return items[0] ?? '';
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+/** "3h 30m", "45m", "1d 2h": time left on a clock. */
+function fmtLeft(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  if (d) return h ? `${d}d ${h}h` : `${d}d`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
 }

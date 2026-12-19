@@ -26,6 +26,31 @@ async function alertsWith(service: Partial<Record<keyof LeagueService, unknown>>
 }
 
 describe('phone alerts', () => {
+  it('tells the team that’s up on waivers its deadline and time left, once per turn', async () => {
+    const { alerts, sent } = await alertsWith({
+      league: async () => ({ name: 'Gallery' }),
+      waiverState: async () => ({
+        settings: { timeZone: 'America/New_York' },
+        period: { deadline: '2026-12-29T17:00:00.000Z', clockRunning: true, resumesAt: null },
+      }),
+    });
+    const summary = { mode: 'waivers', open: true, week: 17, onClockTeamId: 2, turn: 1, nextOpenAt: null } as const;
+    alerts.waivers('L', summary);
+    alerts.waivers('L', summary);
+    await alerts.settle();
+    expect(sent).toEqual([
+      {
+        teamIds: [2],
+        kind: 'waivers',
+        payload: expect.objectContaining({
+          title: '⏳ You’re up on waivers · Gallery',
+          body: 'Deadline Tue, Dec 29 · 12:00 PM ET (5h left). Make your add/drop or pass.',
+          url: '/l/L/players',
+        }),
+      },
+    ]);
+  });
+
   it('tells the rest of the league when someone joins, once per team', async () => {
     const { alerts, sent } = await alertsWith({
       league: async () => ({ name: 'Gallery', max_teams: 4 }),
