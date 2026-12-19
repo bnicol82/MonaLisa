@@ -141,7 +141,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.
 - **Phone alerts** (Account page → *Phone alerts*): on draft day, about an hour before a scheduled draft starts, and
-  when the draft is on (there are no alerts during the draft itself, so nobody is pinged when they're on the clock);
+  when the draft is on (there are no alerts during the draft itself, so nobody is pinged when they’re on the clock);
+  when a new manager joins your league or claims a team (with how many teams are in);
   when your waiver turn comes up; for trades; on game day when your lineup has a real problem (once a day, when the
   week's next game is within 30 hours); your weekly result (your score, your place that week and overall) once the
   week's games are final; when an NFL team you have players on is eliminated from playoff contention or knocked out

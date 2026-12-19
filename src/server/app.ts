@@ -327,6 +327,7 @@ export function createApp(opts: AppOptions) {
     );
     const accountId = await sessionAccountId(db, req);
     const { leagueId, teamId } = await service.join(req.params.code, body, accountId);
+    alerts.joined(leagueId, teamId);
     if (!accountId) await signInTeam(db, req, res, teamId, secure);
     res.status(201).json({ leagueId, teamId });
   });
@@ -338,6 +339,7 @@ export function createApp(opts: AppOptions) {
     if (!accountId) throw unauthorized('Sign in to your Mona Lisa account first.');
     const league = await service.league(req.params.id);
     const joined = await service.join(league.invite_code, { claimTeamId: body.teamId }, accountId);
+    alerts.joined(joined.leagueId, joined.teamId);
     res.json(joined);
   });
 

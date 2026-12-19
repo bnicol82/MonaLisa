@@ -194,6 +194,29 @@ export class AlertService {
     });
   }
 
+  /** A manager joined the league or claimed a team: tell everyone else in it, once per team. */
+  joined(leagueId: string, teamId: number): void {
+    if (!this.sender) return;
+    this.once(`joined:${leagueId}`, `joined:${leagueId}:${teamId}`, async () => {
+      const [league, teams] = await Promise.all([this.service.league(leagueId), this.service.teams(leagueId)]);
+      const team = teams.find((t) => t.id === teamId);
+      if (!team) return;
+      const filled = teams.filter((t) => t.pin_hash || t.account_id).length;
+      const spots = Math.max(league.max_teams, teams.length);
+      const count = filled >= spots ? `The league is full: ${spots} of ${spots} teams 🎉` : `${filled} of ${spots} teams are in.`;
+      await this.sendToTeams(
+        teams.filter((t) => t.id !== teamId).map((t) => t.id),
+        'joins',
+        {
+          title: `${team.manager_name} joined ${league.name} 👋`,
+          body: `Team: ${team.name}. ${count}`,
+          url: `/l/${leagueId}`,
+          tag: `joined:${leagueId}`,
+        },
+      );
+    });
+  }
+
   /** A trade changed: tell whoever needs to act on it, or the teams in it how it ended. */
   trade(leagueId: string, trade: TradeView): void {
     if (!this.sender) return;

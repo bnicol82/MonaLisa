@@ -26,6 +26,27 @@ async function alertsWith(service: Partial<Record<keyof LeagueService, unknown>>
 }
 
 describe('phone alerts', () => {
+  it('tells the rest of the league when someone joins, once per team', async () => {
+    const { alerts, sent } = await alertsWith({
+      league: async () => ({ name: 'Gallery', max_teams: 4 }),
+      teams: async () => [
+        { id: 1, name: 'Easels', manager_name: 'Ana', pin_hash: 'x', account_id: null },
+        { id: 2, name: 'Sfumato', manager_name: 'Bo', pin_hash: null, account_id: 'acc' },
+        { id: 3, name: 'Open team', manager_name: 'Team 3', pin_hash: null, account_id: null },
+      ],
+    });
+    alerts.joined('L', 2);
+    alerts.joined('L', 2);
+    await alerts.settle();
+    expect(sent).toEqual([
+      {
+        teamIds: [1, 3],
+        kind: 'joins',
+        payload: expect.objectContaining({ title: 'Bo joined Gallery 👋', body: 'Team: Sfumato. 2 of 4 teams are in.', url: '/l/L' }),
+      },
+    ]);
+  });
+
   it('tells each team how its week went, once', async () => {
     const { alerts, sent } = await alertsWith({
       league: async () => ({ name: 'Gallery' }),
