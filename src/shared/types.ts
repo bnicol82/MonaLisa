@@ -109,6 +109,8 @@ export interface LeagueDetail {
   tradeMode: TradeMode;
   /** Trades waiting on me: offers to answer, trades to review or vote on. */
   tradesWaiting: number;
+  /** Next season's league, once the commissioner has started it ("run it back"). */
+  nextLeagueId: string | null;
 }
 
 /** Enough about waivers for badges and callouts on every page. */
@@ -456,6 +458,18 @@ export interface ChatMessage {
   move: ChatMove | null;
   /** Posted by Mona Lisa when a team's waiver turn starts, or when the week's waivers are done. */
   waiverTurn: ChatWaiverTurn | null;
+  /** Posted by Mona Lisa when the commissioner starts next season. */
+  nextSeason: { leagueId: string; season: number } | null;
+}
+
+/** How next season's draft order is set when the league runs it back. */
+export type RenewOrder = 'reverse' | 'random' | 'later';
+
+export interface RenewOptions {
+  /** This season's teams to bring back (the commissioner's always comes). Default: all. */
+  teamIds?: number[];
+  /** reverse: last place picks first. random: shuffled. later: set it before the draft. */
+  order?: RenewOrder;
 }
 
 export interface ChatWaiverTurn {

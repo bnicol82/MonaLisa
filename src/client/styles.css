@@ -6146,3 +6146,38 @@ button.news-sum {
 .waiver-post .btn {
   margin-top: 4px;
 }
+
+/* Run it back: next season's options. */
+.renew-teams {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.renew-teams input,
+.renew-choice input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--gold);
+  flex: none;
+}
+.renew-order {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.renew-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-2);
+}
+.renew-choice.on {
+  border-color: var(--gold);
+  background: rgba(255, 201, 77, 0.08);
+}

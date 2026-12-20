@@ -659,7 +659,15 @@ export function createApp(opts: AppOptions) {
   // Start next season (same teams and settings, a fresh draft).
   api.post('/leagues/:id/renew', async (req, res) => {
     const actor = await requireMember(req, req.params.id);
-    const out = await service.renewLeague(req.params.id, actor);
+    const options = parse(
+      z.object({
+        teamIds: z.array(z.number().int()).max(50).optional(),
+        order: z.enum(['reverse', 'random', 'later']).optional(),
+      }),
+      req.body ?? {},
+    );
+    const out = await service.renewLeague(req.params.id, actor, options);
+    alerts.nextSeason(req.params.id, out.leagueId, out.teamIds);
     if (!(await sessionAccountId(db, req))) await signInTeam(db, req, res, out.teamId, secure);
     res.status(201).json(out);
   });

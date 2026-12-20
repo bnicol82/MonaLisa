@@ -218,6 +218,20 @@ export class AlertService {
     });
   }
 
+  /** The commissioner started next season: tell the managers who are coming back. */
+  nextSeason(leagueId: string, nextLeagueId: string, teamIds: number[]): void {
+    if (!this.sender) return;
+    this.once(`nextseason:${leagueId}`, `nextseason:${leagueId}`, async () => {
+      const next = await this.service.league(nextLeagueId);
+      await this.sendToTeams(teamIds, 'joins', {
+        title: `${next.name} is back for ${next.season} 🏆`,
+        body: 'Same league, fresh draft. Your team is already in.',
+        url: `/l/${nextLeagueId}`,
+        tag: `nextseason:${leagueId}`,
+      });
+    });
+  }
+
   /** A trade changed: tell whoever needs to act on it, or the teams in it how it ended. */
   trade(leagueId: string, trade: TradeView): void {
     if (!this.sender) return;

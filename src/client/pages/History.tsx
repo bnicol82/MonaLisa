@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Pencil, Plus, Trash2, Trophy } from 'lucide-react';
+import { Sheet } from '../components/Sheet';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -13,7 +14,7 @@ import { Headshot } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { useToast } from '../components/Toast';
 import { celebrate } from '../fun';
-import type { HistoryEntry, HistoryResponse, PlayerInfo } from '../../shared/types';
+import type { HistoryEntry, HistoryResponse, PlayerInfo, RenewOrder } from '../../shared/types';
 import { fmtPts1 } from '../format';
 
 type Draft = Omit<HistoryEntry, 'id'>;
@@ -27,6 +28,9 @@ export function HistoryPage() {
   const action = useAction();
   const toast = useToast();
   const navigate = useNavigate();
+  const [renewOpen, setRenewOpen] = useState(false);
+  const [keep, setKeep] = useState<Set<number> | null>(null);
+  const [order, setOrder] = useState<RenewOrder>('reverse');
 
   if (history.error) return <ErrorNote error={history.error} />;
   if (!history.data) return <Loading />;
@@ -56,10 +60,17 @@ export function HistoryPage() {
       history.setData(await api<HistoryResponse>(`/leagues/${league.id}/history/${entry.id}`, { method: 'DELETE' }));
     });
   };
+  const kept = keep ?? new Set(league.teams.map((t) => t.id));
+  const toggleKeep = (id: number) => {
+    const next = new Set(kept);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setKeep(next);
+  };
   const renew = () => {
-    if (!window.confirm(`Start the ${h.season + 1} season? Same teams and settings, a fresh draft, and this season goes into the trophy room.`)) return;
     void action.run(async () => {
-      const out = await api<{ leagueId: string }>(`/leagues/${league.id}/renew`, { body: {} });
+      const out = await api<{ leagueId: string }>(`/leagues/${league.id}/renew`, { body: { teamIds: [...kept], order } });
+      setRenewOpen(false);
       celebrate('big');
       toast(`The ${h.season + 1} season is ready`, '🎉');
       await reloadLeague();
@@ -148,11 +159,61 @@ export function HistoryPage() {
             Same name, teams and settings. Managers keep their accounts and team PINs, the draft starts fresh, and this season’s champion
             goes into the trophy room. You’ll get a new invite link to share.
           </p>
-          <button className="btn btn-gold btn-block" disabled={action.busy} onClick={renew}>
-            <Trophy size={16} /> Start {h.season + 1}
+          <button className="btn btn-gold btn-block" disabled={action.busy} onClick={() => setRenewOpen(true)}>
+            <Trophy size={16} /> Run it back for {h.season + 1}
           </button>
         </Card>
       )}
+      <Sheet open={renewOpen} onClose={() => setRenewOpen(false)} title={`Run it back for ${h.season + 1}`}>
+        <div className="stack">
+          <div>
+            <strong className="block">Who’s coming back?</strong>
+            <span className="tiny muted">Teams you leave out free up a spot for someone new with the new invite link.</span>
+          </div>
+          <ul className="renew-teams">
+            {league.teams.map((t) => (
+              <li key={t.id}>
+                <label className="row" style={{ gap: 10 }}>
+                  <input type="checkbox" checked={kept.has(t.id)} disabled={t.id === league.myTeamId} onChange={() => toggleKeep(t.id)} />
+                  <TeamAvatar team={t} size={28} />
+                  <span className="grow" style={{ minWidth: 0 }}>
+                    <span className="block ellipsis">{t.name}</span>
+                    <span className="tiny muted">{t.id === league.myTeamId ? 'You (commissioner)' : t.managerName}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div>
+            <strong className="block">Draft order</strong>
+            <div className="renew-order">
+              {(
+                [
+                  ['reverse', 'Last place picks first', 'The champion picks last.'],
+                  ['random', 'Random', 'Shuffle the order now.'],
+                  ['later', 'Set it later', 'Choose the order before the draft.'],
+                ] as const
+              ).map(([id, label, hint]) => (
+                <label key={id} className={`renew-choice ${order === id ? 'on' : ''}`}>
+                  <input type="radio" name="renew-order" checked={order === id} onChange={() => setOrder(id)} />
+                  <span>
+                    <span className="block">{label}</span>
+                    <span className="tiny muted">{hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <p className="tiny muted" style={{ margin: 0 }}>
+            Settings, team names, logos and the trophy room carry over, with this season’s champion added. Managers keep their accounts and
+            team PINs and get a phone alert.
+          </p>
+          <ErrorNote error={action.error} />
+          <button className="btn btn-gold btn-block" disabled={action.busy} onClick={renew}>
+            <Trophy size={16} /> Start {h.season + 1} with {kept.size} team{kept.size === 1 ? '' : 's'}
+          </button>
+        </div>
+      </Sheet>
 
       <Card
         className="flush"

@@ -261,6 +261,7 @@ ALTER TABLE leagues ADD COLUMN IF NOT EXISTS draft_recap_at TEXT;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS draft_json TEXT;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS move_json TEXT;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS waiver_json TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS next_season_json TEXT;
 -- One "who's up on waivers" post per turn (NULLs, every other message, don't collide).
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS waiver_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS chat_messages_waiver_key ON chat_messages(league_id, waiver_key);

@@ -123,8 +123,11 @@ When the bench is on "automatic", it follows the number of teams that are actual
   full size.
 - **Trophy room** (league menu): this season's champion (or leader so far), top scorer, best single game and highest
   week, and a list of past champions. The commissioner can add older seasons by hand. When the season is over,
-  **Start the next season** makes a new league with the same name, teams, managers (accounts and PINs) and settings,
-  a fresh draft and a new invite code, and carries the trophy room over with this year's champion added.
+  **Run it back** (also offered on the league home once the Super Bowl is final) makes a new league with the same
+  name, managers (accounts and PINs) and settings, a fresh draft and a new invite code, and carries the trophy room
+  over with this year's champion added. The commissioner picks who's coming back (open spots fill from the new invite
+  link) and the draft order: last place first, random, or set later. Returning managers get a phone alert, and this
+  season's chat and league home link to the new one.
 - **Chat**: league chat with emoji reactions and an unread badge on the tab. Mona Lisa posts every pickup and drop (add and drop, add only or drop only), and on waiver weeks who's up, their deadline (time and time left) and who's next, then when the week's waivers are done. Messages
   can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,

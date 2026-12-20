@@ -38,6 +38,25 @@ export function StandingsPage() {
   return (
     <div className="stack">
       {league.draftStatus !== 'complete' && <DraftCallout league={league} />}
+      {league.nextLeagueId ? (
+        <Link to={`/l/${league.nextLeagueId}`} className="callout row season-callout" style={{ gap: 10 }}>
+          <span className="grow">
+            🏆 <strong>The {league.season + 1} season is set up.</strong> Same league, fresh draft.
+          </span>
+          <span className="btn btn-small btn-gold">Go</span>
+        </Link>
+      ) : (
+        data.weeks.length > 0 &&
+        data.weeks.every((w) => w.locked && !w.live) && (
+          <Link to="history" className="callout row season-callout" style={{ gap: 10 }}>
+            <span className="grow">
+              🏆 <strong>That’s a wrap on {league.season}.</strong>{' '}
+              {league.isCommissioner ? `Run it back for ${league.season + 1}: same league, fresh draft.` : 'See the trophy room.'}
+            </span>
+            <span className="btn btn-small btn-gold">{league.isCommissioner ? 'Run it back' : 'Open'}</span>
+          </Link>
+        )
+      )}
       {league.waivers.open && <WaiverCallout league={league} teamById={teamById} />}
       {league.tradesWaiting > 0 && (
         <Link to="trades" className="callout row trade-callout" style={{ gap: 10 }}>

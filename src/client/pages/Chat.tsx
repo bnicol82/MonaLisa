@@ -189,7 +189,7 @@ export function ChatPage() {
                 <span className="avatar-slot">
                   {m.move ? (
                     moveTeam && !joinsNext ? <TeamAvatar team={moveTeam} size={30} /> : null
-                  ) : m.awards || m.draftRecap || m.waiverTurn ? (
+                  ) : m.awards || m.draftRecap || m.waiverTurn || m.nextSeason ? (
                     <span className="avatar-initials avatar-emoji" style={{ width: 30, height: 30, fontSize: 17, background: 'linear-gradient(135deg, #ffc94d, #ff7a59)' }}>
                       🎨
                     </span>
@@ -200,15 +200,24 @@ export function ChatPage() {
               )}
               <div className="bubble-wrap">
                 {!mine && !joinsPrev && (
-                  <span className="msg-author">{m.move ? (moveTeam?.name ?? 'Former manager') : m.awards || m.draftRecap || m.waiverTurn ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>
+                  <span className="msg-author">{m.move ? (moveTeam?.name ?? 'Former manager') : m.awards || m.draftRecap || m.waiverTurn || m.nextSeason ? 'Mona Lisa' : (team?.name ?? 'Former manager')}</span>
                 )}
                 <div
-                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards || m.draftRecap || m.waiverTurn ? 'has-poll' : ''} ${m.move ? 'move-bubble' : ''}`}
+                  className={`bubble ${m.gif && !m.body ? 'gif-only' : ''} ${m.poll || m.awards || m.draftRecap || m.waiverTurn || m.nextSeason ? 'has-poll' : ''} ${m.move ? 'move-bubble' : ''}`}
                   onClick={() => setPicker(picker === m.id ? null : m.id)}
                   title="Tap to react"
                 >
                   {m.move ? (
                     <MoveLines move={m.move} at={m.createdAt} />
+                  ) : m.nextSeason ? (
+                    <div className="waiver-post">
+                      <span className="tiny muted">🏆 Run it back</span>
+                      <strong>The {m.nextSeason.season} season is set up</strong>
+                      <span className="small muted">Same league and settings, fresh draft. Returning teams are already in.</span>
+                      <Link className="btn btn-small btn-gold" to={`/l/${m.nextSeason.leagueId}`} onClick={(e) => e.stopPropagation()}>
+                        Go to {m.nextSeason.season}
+                      </Link>
+                    </div>
                   ) : m.waiverTurn ? (
                     <WaiverTurnPost league={league} post={m.waiverTurn} current={m.id === latestWaiverPost} teamById={teamById} />
                   ) : m.awards ? (

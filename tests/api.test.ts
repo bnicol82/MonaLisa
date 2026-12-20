@@ -2034,13 +2034,26 @@ describe('Mona Lisa API', () => {
     const champ = h.awards.leader.teamId;
     expect(h.awards.topPlayer).not.toBeNull();
     await a.post(`${base}/renew`).send({}).expect(403);
-    const next = (await c.post(`${base}/renew`).send({}).expect(201)).body;
+    await c.post(`${base}/renew`).send({ teamIds: [99999] }).expect(400);
+    await c.post(`${base}/renew`).send({ order: 'alphabetical' }).expect(400);
+    // The third team isn't coming back; last place picks first.
+    const scores = (await c.get(`${base}/scores`)).body.standings as { teamId: number; total: number }[];
+    const totalOf = (id: number) => scores.find((r) => r.teamId === id)!.total;
+    const next = (await c.post(`${base}/renew`).send({ teamIds: [A], order: 'reverse' }).expect(201)).body;
     await c.post(`${base}/renew`).send({}).expect(409);
 
     const nb = `/api/leagues/${next.leagueId}`;
     const nd = (await c.get(nb).expect(200)).body;
-    expect(nd).toMatchObject({ season: 2027, draftStatus: 'pre', name: 'L' });
-    expect(nd.teams).toHaveLength(3);
+    expect(nd).toMatchObject({ season: 2027, draftStatus: 'pre', name: 'L', maxTeams: (await c.get(base)).body.maxTeams });
+    expect(nd.teams).toHaveLength(2);
+    const oldName = (id: number) => (h2.teams as { id: number; name: string }[]).find((t) => t.id === id)!.name;
+    const h2 = (await c.get(base)).body;
+    const firstPick = totalOf(A) <= totalOf(C) ? oldName(A) : oldName(C);
+    expect(nd.teams.find((t: { draftSlot: number }) => t.draftSlot === 1).name).toBe(firstPick);
+    // This season points to the next one, on the league home and in chat.
+    expect(h2.nextLeagueId).toBe(next.leagueId);
+    const post = (await a.get(`${base}/chat`)).body.messages.find((x: { nextSeason: unknown }) => x.nextSeason);
+    expect(post.nextSeason).toEqual({ leagueId: next.leagueId, season: 2027 });
     const champName = (await c.get(base)).body.teams.find((t: { id: number }) => t.id === champ).name;
     const nh = (await c.get(`${nb}/history`).expect(200)).body;
     expect(nh.previousLeagueId).toBe(leagueId);

@@ -69,6 +69,7 @@ import type {
   ChatGif,
   ChatMove,
   ChatWaiverTurn,
+  RenewOptions,
   ChatPoll,
   ChatResponse,
   RecapResponse,
@@ -441,6 +442,7 @@ export class LeagueService {
       waivers: await this.waiverSummary(league, weeks),
       tradeMode: readTradeMode(league.trade_mode),
       tradesWaiting: await this.tradesWaiting(league, actor),
+      nextLeagueId: await this.nextLeagueId(league.id),
     };
   }
 
@@ -2363,11 +2365,30 @@ export class LeagueService {
    * teams (managers keep their accounts and team PINs), the trophy room carried over, and this
    * season's champion added to it. The draft starts fresh.
    */
-  async renewLeague(leagueId: string, actor: Actor): Promise<{ leagueId: string; teamId: number }> {
+  async renewLeague(leagueId: string, actor: Actor, options: RenewOptions = {}): Promise<{ leagueId: string; teamId: number; teamIds: number[] }> {
     if (!actor.isCommissioner || actor.teamId == null) throw forbidden();
     const old = await this.league(leagueId);
     if (await this.nextLeagueId(leagueId)) throw conflict('Next season has already been started.');
-    const [scores, teams, history] = await Promise.all([this.scores(leagueId), this.teams(leagueId), this.historyRows(leagueId)]);
+    const [scores, allTeams, history] = await Promise.all([this.scores(leagueId), this.teams(leagueId), this.historyRows(leagueId)]);
+    const keep = options.teamIds ? new Set([...options.teamIds, actor.teamId]) : null;
+    if (keep) for (const id of keep) if (!allTeams.some((t) => t.id === id)) throw badRequest('Unknown team.');
+    const teams = keep ? allTeams.filter((t) => keep.has(t.id)) : allTeams;
+    // Next season's draft order: last place picks first, a shuffle, or left for later.
+    const order = options.order ?? 'later';
+    const totals = new Map(scores.standings.map((r) => [r.teamId, r.total]));
+    const slotOf = new Map<number, number>();
+    if (order === 'reverse') {
+      [...teams]
+        .sort((a, b) => (totals.get(a.id) ?? 0) - (totals.get(b.id) ?? 0) || b.id - a.id)
+        .forEach((t, i) => slotOf.set(t.id, i + 1));
+    } else if (order === 'random') {
+      const shuffled = [...teams];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+      }
+      shuffled.forEach((t, i) => slotOf.set(t.id, i + 1));
+    }
     const awards = seasonAwards(scores);
     if (!awards.final) throw conflict('Start next season once this one is over.');
     const players = await this.playersOrEmpty();
@@ -2395,9 +2416,12 @@ export class LeagueService {
         const row = await one<{ id: number }>(
           q,
           `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at, account_id,
-             logo, color, motto, photo_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
-          [id, t.name, t.manager_name, t.sleeper_user_id, t.avatar, t.pin_hash, t.is_commissioner, at, t.account_id, t.logo, t.color, t.motto, t.photo_at],
+             logo, color, motto, photo_at, draft_slot)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+          [
+            id, t.name, t.manager_name, t.sleeper_user_id, t.avatar, t.pin_hash, t.is_commissioner, at, t.account_id, t.logo, t.color, t.motto,
+            t.photo_at, slotOf.get(t.id) ?? null,
+          ],
         );
         await q.query(
           `INSERT INTO team_photos (team_id, mime, data, updated_at) SELECT $1, mime, data, updated_at FROM team_photos WHERE team_id = $2`,
@@ -2431,9 +2455,16 @@ export class LeagueService {
           ],
         );
       }
+      // Tell this season's chat where next season lives.
+      await q.query('INSERT INTO chat_messages (league_id, team_id, body, created_at, next_season_json) VALUES ($1, NULL, $2, $3, $4)', [
+        old.id,
+        `🏆 The ${season} season is set up: same league, fresh draft.`,
+        at,
+        JSON.stringify({ leagueId: id, season }),
+      ]);
       return mine;
     });
-    return { leagueId: id, teamId: myNewTeam };
+    return { leagueId: id, teamId: myNewTeam, teamIds: teams.map((t) => t.id).filter((t) => t !== actor.teamId) };
   }
 
   // ------------------------------------------------------------------ waivers
@@ -3064,8 +3095,9 @@ export class LeagueService {
       draft_json: string | null;
       move_json: string | null;
       waiver_json: string | null;
+      next_season_json: string | null;
     }>(
-      'SELECT id, team_id, body, created_at, gif_json, awards_json, draft_json, move_json, waiver_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
+      'SELECT id, team_id, body, created_at, gif_json, awards_json, draft_json, move_json, waiver_json, next_season_json FROM chat_messages WHERE league_id = $1 ORDER BY id DESC LIMIT $2',
       [leagueId, Math.min(Math.max(limit, 1), 300)],
     );
     rows.reverse();
@@ -3119,6 +3151,7 @@ export class LeagueService {
         draftRecap: r.draft_json ? (JSON.parse(r.draft_json) as DraftReport) : null,
         move: r.move_json ? (JSON.parse(r.move_json) as ChatMove) : null,
         waiverTurn: r.waiver_json ? (JSON.parse(r.waiver_json) as ChatWaiverTurn) : null,
+        nextSeason: r.next_season_json ? (JSON.parse(r.next_season_json) as { leagueId: string; season: number }) : null,
       })),
       reactions: CHAT_REACTIONS,
       gifs,
