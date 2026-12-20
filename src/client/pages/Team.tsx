@@ -320,7 +320,7 @@ export function TeamPage() {
             {data.team.motto && <p className="team-motto">“{data.team.motto}”</p>}
             <p className="muted small">
               {data.team.managerName}
-              {data.team.isCommissioner ? ' · commissioner 🎩' : ''} · {data.roster.length}/{league.rosterSize} players
+              {data.team.isCommissioner ? ' · commissioner 🎩' : data.team.isCoCommissioner ? ' · co-commissioner 🎩' : ''} · {data.roster.length}/{league.rosterSize} players
             </p>
             {scores.data?.alive?.counts[teamId] && <AliveChip phase={scores.data.alive.phase} count={scores.data.alive.counts[teamId]!} />}
           </div>

@@ -65,11 +65,13 @@ import {
   readWaiverSettings,
   type WaiverSettings,
 } from '../shared/waivers.js';
+import { MAX_WAIVER_CLAIMS } from '../shared/types.js';
 import type {
   ChatGif,
   ChatMove,
   ChatWaiverTurn,
   RenewOptions,
+  LastSeasonOrder,
   ChatPoll,
   ChatResponse,
   RecapResponse,
@@ -112,6 +114,9 @@ import type {
   NewsFeed,
   WaiverState,
   WaiverSummary,
+  WaiverClaim,
+  DirectMessage,
+  DmInbox,
   WaiverTurnResult,
   WeekInfo,
 } from '../shared/types.js';
@@ -181,6 +186,7 @@ export interface TeamRow {
   account_id: string | null;
   is_commissioner: number;
   draft_slot: number | null;
+  previous_team_id: number | null;
   created_at: string;
   logo: string | null;
   color: string | null;
@@ -221,7 +227,10 @@ function parseIds(json: string): string[] {
 
 export interface Actor {
   teamId: number | null;
+  /** The commissioner or a co-commissioner: runs the league. */
   isCommissioner: boolean;
+  /** The commissioner (not a co-commissioner): can also name co-commissioners. */
+  isHeadCommissioner?: boolean;
 }
 
 export interface CreateLeagueInput {
@@ -320,7 +329,8 @@ export class LeagueService {
       [teamId, leagueId],
     );
     if (!row) return { teamId: null, isCommissioner: false };
-    return { teamId, isCommissioner: row.is_commissioner === 1 };
+    // 1 = the commissioner, 2 = a co-commissioner (same powers, except naming co-commissioners).
+    return { teamId, isCommissioner: row.is_commissioner >= 1, isHeadCommissioner: row.is_commissioner === 1 };
   }
 
   async weeks(league: LeagueRow, q: Queryable = this.db): Promise<WeekInfo[]> {
@@ -406,6 +416,7 @@ export class LeagueService {
       color: teamColor(t.color) ? t.color : null,
       motto: t.motto || null,
       isCommissioner: t.is_commissioner === 1,
+      isCoCommissioner: t.is_commissioner === 2,
       claimed: t.pin_hash != null || t.account_id != null,
       hasAccount: t.account_id != null,
       draftSlot: t.draft_slot,
@@ -439,10 +450,12 @@ export class LeagueService {
       draftAt: league.draft_status === 'pre' ? league.draft_at : null,
       myTeamId: actor.teamId,
       isCommissioner: actor.isCommissioner,
+      isHeadCommissioner: actor.isHeadCommissioner === true,
       waivers: await this.waiverSummary(league, weeks),
       tradeMode: readTradeMode(league.trade_mode),
       tradesWaiting: await this.tradesWaiting(league, actor),
       nextLeagueId: await this.nextLeagueId(league.id),
+      previousLeagueId: league.previous_league_id,
     };
   }
 
@@ -833,7 +846,7 @@ export class LeagueService {
     if (!actor.isCommissioner) throw forbidden();
     const team = await this.team(leagueId, teamId);
     if (team.account_id === account.id) return;
-    if (team.is_commissioner) throw conflict('The commissioner’s own team stays with the commissioner.');
+    if (team.is_commissioner === 1) throw conflict('The commissioner’s own team stays with the commissioner.');
     const other = await one<{ name: string }>(this.db, 'SELECT name FROM teams WHERE league_id = $1 AND account_id = $2', [
       leagueId,
       account.id,
@@ -842,7 +855,7 @@ export class LeagueService {
     try {
       await this.db.tx(async (q) => {
         await q.query(
-          `UPDATE teams SET account_id = $1, pin_hash = NULL,
+          `UPDATE teams SET account_id = $1, pin_hash = NULL, is_commissioner = 0,
              manager_name = CASE WHEN manager_name IN ('Practice', 'TBD') THEN $2 ELSE manager_name END
            WHERE id = $3`,
           [account.id, account.username, teamId],
@@ -858,9 +871,10 @@ export class LeagueService {
   async releaseTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const team = await this.team(leagueId, teamId);
-    if (team.is_commissioner) throw conflict('The commissioner’s team can’t be released.');
+    if (team.is_commissioner === 1) throw conflict('The commissioner’s team can’t be released.');
     await this.db.tx(async (q) => {
-      await q.query('UPDATE teams SET pin_hash = NULL, account_id = NULL WHERE id = $1', [teamId]);
+      // A co-commissioner's role goes with the manager, not the team.
+      await q.query('UPDATE teams SET pin_hash = NULL, account_id = NULL, is_commissioner = 0 WHERE id = $1', [teamId]);
       await q.query('DELETE FROM session_teams WHERE team_id = $1', [teamId]);
     });
   }
@@ -912,11 +926,20 @@ export class LeagueService {
     });
   }
 
+  /** The commissioner makes another manager a co-commissioner (same powers, except this one), or takes it back. */
+  async setCoCommissioner(leagueId: string, actor: Actor, teamId: number, on: boolean): Promise<void> {
+    if (!actor.isHeadCommissioner) throw forbidden('Only the commissioner can name co-commissioners.');
+    const team = await this.team(leagueId, teamId);
+    if (team.is_commissioner === 1) throw conflict('That’s the commissioner’s team.');
+    if (on && !team.pin_hash && !team.account_id) throw conflict('That team doesn’t have a manager yet.');
+    await this.db.query('UPDATE teams SET is_commissioner = $1 WHERE id = $2', [on ? 2 : 0, teamId]);
+  }
+
   async removeTeam(leagueId: string, actor: Actor, teamId: number): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const league = await this.league(leagueId);
     const team = await this.team(leagueId, teamId);
-    if (team.is_commissioner) throw conflict('The commissioner’s team can’t be removed.');
+    if (team.is_commissioner === 1) throw conflict('The commissioner’s team can’t be removed.');
     if (league.draft_status !== 'pre') throw conflict('Teams can’t be removed after the draft starts.');
     await this.db.query('DELETE FROM teams WHERE id = $1', [teamId]);
   }
@@ -1346,18 +1369,39 @@ export class LeagueService {
     }
   }
 
-  async setDraftOrder(leagueId: string, actor: Actor, order: number[] | 'random'): Promise<void> {
+  async setDraftOrder(leagueId: string, actor: Actor, order: number[] | 'random' | LastSeasonOrder): Promise<void> {
     if (!actor.isCommissioner) throw forbidden();
     const league = await this.league(leagueId);
     if (league.draft_status !== 'pre') throw conflict('The draft order is set once the draft starts.');
-    const ids = (await this.teams(leagueId)).map((t) => t.id);
-    const next = order === 'random' ? shuffle(ids) : order;
+    const teams = await this.teams(leagueId);
+    const ids = teams.map((t) => t.id);
+    const next = order === 'random' ? shuffle(ids) : Array.isArray(order) ? order : await this.lastSeasonOrder(league, teams, order);
     if (next.length !== ids.length || new Set(next).size !== ids.length || !next.every((id) => ids.includes(id))) {
       throw badRequest('The draft order must list every team exactly once.');
     }
     await this.db.tx(async (q) => {
       for (const [i, id] of next.entries()) await q.query('UPDATE teams SET draft_slot = $1 WHERE id = $2', [i + 1, id]);
     });
+  }
+
+  /**
+   * This league's teams in last season's final order (last place first, or the champion first).
+   * Teams are matched to last season's by the "run it back" link, then by account, then by name;
+   * new teams go at the end.
+   */
+  private async lastSeasonOrder(league: LeagueRow, teams: TeamRow[], order: LastSeasonOrder): Promise<number[]> {
+    if (!league.previous_league_id) throw conflict('This league has no last season to go by.');
+    const [scores, old] = await Promise.all([this.scores(league.previous_league_id), this.teams(league.previous_league_id)]);
+    const totals = new Map(scores.standings.map((r) => [r.teamId, r.total]));
+    const oldFor = (t: TeamRow) =>
+      old.find((o) => o.id === t.previous_team_id) ??
+      (t.account_id ? old.find((o) => o.account_id === t.account_id) : undefined) ??
+      old.find((o) => o.name === t.name && o.manager_name === t.manager_name);
+    const placed = teams.map((t) => ({ t, total: (() => { const o = oldFor(t); return o ? (totals.get(o.id) ?? 0) : null; })() }));
+    const dir = order === 'loserFirst' ? 1 : -1;
+    const known = placed.filter((x) => x.total != null).sort((a, b) => dir * (a.total! - b.total!) || a.t.id - b.t.id);
+    const fresh = placed.filter((x) => x.total == null);
+    return [...known, ...fresh].map((x) => x.t.id);
   }
 
   async startDraft(leagueId: string, actor: Actor): Promise<void> {
@@ -2377,9 +2421,10 @@ export class LeagueService {
     const order = options.order ?? 'later';
     const totals = new Map(scores.standings.map((r) => [r.teamId, r.total]));
     const slotOf = new Map<number, number>();
-    if (order === 'reverse') {
+    if (order === 'reverse' || order === 'winner') {
+      const dir = order === 'reverse' ? 1 : -1;
       [...teams]
-        .sort((a, b) => (totals.get(a.id) ?? 0) - (totals.get(b.id) ?? 0) || b.id - a.id)
+        .sort((a, b) => dir * ((totals.get(a.id) ?? 0) - (totals.get(b.id) ?? 0)) || b.id - a.id)
         .forEach((t, i) => slotOf.set(t.id, i + 1));
     } else if (order === 'random') {
       const shuffled = [...teams];
@@ -2416,11 +2461,11 @@ export class LeagueService {
         const row = await one<{ id: number }>(
           q,
           `INSERT INTO teams (league_id, name, manager_name, sleeper_user_id, avatar, pin_hash, is_commissioner, created_at, account_id,
-             logo, color, motto, photo_at, draft_slot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+             logo, color, motto, photo_at, draft_slot, previous_team_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
           [
             id, t.name, t.manager_name, t.sleeper_user_id, t.avatar, t.pin_hash, t.is_commissioner, at, t.account_id, t.logo, t.color, t.motto,
-            t.photo_at, slotOf.get(t.id) ?? null,
+            t.photo_at, slotOf.get(t.id) ?? null, t.id,
           ],
         );
         await q.query(
@@ -2769,6 +2814,155 @@ export class LeagueService {
     await this.postWaiverTurn(leagueId, true);
   }
 
+  // ----------------------------------------------------------- direct messages
+
+  /** Every other team in the league, with the latest message between you and how many you haven't read. */
+  async dmInbox(leagueId: string, actor: Actor): Promise<DmInbox> {
+    const me = actor.teamId;
+    if (me == null) throw forbidden();
+    const teams = await this.teams(leagueId);
+    const rows = await this.db.query<{ id: number; from_team: number; to_team: number; body: string; created_at: string; read_at: string | null }>(
+      `SELECT id, from_team, to_team, body, created_at, read_at FROM direct_messages
+       WHERE league_id = $1 AND (from_team = $2 OR to_team = $2) ORDER BY id`,
+      [leagueId, me],
+    );
+    const threads = teams
+      .filter((t) => t.id !== me)
+      .map((t) => {
+        const mine = rows.filter((r) => r.from_team === t.id || r.to_team === t.id);
+        const last = mine.at(-1);
+        return {
+          teamId: t.id,
+          last: last ? { id: last.id, fromTeamId: last.from_team, body: last.body, createdAt: last.created_at } : null,
+          unread: mine.filter((r) => r.to_team === me && r.read_at == null).length,
+        };
+      })
+      .sort((a, b) => (b.last?.id ?? 0) - (a.last?.id ?? 0));
+    return { threads, unread: threads.reduce((n, t) => n + t.unread, 0) };
+  }
+
+  /** The conversation with one team (newest 200), marked read. */
+  async dmThread(leagueId: string, actor: Actor, withTeamId: number): Promise<DirectMessage[]> {
+    const me = actor.teamId;
+    if (me == null) throw forbidden();
+    if (withTeamId === me) throw badRequest('That’s your own team.');
+    await this.team(leagueId, withTeamId);
+    await this.db.query('UPDATE direct_messages SET read_at = $1 WHERE league_id = $2 AND to_team = $3 AND from_team = $4 AND read_at IS NULL', [
+      this.now().toISOString(),
+      leagueId,
+      me,
+      withTeamId,
+    ]);
+    const rows = await this.db.query<{ id: number; from_team: number; body: string; created_at: string }>(
+      `SELECT id, from_team, body, created_at FROM direct_messages
+       WHERE league_id = $1 AND ((from_team = $2 AND to_team = $3) OR (from_team = $3 AND to_team = $2)) ORDER BY id DESC LIMIT 200`,
+      [leagueId, me, withTeamId],
+    );
+    return rows.reverse().map((r) => ({ id: r.id, fromTeamId: r.from_team, body: r.body, createdAt: r.created_at }));
+  }
+
+  async sendDm(leagueId: string, actor: Actor, toTeamId: number, body: string): Promise<DirectMessage> {
+    const me = actor.teamId;
+    if (me == null) throw forbidden();
+    if (toTeamId === me) throw badRequest('That’s your own team.');
+    const text = body.trim();
+    if (!text) throw badRequest('Write a message first.');
+    if (text.length > CHAT_MAX_LENGTH) throw badRequest(`Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    await this.team(leagueId, toTeamId);
+    const at = this.now().toISOString();
+    const row = await one<{ id: number }>(
+      this.db,
+      'INSERT INTO direct_messages (league_id, from_team, to_team, body, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [leagueId, me, toTeamId, text, at],
+    );
+    return { id: row!.id, fromTeamId: me, body: text, createdAt: at };
+  }
+
+  /** Told how each team's queued claims went when its turn came (the phone alert). */
+  onClaims: ((leagueId: string, teamId: number, result: { added: PlayerInfo | null; problems: string[] }) => void) | null = null;
+
+  /** This team's queued waiver claims, in order. */
+  async waiverClaims(leagueId: string, actor: Actor): Promise<WaiverClaim[]> {
+    if (actor.teamId == null) throw forbidden();
+    await this.league(leagueId);
+    const rows = await this.db.query<{ id: number; add_player_id: string; drop_player_id: string | null }>(
+      'SELECT id, add_player_id, drop_player_id FROM waiver_claims WHERE league_id = $1 AND team_id = $2 ORDER BY priority, id',
+      [leagueId, actor.teamId],
+    );
+    const players = await this.playersOrEmpty();
+    const info = (id: string): PlayerInfo => players.get(id) ?? { id, name: `Player ${id}`, position: '', team: null } as PlayerInfo;
+    return rows.map((r) => ({ id: r.id, add: info(r.add_player_id), drop: r.drop_player_id ? info(r.drop_player_id) : null }));
+  }
+
+  /** Replace this team's queued claims (in priority order). */
+  async setWaiverClaims(leagueId: string, actor: Actor, claims: { addPlayerId: string; dropPlayerId: string | null }[]): Promise<WaiverClaim[]> {
+    const teamId = actor.teamId;
+    if (teamId == null) throw forbidden();
+    const league = await this.league(leagueId);
+    if (this.waiverMode(league) !== 'waivers') throw conflict('Queued claims are for leagues on weekly waivers.');
+    if (league.draft_status !== 'complete') throw conflict('Waivers start after the draft.');
+    if (claims.length > MAX_WAIVER_CLAIMS) throw badRequest(`Queue up to ${MAX_WAIVER_CLAIMS} claims.`);
+    const players = await this.players();
+    const roster = (await this.teamRoster(teamId)).map((r) => r.player_id);
+    const full = roster.length >= rosterSize(league.bench_slots);
+    const taken = new Set(
+      (await this.db.query<{ player_id: string }>('SELECT player_id FROM roster_players WHERE league_id = $1', [leagueId])).map((r) => r.player_id),
+    );
+    const seen = new Set<string>();
+    for (const c of claims) {
+      const name = players.get(c.addPlayerId)?.name;
+      if (!name) throw badRequest('Unknown player.');
+      if (seen.has(c.addPlayerId)) throw badRequest(`${name} is already in your queue.`);
+      seen.add(c.addPlayerId);
+      if (taken.has(c.addPlayerId)) throw conflict(`${name} is already on a roster.`);
+      if (c.dropPlayerId && !roster.includes(c.dropPlayerId)) throw badRequest('That drop isn’t on your roster.');
+      if (full && !c.dropPlayerId) throw conflict(`Your roster is full: choose who to drop for ${name}.`);
+    }
+    const at = this.now().toISOString();
+    await this.db.tx(async (q) => {
+      await q.query('DELETE FROM waiver_claims WHERE league_id = $1 AND team_id = $2', [leagueId, teamId]);
+      for (const [i, c] of claims.entries()) {
+        await q.query(
+          'INSERT INTO waiver_claims (league_id, team_id, priority, add_player_id, drop_player_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
+          [leagueId, teamId, i, c.addPlayerId, c.dropPlayerId, at],
+        );
+      }
+    });
+    // It may be this team's turn right now.
+    await this.postWaiverTurn(leagueId, true);
+    return this.waiverClaims(leagueId, actor);
+  }
+
+  /**
+   * The team on the clock has claims queued: try them in order, and the first that works is its
+   * pick (which ends the turn). The queue is used up either way. Returns true if a claim went through.
+   */
+  private async runQueuedClaims(leagueId: string, teamId: number): Promise<boolean> {
+    // Taking the rows is the claim on running them: two lookers can't both run this team's queue.
+    const rows = await this.db.query<{ priority: number; id: number; add_player_id: string; drop_player_id: string | null }>(
+      'DELETE FROM waiver_claims WHERE league_id = $1 AND team_id = $2 RETURNING priority, id, add_player_id, drop_player_id',
+      [leagueId, teamId],
+    );
+    if (rows.length === 0) return false;
+    rows.sort((a, b) => a.priority - b.priority || a.id - b.id);
+    const players = await this.playersOrEmpty();
+    const problems: string[] = [];
+    let added: PlayerInfo | null = null;
+    for (const c of rows) {
+      try {
+        await this.transact(leagueId, { teamId, isCommissioner: false }, teamId, c.add_player_id, c.drop_player_id);
+        added = players.get(c.add_player_id) ?? null;
+        break;
+      } catch (err) {
+        problems.push(`${players.get(c.add_player_id)?.name ?? 'A player'}: ${(err as Error).message}`);
+        // The turn is over (or waivers closed): nothing else will work.
+        if (/turn|closed/i.test((err as Error).message)) break;
+      }
+    }
+    this.onClaims?.(leagueId, teamId, { added, problems });
+    return added != null;
+  }
+
   private waiverPostChecked = new Map<string, number>();
 
   /**
@@ -2792,6 +2986,8 @@ export class LeagueService {
     const teams = await this.teams(leagueId);
     const name = (id: number | null) => teams.find((t) => t.id === id)?.name ?? 'A team';
     const teamId = done ? null : (order[row.turn] ?? null);
+    // Queued claims run the moment the turn starts; a claim that goes through posts the next turn.
+    if (teamId != null && (await this.runQueuedClaims(leagueId, teamId))) return;
     const deadline = done ? null : this.waiverDeadline(row, s);
     const nextOpen = done ? await this.nextWaiverOpen(league, row, s) : null;
     const post: ChatWaiverTurn = {

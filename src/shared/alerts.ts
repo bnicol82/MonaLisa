@@ -7,13 +7,14 @@ export const ALERT_KINDS = [
   { id: 'lineup', label: 'Lineup check', hint: 'Game day, when a starter is out, on bye or missing' },
   { id: 'results', label: 'Results & knockouts', hint: 'Your week’s score and awards, and when your players’ NFL team is eliminated' },
   { id: 'mentions', label: '@mentions and polls', hint: 'Someone tags you or starts a poll in chat' },
+  { id: 'dms', label: 'Direct messages', hint: 'Someone sends you a private message' },
   { id: 'chat', label: 'Every chat message', hint: 'Off by default: busy leagues get chatty' },
 ] as const;
 
 export type AlertKind = (typeof ALERT_KINDS)[number]['id'];
 export type AlertPrefs = Record<AlertKind, boolean>;
 
-export const DEFAULT_ALERT_PREFS: AlertPrefs = { draft: true, joins: true, waivers: true, trades: true, lineup: true, results: true, mentions: true, chat: false };
+export const DEFAULT_ALERT_PREFS: AlertPrefs = { draft: true, joins: true, waivers: true, trades: true, lineup: true, results: true, mentions: true, dms: true, chat: false };
 
 export function readAlertPrefs(json: string | null | undefined): AlertPrefs {
   const prefs = { ...DEFAULT_ALERT_PREFS };

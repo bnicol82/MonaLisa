@@ -8,7 +8,8 @@ import { useToast } from '../components/Toast';
 import type { ChatMessage, ChatMove, ChatResponse, ChatWaiverTurn, LeagueDetail, TeamSummary, PlayerInfo } from '../../shared/types';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
 import { fmtDay, fmtTime } from '../format';
-import { markSeen } from '../chat-state';
+import { markSeen, useUnreadDms } from '../chat-state';
+import { DirectMessages } from '../components/DirectMessages';
 import { QUICK_CHAT, buzz } from '../fun';
 import { sounds } from '../sound';
 import { MentionSuggestions, MessageText, PollCard } from '../components/ChatExtras';
@@ -17,7 +18,7 @@ import { DraftRecapPost } from '../components/DraftRecapPost';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { weekLabel } from '../../shared/weeks';
 import { fmtWaiverDate, type WaiverSettings } from '../../shared/waivers';
 
@@ -33,7 +34,45 @@ const ONLY_EMOJI = /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u;
 // The meme maker loads when it's opened.
 const MemeMaker = lazy(() => import('../components/MemeMaker').then((m) => ({ default: m.MemeMaker })));
 
+/** The league chat, and private messages with one team at a time. */
 export function ChatPage() {
+  const { league } = useLeague();
+  const [params, setParams] = useSearchParams();
+  const member = league.myTeamId != null;
+  const dmParam = params.get('dm');
+  const tab = member && (dmParam != null || params.get('tab') === 'dms') ? 'dms' : 'league';
+  const withTeamId = dmParam ? Number(dmParam) : null;
+  const dmUnread = useUnreadDms(league.id, league.myTeamId);
+  const open = (next: { tab?: string; dm?: number | null }) => {
+    const p = new URLSearchParams();
+    if (next.dm != null) p.set('dm', String(next.dm));
+    else if (next.tab === 'dms') p.set('tab', 'dms');
+    setParams(p, { replace: true });
+  };
+  return (
+    <>
+      {member && withTeamId == null && (
+        <div className="chat-tabs" role="tablist" aria-label="Chat">
+          <button role="tab" aria-selected={tab === 'league'} className={tab === 'league' ? 'on' : ''} onClick={() => open({})}>
+            💬 League
+          </button>
+          <button role="tab" aria-selected={tab === 'dms'} className={tab === 'dms' ? 'on' : ''} onClick={() => open({ tab: 'dms' })}>
+            ✉️ Messages{dmUnread > 0 && <span className="chat-tab-badge">{dmUnread > 9 ? '9+' : dmUnread}</span>}
+          </button>
+        </div>
+      )}
+      {tab === 'dms' ? (
+        <div className="chat">
+          <DirectMessages league={league} withTeamId={withTeamId} onOpen={(id) => open({ tab: 'dms', dm: id })} />
+        </div>
+      ) : (
+        <LeagueChat />
+      )}
+    </>
+  );
+}
+
+function LeagueChat() {
   const { league } = useLeague();
   const member = league.myTeamId != null;
   const chat = useApi<ChatResponse>(member ? `/leagues/${league.id}/chat` : null, 4000);

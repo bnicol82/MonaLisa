@@ -402,7 +402,12 @@ function TeamsAdmin() {
       <p className="small muted">
         <strong>Assign</strong> puts a team straight into a manager’s Mona Lisa account: type their username (they make an
         account first, from the invite link or the home page). Someone locked out? <strong>Unlink</strong> signs their team
-        out everywhere so it can be assigned or claimed again. Rosters and points always stay put.
+        out everywhere so it can be assigned or claimed again. Rosters and points always stay put.{' '}
+        {league.isHeadCommissioner && (
+          <>
+            A <strong>co-commissioner</strong> gets the same powers as you, except naming co-commissioners.
+          </>
+        )}
       </p>
       <ul className="list">
         {league.teams.map((t) => (
@@ -412,7 +417,7 @@ function TeamsAdmin() {
               <strong>{t.name}</strong>
               <div className="muted small">
                 {t.managerName} · {t.hasAccount ? 'signs in with an account' : t.claimed ? 'signs in with a team PIN' : 'waiting to be claimed'}
-                {t.isCommissioner ? ' · commissioner' : ''}
+                {t.isCommissioner ? ' · commissioner' : t.isCoCommissioner ? ' · co-commissioner' : ''}
               </div>
             </div>
             {!t.isCommissioner && (
@@ -426,6 +431,29 @@ function TeamsAdmin() {
                 }}
               >
                 {t.claimed ? 'Reassign' : 'Assign'}
+              </button>
+            )}
+            {league.isHeadCommissioner && !t.isCommissioner && (t.claimed || t.isCoCommissioner) && (
+              <button
+                className={`btn btn-small ${t.isCoCommissioner ? 'btn-ghost' : ''}`}
+                disabled={action.busy}
+                title={t.isCoCommissioner ? 'Take back co-commissioner powers' : 'Let this manager help run the league'}
+                onClick={() => {
+                  const on = !t.isCoCommissioner;
+                  if (
+                    on &&
+                    !window.confirm(
+                      `Make ${t.managerName} a co-commissioner? They can change settings, run the draft and waivers, review trades and manage rosters. Only you can name co-commissioners.`,
+                    )
+                  )
+                    return;
+                  void run(async () => {
+                    await api(`/leagues/${league.id}/teams/${t.id}/co-commissioner`, { body: { on } });
+                    toast(on ? `${t.managerName} is a co-commissioner` : `${t.managerName} is no longer a co-commissioner`, on ? '🎩' : '👋');
+                  });
+                }}
+              >
+                {t.isCoCommissioner ? 'Remove co-commish' : 'Make co-commish'}
               </button>
             )}
             {!t.isCommissioner && t.claimed && (

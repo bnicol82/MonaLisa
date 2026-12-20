@@ -845,6 +845,115 @@ describe('Mona Lisa API', () => {
     expect((await c.get(`${base}/waivers`)).body.mode).toBe('open');
   });
 
+  it('runs queued waiver claims the moment a team’s turn starts, with backups', async () => {
+    const { app, setNow } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    await c.patch(base).send({ benchSlots: 0 }).expect(200);
+    const code = (await c.get(base)).body.inviteCode;
+    const m1 = request.agent(app);
+    const m2 = request.agent(app);
+    await m1.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    await m2.post(`/api/join/${code}`).send({ teamName: 'Chiaroscuro', managerName: 'Gian', pin: '1111' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; name: string; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M1 = teams.find((t) => t.name === 'Sfumato')!.id;
+    const M2 = teams.find((t) => t.name === 'Chiaroscuro')!.id;
+    const agentFor = new Map([[C, c], [M1, m1], [M2, m2]]);
+    await c.post(`${base}/draft/order`).send({ order: [C, M1, M2] }).expect(200);
+    // Queued claims wait for the draft.
+    await m1.put(`${base}/waivers/claims`).send({ claims: [{ addPlayerId: 'WR1', dropPlayerId: null }] }).expect(409);
+    await c.post(`${base}/draft/start`).expect(200);
+    const picks: [number, string][] = [
+      [C, 'QB1'], [M1, 'WR2'], [M2, 'QB2'], [M2, 'RB2'], [M1, 'RB3'], [C, 'RB1'],
+      [C, 'K1'], [M1, 'TE2'], [M2, 'TE3'], [M2, 'KC'], [M1, 'BUF'], [C, 'PHI'],
+    ];
+    for (const [team, playerId] of picks) await agentFor.get(team)!.post(`${base}/draft/pick`).send({ playerId }).expect(200);
+
+    // Claims are checked when they're saved.
+    const put = (agent: typeof c, claims: { addPlayerId: string; dropPlayerId: string | null }[]) => agent.put(`${base}/waivers/claims`).send({ claims });
+    expect((await put(m1, [{ addPlayerId: 'WR1', dropPlayerId: null }]).expect(409)).body.error).toMatch(/roster is full/);
+    await put(m1, [{ addPlayerId: 'QB1', dropPlayerId: 'RB3' }]).expect(409);
+    await put(m1, [{ addPlayerId: 'WR1', dropPlayerId: 'QB1' }]).expect(400);
+    await put(m1, [{ addPlayerId: 'WR1', dropPlayerId: 'RB3' }, { addPlayerId: 'WR1', dropPlayerId: 'TE2' }]).expect(400);
+    await request(app).get(`${base}/waivers/claims`).expect(401);
+
+    // Both queue the same top player; Sfumato has a backup.
+    await put(m2, [{ addPlayerId: 'WR1', dropPlayerId: 'TE3' }]).expect(200);
+    const mine = (await put(m1, [{ addPlayerId: 'WR1', dropPlayerId: 'RB3' }, { addPlayerId: 'WR3', dropPlayerId: 'TE2' }]).expect(200)).body;
+    expect(mine.map((x: { add: { id: string }; drop: { id: string } }) => [x.add.id, x.drop.id])).toEqual([['WR1', 'RB3'], ['WR3', 'TE2']]);
+    expect((await m2.get(`${base}/waivers/claims`).expect(200)).body).toHaveLength(1);
+
+    // Waivers open Tuesday 8 AM ET (worst first: M2, M1, C). Both queues run right away.
+    setNow('2026-12-29T13:30:00Z');
+    await c.get(base).expect(200);
+    const state = (await c.get(`${base}/waivers`)).body;
+    expect(state.period).toMatchObject({ turn: 2, onClockTeamId: C });
+    expect(state.period.results.map((r: { teamId: number; outcome: string; playerId?: string }) => [r.teamId, r.outcome, r.playerId])).toEqual([
+      [M2, 'pick', 'WR1'],
+      [M1, 'pick', 'WR3'],
+    ]);
+    const roster = async (agent: typeof c, id: number) => (await agent.get(`${base}/teams/${id}`)).body.roster.map((p: { id: string }) => p.id);
+    expect(await roster(m1, M1)).toContain('WR3');
+    expect(await roster(m1, M1)).not.toContain('TE2');
+    expect(await roster(m2, M2)).toContain('WR1');
+    // The queues are used up, and chat shows the moves and only the team that's actually up.
+    expect((await m1.get(`${base}/waivers/claims`)).body).toEqual([]);
+    expect((await m2.get(`${base}/waivers/claims`)).body).toEqual([]);
+    const messages = (await m1.get(`${base}/chat`)).body.messages as { waiverTurn?: { teamId: number }; move?: { teamId: number } }[];
+    expect(messages.filter((x) => x.waiverTurn).map((x) => x.waiverTurn!.teamId)).toEqual([C]);
+    expect(messages.filter((x) => x.move).map((x) => x.move!.teamId)).toEqual([M2, M1]);
+
+    // Saving a queue during your own turn runs it right away.
+    await put(c, [{ addPlayerId: 'WR4', dropPlayerId: 'PHI' }]).expect(200);
+    expect((await c.get(`${base}/waivers`)).body.period.closedAt).not.toBeNull();
+  });
+
+  it('sends private direct messages between two teams, with unread counts', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z');
+    const c = request.agent(app);
+    const { leagueId } = (await c.post('/api/leagues').send({ name: 'Mona Lisa', season: 2026, maxTeams: 3, team: commish }).expect(201)).body;
+    const base = `/api/leagues/${leagueId}`;
+    const code = (await c.get(base)).body.inviteCode;
+    const m1 = request.agent(app);
+    const m2 = request.agent(app);
+    await m1.post(`/api/join/${code}`).send({ teamName: 'Sfumato', managerName: 'Lisa', pin: '0000' }).expect(201);
+    await m2.post(`/api/join/${code}`).send({ teamName: 'Chiaroscuro', managerName: 'Gian', pin: '1111' }).expect(201);
+    const teams = (await c.get(base)).body.teams as { id: number; name: string; isCommissioner: boolean }[];
+    const C = teams.find((t) => t.isCommissioner)!.id;
+    const M1 = teams.find((t) => t.name === 'Sfumato')!.id;
+    const M2 = teams.find((t) => t.name === 'Chiaroscuro')!.id;
+
+    await request(app).get(`${base}/dms`).expect(401);
+    await m1.post(`${base}/dms/${M1}`).send({ body: 'hi me' }).expect(400);
+    await m1.post(`${base}/dms/${M2}`).send({ body: '   ' }).expect(400);
+    await m1.post(`${base}/dms/99999`).send({ body: 'hello?' }).expect(404);
+    const sent = (await m1.post(`${base}/dms/${M2}`).send({ body: 'Want to talk a trade?' }).expect(201)).body;
+    expect(sent).toMatchObject([{ fromTeamId: M1, body: 'Want to talk a trade?' }]);
+    await m1.post(`${base}/dms/${M2}`).send({ body: 'My WR for your RB' }).expect(201);
+
+    // Gian has 2 unread from Sfumato; the commissioner sees nothing (it's private).
+    let inbox = (await m2.get(`${base}/dms`).expect(200)).body;
+    expect(inbox.unread).toBe(2);
+    expect(inbox.threads[0]).toMatchObject({ teamId: M1, unread: 2, last: { body: 'My WR for your RB', fromTeamId: M1 } });
+    expect(inbox.threads.map((t: { teamId: number }) => t.teamId).sort()).toEqual([M1, C].sort());
+    const cInbox = (await c.get(`${base}/dms`)).body;
+    expect(cInbox.unread).toBe(0);
+    expect(cInbox.threads.every((t: { last: unknown }) => t.last === null)).toBe(true);
+    expect((await c.get(`${base}/dms/${M1}`)).body).toEqual([]);
+
+    // Opening the thread reads it; the reply goes the other way.
+    expect((await m2.get(`${base}/dms/${M1}`)).body.map((m: { body: string }) => m.body)).toEqual(['Want to talk a trade?', 'My WR for your RB']);
+    expect((await m2.get(`${base}/dms`)).body.unread).toBe(0);
+    await m2.post(`${base}/dms/${M1}`).send({ body: 'Deal 🤝' }).expect(201);
+    inbox = (await m1.get(`${base}/dms`)).body;
+    expect(inbox.unread).toBe(1);
+    expect(inbox.threads[0]).toMatchObject({ teamId: M2, unread: 1, last: { body: 'Deal 🤝', fromTeamId: M2 } });
+    // Nothing shows up in the league chat.
+    expect((await c.get(`${base}/chat`)).body.messages.some((m: { body: string }) => /trade|Deal/.test(m.body))).toBe(false);
+  });
+
   it('runs a timed draft: clock, autopick, pause, and reset', async () => {
     const { app, setNow } = await setup('2026-12-17T12:00:00Z');
     const at = (seconds: number) => setNow(new Date(Date.parse('2026-12-17T12:00:00Z') + seconds * 1000).toISOString());
@@ -1869,6 +1978,33 @@ describe('Mona Lisa API', () => {
     return { c, a, b, C, A, B, leagueId, base };
   }
 
+  it('lets the commissioner name co-commissioners with the same powers', async () => {
+    const { app } = await setup('2026-12-17T12:00:00Z');
+    const { c, a, b, C, A, B, base } = await draftedLeague(app);
+    await a.patch(base).send({ tradeMode: 'off' }).expect(403);
+    await a.post(`${base}/teams/${B}/co-commissioner`).send({ on: true }).expect(403);
+    await c.post(`${base}/teams/${C}/co-commissioner`).send({ on: true }).expect(409);
+    await c.post(`${base}/teams/${A}/co-commissioner`).send({ on: true }).expect(200);
+    let d = (await a.get(base)).body;
+    expect(d).toMatchObject({ isCommissioner: true, isHeadCommissioner: false });
+    expect(d.teams.find((t: { id: number }) => t.id === A)).toMatchObject({ isCommissioner: false, isCoCommissioner: true });
+    // Same powers: settings and other rosters. Not naming co-commissioners, or touching the commissioner's team.
+    await a.patch(base).send({ tradeMode: 'off' }).expect(200);
+    await a.post(`${base}/transactions`).send({ teamId: B, dropPlayerId: 'QB3' }).expect(200);
+    await a.post(`${base}/teams/${B}/co-commissioner`).send({ on: true }).expect(403);
+    await a.post(`${base}/teams/${C}/release`).send({}).expect(409);
+    expect((await c.get(base)).body.isHeadCommissioner).toBe(true);
+    // Taken back: a regular manager again. Unlinking a team clears the role too.
+    await c.post(`${base}/teams/${A}/co-commissioner`).send({ on: false }).expect(200);
+    await a.patch(base).send({ tradeMode: 'vote' }).expect(403);
+    await c.post(`${base}/teams/${B}/co-commissioner`).send({ on: true }).expect(200);
+    await c.post(`${base}/teams/${B}/release`).send({}).expect(200);
+    d = (await c.get(base)).body;
+    expect(d.teams.find((t: { id: number }) => t.id === B).isCoCommissioner).toBe(false);
+    await c.post(`${base}/teams/${B}/co-commissioner`).send({ on: true }).expect(409);
+    expect(b).toBeDefined();
+  });
+
   it('picks from a draft queue on autopick and grades the draft', async () => {
     const { app, setNow } = await setup('2026-12-17T12:00:00Z');
     const c = request.agent(app);
@@ -2050,6 +2186,16 @@ describe('Mona Lisa API', () => {
     const h2 = (await c.get(base)).body;
     const firstPick = totalOf(A) <= totalOf(C) ? oldName(A) : oldName(C);
     expect(nd.teams.find((t: { draftSlot: number }) => t.draftSlot === 1).name).toBe(firstPick);
+    // In the new season's lobby, the commissioner can order by last season either way.
+    expect(nd.previousLeagueId).toBe(leagueId);
+    const champFirst = totalOf(A) >= totalOf(C) ? oldName(A) : oldName(C);
+    await a.post(`${nb}/draft/order`).send({ lastSeason: 'winnerFirst' }).expect(401);
+    await c.post(`${nb}/draft/order`).send({ lastSeason: 'winnerFirst' }).expect(200);
+    const slot1 = async () => (await c.get(nb)).body.teams.find((t: { draftSlot: number }) => t.draftSlot === 1).name;
+    expect(await slot1()).toBe(champFirst);
+    await c.post(`${nb}/draft/order`).send({ lastSeason: 'loserFirst' }).expect(200);
+    expect(await slot1()).toBe(firstPick);
+    await c.post(`${base}/draft/order`).send({ lastSeason: 'loserFirst' }).expect(409);
     // This season points to the next one, on the league home and in chat.
     expect(h2.nextLeagueId).toBe(next.leagueId);
     const post = (await a.get(`${base}/chat`)).body.messages.find((x: { nextSeason: unknown }) => x.nextSeason);

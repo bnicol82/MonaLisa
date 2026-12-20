@@ -30,7 +30,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
    account (or makes one right there) and picks or creates their team. The invite box takes the code, the
    link, or the whole invite message pasted in.
 3. **Draft**: a snake draft, one round per roster spot. The commissioner sets or randomizes the order and can pick
-   for anyone. (Or skip it by copying rosters from the Sleeper league.)
+   for anyone. (Or skip it by copying rosters from the Sleeper league.) A league that was run back from last season
+   can also set the order **by last season's finish**: 📉 last place first or 🏆 champion first. Teams are matched to
+   last season by team, then account, then name and manager; new teams go at the end.
    - **Draft time** (optional): the commissioner sets a date and time in the draft lobby and the draft starts by
      itself then (the first time anyone opens the league after that time; the draft room checks every few
      seconds). The league header counts down to it. The commissioner can still start it early.
@@ -72,6 +74,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
    - The commissioner can add or drop for any team at any time (labeled in the feed); doing it for the team on the
      clock counts as that team's claim. The commissioner can also skip the team on the clock, open waivers now (or
      restart them with a fresh order), and close them.
+   - **Queued claims**: when it isn't your turn, tap the list button next to a free agent (or "Queue a waiver
+     claim" on the player card) to line up "add X, drop Y", up to 10, in order. They run the moment your turn
+     starts: the first one that still works is your move (it ends your turn), the rest are cleared, and you get a
+     phone alert saying how it went. If none work, you're still up and can pick by hand.
    - Settings → Waivers changes the hours per team, the daily clock window, the time zone, the day and hour waivers
      open, and how many times through the order. Or switch to **open pickups** (anyone, any time, first come first
      served), or turn free agency off.
@@ -126,10 +132,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
   **Run it back** (also offered on the league home once the Super Bowl is final) makes a new league with the same
   name, managers (accounts and PINs) and settings, a fresh draft and a new invite code, and carries the trophy room
   over with this year's champion added. The commissioner picks who's coming back (open spots fill from the new invite
-  link) and the draft order: last place first, random, or set later. Returning managers get a phone alert, and this
+  link) and the draft order: last place first, champion first, random, or set later. Returning managers get a phone alert, and this
   season's chat and league home link to the new one.
 - **Chat**: league chat with emoji reactions and an unread badge on the tab. Mona Lisa posts every pickup and drop (add and drop, add only or drop only), and on waiver weeks who's up, their deadline (time and time left) and who's next, then when the week's waivers are done. Messages
-  can be deleted by their author or the commissioner. Type **@** to tag a team (or **@league** for everyone): the
+  can be deleted by their author or the commissioner. The **✉️ Messages** tab next to the league chat holds private
+  one-on-one messages with each other team (only the two teams see them), with unread counts on the Chat tab and a
+  phone alert (Direct messages, on by default). Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
   🎬 Clips (short videos; they play silently, tap one for sound), 🏈 Football, ⭐ Favorites (tap the star on any tile)
   and 🕒 Recent (both kept on that phone), plus fantasy quick searches (Trash Talk, Bad Beats, Touchdown, Choke Job,
@@ -166,6 +174,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
   practice status, depth-chart spot, bio, how often they were added or dropped on Sleeper today, **ESPN news**
   (the latest ESPN Fantasy note on top: what happened plus RotoWire's analysis, tap to read it all; then ESPN
   stories), and links to their ESPN profile and more news.
+- **Co-commissioners**: the commissioner can name other managers co-commissioners in Settings → Teams. They have
+  the same powers (settings, draft, waivers, trades, moves for any team) except naming or removing
+  co-commissioners, and they can't remove or reassign the commissioner.
 - **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
   Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
 - **Playoffs**: the NFL playoff picture for each conference in seed order (division leaders, wild cards, in the

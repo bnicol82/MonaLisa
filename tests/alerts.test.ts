@@ -31,7 +31,7 @@ describe('phone alerts', () => {
       league: async () => ({ name: 'Gallery' }),
       waiverState: async () => ({
         settings: { timeZone: 'America/New_York' },
-        period: { deadline: '2026-12-29T17:00:00.000Z', clockRunning: true, resumesAt: null },
+        period: { deadline: '2026-12-29T17:00:00.000Z', clockRunning: true, resumesAt: null, onClockTeamId: 2, turn: 1 },
       }),
     });
     const summary = { mode: 'waivers', open: true, week: 17, onClockTeamId: 2, turn: 1, nextOpenAt: null } as const;

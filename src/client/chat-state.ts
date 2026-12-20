@@ -1,10 +1,12 @@
 /** Remembers the last chat message seen per league, so the nav can show an unread count. */
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import type { ChatResponse } from '../shared/types';
+import type { ChatResponse, DmInbox } from '../shared/types';
 
 const key = (leagueId: string) => `ml-chat-seen:${leagueId}`;
 const EVENT = 'ml-chat-seen';
+/** A direct-message thread was opened (and so read). */
+export const DM_EVENT = 'ml-dm-read';
 
 export function lastSeen(leagueId: string): number {
   return Number(localStorage.getItem(key(leagueId)) ?? 0);
@@ -43,4 +45,28 @@ export function useUnreadChat(leagueId: string, myTeamId: number | null): number
   }, [leagueId, myTeamId]);
 
   return messages.filter((m) => m.id > seen && (m.move?.teamId ?? m.teamId) !== myTeamId).length;
+}
+
+/** Unread direct messages (checked every 20 seconds, and when a thread is opened). */
+export function useUnreadDms(leagueId: string, myTeamId: number | null): number {
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    if (myTeamId == null) return;
+    let alive = true;
+    const load = () => {
+      if (document.visibilityState !== 'visible') return;
+      api<DmInbox>(`/leagues/${leagueId}/dms`)
+        .then((r) => alive && setUnread(r.unread))
+        .catch(() => {});
+    };
+    load();
+    const id = window.setInterval(load, 20_000);
+    window.addEventListener(DM_EVENT, load);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+      window.removeEventListener(DM_EVENT, load);
+    };
+  }, [leagueId, myTeamId]);
+  return unread;
 }

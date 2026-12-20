@@ -11,7 +11,7 @@ import { useToast } from '../components/Toast';
 import type { LeagueDetail, NflStandings } from '../../shared/types';
 import { NflContext } from '../nfl';
 import { fmtCountdown, fmtDateTime } from '../format';
-import { useUnreadChat } from '../chat-state';
+import { useUnreadChat, useUnreadDms } from '../chat-state';
 import { myWaiverTurn } from '../waivers';
 import { rememberLeague, useMyLeagues } from '../leagues';
 import { LeagueList } from '../components/MyLeagues';
@@ -40,7 +40,7 @@ export function LeagueLayout() {
   const [presetTeam, setPresetTeam] = useState<number | null>(null);
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const unread = useUnreadChat(leagueId!, league?.myTeamId ?? null);
+  const unread = useUnreadChat(leagueId!, league?.myTeamId ?? null) + useUnreadDms(leagueId!, league?.myTeamId ?? null);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -376,7 +376,7 @@ function LeagueMenu({
                 </strong>
                 <div className="small muted ellipsis">
                   {me.managerName}
-                  {me.isCommissioner ? ' · commissioner 🎩' : ''}
+                  {me.isCommissioner ? ' · commissioner 🎩' : me.isCoCommissioner ? ' · co-commissioner 🎩' : ''}
                 </div>
               </div>
             </div>

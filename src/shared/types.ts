@@ -36,6 +36,8 @@ export interface TeamSummary {
   color: string | null;
   motto: string | null;
   isCommissioner: boolean;
+  /** A co-commissioner: helps run the league with the commissioner's powers. */
+  isCoCommissioner: boolean;
   /** Someone owns the team: it has a team PIN or belongs to an account. */
   claimed: boolean;
   /** The team belongs to a Mona Lisa account, and signs in only through it. */
@@ -104,13 +106,18 @@ export interface LeagueDetail {
   /** When the draft starts by itself, if the commissioner scheduled it. */
   draftAt: string | null;
   myTeamId: number | null;
+  /** I run the league: the commissioner or a co-commissioner. */
   isCommissioner: boolean;
+  /** I'm the commissioner (not a co-commissioner): I can name co-commissioners. */
+  isHeadCommissioner: boolean;
   waivers: WaiverSummary;
   tradeMode: TradeMode;
   /** Trades waiting on me: offers to answer, trades to review or vote on. */
   tradesWaiting: number;
   /** Next season's league, once the commissioner has started it ("run it back"). */
   nextLeagueId: string | null;
+  /** Last season's league, when this one was started with "run it back". */
+  previousLeagueId: string | null;
 }
 
 /** Enough about waivers for badges and callouts on every page. */
@@ -161,6 +168,35 @@ export interface WaiverState {
   period: WaiverPeriodView | null;
   nextOpenAt: string | null;
   players: Record<string, PlayerInfo>;
+}
+
+/** A queued waiver claim: add this player (dropping that one), tried the moment the team's turn starts. */
+export interface WaiverClaim {
+  id: number;
+  add: PlayerInfo;
+  drop: PlayerInfo | null;
+}
+
+export const MAX_WAIVER_CLAIMS = 10;
+
+/** A direct message between two teams in a league. */
+export interface DirectMessage {
+  id: number;
+  fromTeamId: number;
+  body: string;
+  createdAt: string;
+}
+
+/** A conversation with one other team: the latest message and how many are unread. */
+export interface DmThread {
+  teamId: number;
+  last: DirectMessage | null;
+  unread: number;
+}
+
+export interface DmInbox {
+  threads: DmThread[];
+  unread: number;
 }
 
 export interface StarterScore {
@@ -463,12 +499,15 @@ export interface ChatMessage {
 }
 
 /** How next season's draft order is set when the league runs it back. */
-export type RenewOrder = 'reverse' | 'random' | 'later';
+export type RenewOrder = 'reverse' | 'winner' | 'random' | 'later';
+
+/** Draft order from last season's final standings: last place first, or the champion first. */
+export type LastSeasonOrder = 'loserFirst' | 'winnerFirst';
 
 export interface RenewOptions {
   /** This season's teams to bring back (the commissioner's always comes). Default: all. */
   teamIds?: number[];
-  /** reverse: last place picks first. random: shuffled. later: set it before the draft. */
+  /** reverse: last place picks first. winner: the champion picks first. random: shuffled. later: set it before the draft. */
   order?: RenewOrder;
 }
 

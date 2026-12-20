@@ -163,6 +163,31 @@ CREATE TABLE IF NOT EXISTS waiver_periods (
   PRIMARY KEY (league_id, week)
 );
 
+-- Direct messages: private, one team to another, inside a league.
+CREATE TABLE IF NOT EXISTS direct_messages (
+  id         SERIAL PRIMARY KEY,
+  league_id  TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  from_team  INTEGER NOT NULL,
+  to_team    INTEGER NOT NULL,
+  body       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  read_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS direct_messages_to ON direct_messages(league_id, to_team);
+CREATE INDEX IF NOT EXISTS direct_messages_from ON direct_messages(league_id, from_team);
+
+-- Queued waiver claims: "add X, drop Y" in priority order, tried the moment the team's turn starts.
+CREATE TABLE IF NOT EXISTS waiver_claims (
+  id             SERIAL PRIMARY KEY,
+  league_id      TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  team_id        INTEGER NOT NULL,
+  priority       INTEGER NOT NULL,
+  add_player_id  TEXT NOT NULL,
+  drop_player_id TEXT,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS waiver_claims_team ON waiver_claims(league_id, team_id);
+
 -- Team identity: logo choice (NULL = automatic, 'initials', 'sleeper', 'photo' or 'emoji:🦁'),
 -- color (a palette id), motto, and when the uploaded photo last changed (for its URL).
 ALTER TABLE leagues ADD COLUMN IF NOT EXISTS lock_mode TEXT;
@@ -188,6 +213,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 -- A session can be signed in to an account (all its teams) as well as to single teams by PIN.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE;
 -- The account that owns a team; a linked team signs in only through its account.
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS previous_team_id INTEGER;
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS teams_account ON teams(account_id);
 -- One team per account in each league.

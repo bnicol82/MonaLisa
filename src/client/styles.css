@@ -6203,3 +6203,33 @@ button.news-sum {
   color: #0b1020;
   background: #7dd3fc;
 }
+
+/* Queued waiver claims */
+.claim-list { list-style: none; margin: 8px 0 6px; padding: 0; display: grid; gap: 6px; }
+.claim-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 12px; background: var(--surface-2, rgba(255, 255, 255, 0.04)); }
+.claim-rank { width: 22px; text-align: center; font-weight: 800; color: var(--gold); }
+.claim-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.claim-text strong { display: flex; align-items: center; gap: 6px; }
+
+/* Chat: League / Messages tabs and direct messages */
+.chat-tabs { display: flex; gap: 6px; padding: 4px; margin-bottom: 6px; border-radius: 999px; background: var(--surface-2); position: sticky; top: 0; z-index: 3; }
+.chat-tabs button { flex: 1; padding: 8px 10px; border-radius: 999px; font-weight: 750; color: var(--muted, #a3a9bf); display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.chat-tabs button.on { background: var(--surface, #151a2b); color: var(--text, #fff); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); }
+.chat-tab-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--coral); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.dm-list { display: grid; gap: 6px; }
+.dm-thread { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border-radius: 16px; background: var(--surface-2); text-align: left; }
+.dm-thread.unread strong { color: var(--gold); }
+.dm-thread-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.dm-thread-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.dm-thread-side .badge-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--coral); color: #fff; font-size: 11px; font-weight: 800; line-height: 20px; text-align: center; }
+.dm-convo { display: flex; flex-direction: column; gap: 4px; }
+.dm-head { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08)); margin-bottom: 6px; position: sticky; top: 0; z-index: 3; background: var(--bg, #0b0e18); }
+.chat-tabs button, .dm-thread { border: 0; font: inherit; box-sizing: border-box; cursor: pointer; }
+.chat-tabs button { background: transparent; }
+.chat-tabs button.on { background: var(--surface); }
+.dm-thread { color: var(--text); }
+.claim-row { min-width: 0; }
+.claim-row .icon-btn { width: 30px; height: 30px; min-width: 30px; padding: 0; }
+.dm-list { grid-template-columns: minmax(0, 1fr); }
+.dm-thread { min-width: 0; max-width: 100%; }
+.claim-text strong { flex-wrap: wrap; line-height: 1.25; }

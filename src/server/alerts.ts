@@ -14,7 +14,7 @@ import type { PushSender, PushTarget } from './push.js';
 import { HttpError, badRequest } from './errors.js';
 import { ALERT_KINDS, readAlertPrefs, type AlertKind, type AlertPayload, type AlertPrefs, type PushStatus } from '../shared/alerts.js';
 import { lineupProblemsText } from '../shared/lineup-check.js';
-import type { DraftState, TradeView, WaiverSummary } from '../shared/types.js';
+import type { DraftState, PlayerInfo, TradeView, WaiverSummary } from '../shared/types.js';
 import { readTradeMode } from '../shared/trades.js';
 import { fmtWaiverDate } from '../shared/waivers.js';
 
@@ -260,7 +260,7 @@ export class AlertService {
         const reviewers =
           mode === 'vote'
             ? teams.filter((t) => (t.pin_hash || t.account_id) && !both.includes(t.id)).map((t) => t.id)
-            : teams.filter((t) => t.is_commissioner === 1).map((t) => t.id);
+            : teams.filter((t) => t.is_commissioner >= 1).map((t) => t.id);
         await this.sendToTeams(reviewers, 'trades', {
           title: mode === 'vote' ? `Vote on a trade in ${league.name}` : `A trade needs your OK in ${league.name}`,
           body: `${name(trade.fromTeamId)} ⇄ ${name(trade.toTeamId)}`,
@@ -289,6 +289,8 @@ export class AlertService {
     this.once(`waivers:${leagueId}`, `waivers:${leagueId}:${summary.week}:${summary.turn}`, async () => {
       const [league, state] = await Promise.all([this.service.league(leagueId), this.service.waiverState(leagueId)]);
       const p = state.period;
+      // A queued claim may already have used this turn.
+      if (!p || p.onClockTeamId !== teamId || p.turn !== summary.turn) return;
       const when = p?.deadline ? `Deadline ${fmtWaiverDate(Date.parse(p.deadline), state.settings)}` : null;
       const left = p?.deadline ? fmtLeft(Date.parse(p.deadline) - this.now().getTime()) : null;
       const paused = p && !p.clockRunning && p.resumesAt ? ` The clock starts ${fmtWaiverDate(Date.parse(p.resumesAt), state.settings)}.` : '';
@@ -299,6 +301,22 @@ export class AlertService {
         tag: `waivers:${leagueId}`,
       });
     });
+  }
+
+  /** A team's queued waiver claims ran when its turn started: what happened. */
+  claims(leagueId: string, teamId: number, result: { added: PlayerInfo | null; problems: string[] }): void {
+    if (!this.sender) return;
+    this.background((async () => {
+      const league = await this.service.league(leagueId);
+      await this.sendToTeams([teamId], 'waivers', result.added
+        ? { title: `✅ Waiver claim went through · ${league.name}`, body: `You added ${result.added.name}.`, url: `/l/${leagueId}/team`, tag: `waivers:${leagueId}` }
+        : {
+            title: `⚠️ Your queued claims didn’t go through · ${league.name}`,
+            body: `${result.problems.slice(0, 2).join(' ')} You’re still up: make your add/drop or pass.`,
+            url: `/l/${leagueId}/players`,
+            tag: `waivers:${leagueId}`,
+          });
+    })());
   }
 
   /** A week's awards were posted: tell each team how its week went (once per week). */
@@ -350,6 +368,23 @@ export class AlertService {
     // Make sure no team is told about these later.
     if (first) for (const nfl of ko.out) for (const t of ko.teams) await this.claim(`ko:${leagueId}:${ko.season}:${nfl}:${t.teamId}`);
     return sent;
+  }
+
+  /** A direct message: tell the team it was sent to. */
+  dm(leagueId: string, fromTeamId: number, toTeamId: number, text: string): void {
+    if (!this.sender) return;
+    this.background(
+      (async () => {
+        const [league, teams] = await Promise.all([this.service.league(leagueId), this.service.teams(leagueId)]);
+        const from = teams.find((t) => t.id === fromTeamId)?.name ?? 'Someone';
+        await this.sendToTeams([toTeamId], 'dms', {
+          title: `✉️ ${from} · ${league.name}`,
+          body: text.length > 140 ? `${text.slice(0, 139)}…` : text,
+          url: `/l/${leagueId}/chat?dm=${fromTeamId}`,
+          tag: `dm:${leagueId}:${fromTeamId}`,
+        });
+      })(),
+    );
   }
 
   /** A chat message: @mentioned teams (and everyone, for a poll or @league) and, if they want, everyone else. */

@@ -289,6 +289,29 @@ export function DraftPage() {
                   >
                     <Dices size={16} /> Randomize
                   </button>
+                  {league.previousLeagueId &&
+                    (
+                      [
+                        ['loserFirst', '📉 Last place first', 'Last season’s last place picks first'],
+                        ['winnerFirst', '🏆 Champion first', 'Last season’s champion picks first'],
+                      ] as const
+                    ).map(([kind, label, done]) => (
+                      <button
+                        key={kind}
+                        className="btn btn-ghost"
+                        disabled={action.busy}
+                        title={`Order by last season’s final standings: ${done.toLowerCase()}`}
+                        onClick={() =>
+                          void run(async () => {
+                            await api(`/leagues/${league.id}/draft/order`, { body: { lastSeason: kind } });
+                            setOrder(null);
+                            toast(done, kind === 'winnerFirst' ? '🏆' : '📉');
+                          })
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
                   {order && (
                     <button
                       className="btn btn-ghost"

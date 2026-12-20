@@ -32,6 +32,7 @@ import { MAX_BENCH_SLOTS, MAX_TEAMS, MIN_TEAMS, STARTER_SLOTS, defaultBenchSlots
 import { DEFAULT_START_WEEK, FINAL_WEEK, FIRST_WEEK, currentSeason, startWeekOptions } from '../shared/weeks.js';
 import { DEFAULT_SCORING_PRESET, SCORING_PRESETS } from '../shared/scoring.js';
 import { WAIVER_TIME_ZONES } from '../shared/waivers.js';
+import { MAX_WAIVER_CLAIMS } from '../shared/types.js';
 
 export interface AppOptions {
   db: DB;
@@ -125,6 +126,7 @@ export function createApp(opts: AppOptions) {
   const sms = opts.sms === undefined ? twilioVerifyFromEnv() : opts.sms;
   const secure = opts.secureCookies ?? false;
   const alerts = new AlertService(db, service, opts.push === undefined ? webPushSender(db) : opts.push, now);
+  service.onClaims = (leagueId, teamId, result) => alerts.claims(leagueId, teamId, result);
   const gifs = opts.gifs === undefined ? klipyFromEnv() : opts.gifs;
   const cronSecret = opts.cronSecret === undefined ? (process.env.CRON_SECRET ?? null) : opts.cronSecret;
 
@@ -601,6 +603,12 @@ export function createApp(opts: AppOptions) {
     res.json({ ok: true });
   });
 
+  api.post('/leagues/:id/teams/:teamId/co-commissioner', async (req, res) => {
+    const body = parse(z.object({ on: z.boolean() }), req.body);
+    await service.setCoCommissioner(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'), body.on);
+    res.json({ ok: true });
+  });
+
   api.delete('/leagues/:id/teams/:teamId', async (req, res) => {
     await service.removeTeam(req.params.id, await requireMember(req, req.params.id), intParam(req.params.teamId, 'team'));
     res.json({ ok: true });
@@ -662,7 +670,7 @@ export function createApp(opts: AppOptions) {
     const options = parse(
       z.object({
         teamIds: z.array(z.number().int()).max(50).optional(),
-        order: z.enum(['reverse', 'random', 'later']).optional(),
+        order: z.enum(['reverse', 'winner', 'random', 'later']).optional(),
       }),
       req.body ?? {},
     );
@@ -747,9 +755,20 @@ export function createApp(opts: AppOptions) {
   });
 
   api.post('/leagues/:id/draft/order', async (req, res) => {
-    const body = parse(z.object({ order: z.array(z.number().int()).optional(), randomize: z.boolean().optional() }), req.body);
-    if (!body.randomize && !body.order) throw badRequest('Send an order or randomize: true.');
-    await service.setDraftOrder(req.params.id, await requireMember(req, req.params.id), body.randomize ? 'random' : body.order!);
+    const body = parse(
+      z.object({
+        order: z.array(z.number().int()).optional(),
+        randomize: z.boolean().optional(),
+        lastSeason: z.enum(['loserFirst', 'winnerFirst']).optional(),
+      }),
+      req.body,
+    );
+    if (!body.randomize && !body.order && !body.lastSeason) throw badRequest('Send an order, randomize: true, or lastSeason.');
+    await service.setDraftOrder(
+      req.params.id,
+      await requireMember(req, req.params.id),
+      body.lastSeason ?? (body.randomize ? 'random' : body.order!),
+    );
     res.json({ ok: true });
   });
 
@@ -875,6 +894,22 @@ export function createApp(opts: AppOptions) {
     res.json(await waiversOut(req.params.id));
   });
 
+  api.get('/leagues/:id/waivers/claims', async (req, res) => {
+    res.json(await service.waiverClaims(req.params.id, await requireMember(req, req.params.id)));
+  });
+
+  api.put('/leagues/:id/waivers/claims', async (req, res) => {
+    const body = parse(
+      z.object({
+        claims: z.array(z.object({ addPlayerId: z.string().min(1).max(20), dropPlayerId: z.string().min(1).max(20).nullable() })).max(MAX_WAIVER_CLAIMS),
+      }),
+      req.body,
+    );
+    const claims = await service.setWaiverClaims(req.params.id, await requireMember(req, req.params.id), body.claims);
+    void (async () => alerts.waivers(req.params.id, await service.waiverSummary(await service.league(req.params.id))))().catch(() => {});
+    res.json(claims);
+  });
+
   api.post('/leagues/:id/waivers/open', async (req, res) => {
     await service.openWaivers(req.params.id, await requireMember(req, req.params.id));
     res.json(await waiversOut(req.params.id));
@@ -986,6 +1021,26 @@ export function createApp(opts: AppOptions) {
     const posted = await service.postMeme(req.params.id, actor, body);
     await chatAlert(req.params.id, actor, posted, body.body.trim() || 'made a meme');
     res.status(201).json(await service.chat(req.params.id, undefined, gifs != null));
+  });
+
+  // ---------------------------------------------------------- direct messages
+
+  api.get('/leagues/:id/dms', async (req, res) => {
+    res.json(await service.dmInbox(req.params.id, await requireMember(req, req.params.id)));
+  });
+
+  api.get('/leagues/:id/dms/:teamId', async (req, res) => {
+    const teamId = parse(z.coerce.number().int().positive(), req.params.teamId);
+    res.json(await service.dmThread(req.params.id, await requireMember(req, req.params.id), teamId));
+  });
+
+  api.post('/leagues/:id/dms/:teamId', async (req, res) => {
+    const teamId = parse(z.coerce.number().int().positive(), req.params.teamId);
+    const body = parse(z.object({ body: z.string().max(2000) }), req.body);
+    const actor = await requireMember(req, req.params.id);
+    const sent = await service.sendDm(req.params.id, actor, teamId, body.body);
+    alerts.dm(req.params.id, actor.teamId!, teamId, sent.body);
+    res.status(201).json(await service.dmThread(req.params.id, actor, teamId));
   });
 
   api.get('/leagues/:id/chat-images/:imageId', async (req, res) => {

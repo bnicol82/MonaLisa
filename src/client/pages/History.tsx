@@ -190,6 +190,7 @@ export function HistoryPage() {
               {(
                 [
                   ['reverse', 'Last place picks first', 'The champion picks last.'],
+                  ['winner', 'Champion picks first', 'Last place picks last.'],
                   ['random', 'Random', 'Shuffle the order now.'],
                   ['later', 'Set it later', 'Choose the order before the draft.'],
                 ] as const
