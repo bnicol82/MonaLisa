@@ -143,6 +143,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.
+- **Rest-risk and bye tags** (My team and the player card; labels only, projections don't change): in Week 18,
+  starters whose NFL team has clinched its conference's #1 seed get a **😴 May rest** tag and a lineup-check line;
+  in the Wild Card week, players on the #1 seed get **🛋 WC bye** (or **WC bye?** while the seed isn't clinched).
+  The player card explains why.
 - **Phone alerts** (Account page → *Phone alerts*): on draft day, about an hour before a scheduled draft starts, and
   when the draft is on (there are no alerts during the draft itself, so nobody is pinged when they’re on the clock);
   when a new manager joins your league or claims a team (with how many teams are in);

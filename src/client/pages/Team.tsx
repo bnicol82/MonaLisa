@@ -14,6 +14,8 @@ import { sounds } from '../sound';
 import { Sheet } from '../components/Sheet';
 import { PlayerSearch, type SearchPlayer } from '../components/PlayerSearch';
 import { GameMeta } from '../components/GameMeta';
+import { SeedChip, useSeedNotes } from '../nfl';
+import { seedWarnings } from '../../shared/seeding';
 import type { PlayerInfo, ScoresResponse, TeamDetail, TeamWeekView } from '../../shared/types';
 import { STARTER_SLOTS, isEligibleForSlot } from '../../shared/rules';
 import { teamColor } from '../../shared/profile';
@@ -28,6 +30,7 @@ type Selection = { kind: 'slot'; index: number } | { kind: 'bench'; playerId: st
 
 export function TeamPage() {
   const { league, reload: reloadLeague } = useLeague();
+  const noteFor = useSeedNotes(league.currentWeek);
   const teamId = Number(useParams().teamId);
   const detail = useApi<TeamDetail>(`/leagues/${league.id}/teams/${teamId}`);
   const scores = useApi<ScoresResponse>(`/leagues/${league.id}/scores`);
@@ -215,6 +218,12 @@ export function TeamPage() {
     lockedIds: view.lockedIds,
     projected: view.projected,
   });
+  // Rest-risk and bye notes (labels only) for this week's starters.
+  const starterInfo = slots.flatMap((id) => {
+    const p = id ? lookup(id) : undefined;
+    return p ? [{ id: p.id, name: p.name, team: p.team }] : [];
+  });
+  const seedLines = seedWarnings(starterInfo, noteFor, view.week, view.games != null);
   const canManage = league.isCommissioner && canMovePlayers(league, teamId);
   const managingOther = league.isCommissioner && teamId !== league.myTeamId;
   const quickRemove = canDrop && managingOther && removing;
@@ -397,8 +406,8 @@ export function TeamPage() {
         ))}
       </div>
 
-      {editable && data.roster.length > 0 && problems.length > 0 && (
-        <div className={`lineup-warn ${problems.some((p) => p.severity === 'high') ? 'high' : ''}`} role="status">
+      {editable && data.roster.length > 0 && (problems.length > 0 || seedLines.length > 0) && (
+        <div className={`lineup-warn ${[...problems, ...seedLines].some((p) => p.severity === 'high') ? 'high' : ''}`} role="status">
           <strong className="lineup-warn-title">
             <AlertTriangle size={16} /> Lineup check
           </strong>
@@ -418,6 +427,12 @@ export function TeamPage() {
                   Start {lookup(p.swapId)!.name.split(' ').slice(-1)[0]}
                 </button>
               )}
+            </div>
+          ))}
+          {seedLines.map((p) => (
+            <div key={`seed:${p.playerId}`} className="lineup-warn-row">
+              <span className={`dot ${p.severity}`} aria-hidden="true" />
+              <span className="grow">{p.message}</span>
             </div>
           ))}
           {dirty && <span className="small muted">Save your lineup to lock in the change.</span>}
@@ -480,7 +495,12 @@ export function TeamPage() {
                 player={p}
                 leading={tag}
                 stats={statsFor(p.id)}
-                detail={<GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />}
+                detail={
+                  <>
+                    <GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />
+                    <SeedChip note={noteFor(p.team)} week={view.week} />
+                  </>
+                }
                 state={slotState(i)}
                 onClick={() => tapSlot(i)}
                 label={editable ? `${slot.label} starter: ${p.name}` : p.name}
@@ -521,7 +541,12 @@ export function TeamPage() {
                 player={p}
                 leading={<span className="slot-tag">BN</span>}
                 stats={statsFor(p.id)}
-                detail={<GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />}
+                detail={
+                  <>
+                    <GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />
+                    <SeedChip note={noteFor(p.team)} week={view.week} />
+                  </>
+                }
                 state={benchState(p.id)}
                 onClick={() => tapBench(p)}
                 label={editable ? `Bench: ${p.name}` : p.name}

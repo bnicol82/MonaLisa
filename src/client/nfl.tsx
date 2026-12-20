@@ -4,6 +4,7 @@ import type { NflStandings } from '../shared/types';
 import type { PlayoffMark } from '../shared/standings';
 import { teamLogo } from './format';
 import { nflTeamName } from '../shared/nfl';
+import { seedChip, seedNote, type SeedNote } from '../shared/seeding';
 
 /** The NFL playoff picture, loaded once per league page and shared (badges, Playoffs tab). */
 export const NflContext = createContext<{ data: NflStandings | null; error: string | null; reload: () => Promise<void> }>({
@@ -19,6 +20,23 @@ export function useNfl() {
 export function usePlayoffMark(team: string | null | undefined): PlayoffMark | null {
   const { data } = useNfl();
   return team ? (data?.marks[team] ?? null) : null;
+}
+
+/** Rest-risk / Wild Card bye note for players on this NFL team (labels only). */
+export function useSeedNotes(currentWeek: number | null): (team: string | null | undefined) => SeedNote | null {
+  const { data } = useNfl();
+  return (team) => seedNote(team, data, currentWeek);
+}
+
+/** "😴 May rest" in Week 18, "🛋 WC bye" in the Wild Card week, for a lineup row. */
+export function SeedChip({ note, week }: { note: SeedNote | null; week: number }) {
+  const chip = seedChip(note, week);
+  if (!chip) return null;
+  return (
+    <span className={`seed-chip ${chip.strong ? 'strong' : ''}`} title={chip.title}>
+      {chip.text}
+    </span>
+  );
 }
 
 /** The NFL playoffs are under way (or over) and this team is out: its players won't score again. */

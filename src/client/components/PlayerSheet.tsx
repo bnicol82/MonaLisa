@@ -1,3 +1,4 @@
+import { useSeedNotes } from '../nfl';
 import type { ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { useApi } from '../hooks';
@@ -61,6 +62,7 @@ export function PlayerSheet({
           {detail.data && (
             <>
               <PlayerStatus player={player} profile={detail.data.profile} />
+              <SeedLine league={league} team={player.team} />
               {(detail.data.trend.adds != null || detail.data.trend.drops != null) && (
                 <div className="ps-trend">
                   {detail.data.trend.adds != null && <span>🔥 Added {fmtCount(detail.data.trend.adds)} times on Sleeper today</span>}
@@ -108,6 +110,18 @@ export function PlayerSheet({
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** Rest-risk / Wild Card bye note, when the player's NFL team has its seed sorted out. */
+function SeedLine({ league, team }: { league: LeagueDetail; team: string | null }) {
+  const note = useSeedNotes(league.currentWeek)(team);
+  if (!note) return null;
+  return (
+    <div className="ps-status seed">
+      <strong>{note.rest ? '😴 Rest risk in Week 18' : note.bye === 'clinched' ? '🛋 Wild Card bye' : '🛋 Wild Card bye if the seed holds'}</strong>
+      <span className="small">{note.text}</span>
+    </div>
   );
 }
 
