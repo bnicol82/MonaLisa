@@ -6250,3 +6250,8 @@ button.news-sum {
 .po-name { font-weight: 700; font-size: 12.5px; min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .po-cell .clinch, .po-cell .mine-dot { flex: none; }
 .po-rec { flex: none; margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.po-div { flex: none; font-size: 9px; font-weight: 800; letter-spacing: 0.04em; color: var(--muted); padding: 1px 4px; border-radius: 5px; background: rgba(255, 255, 255, 0.06); }
+.po-rec { min-width: 30px; text-align: right; }
+.po-side { flex: none; margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; line-height: 1.1; }
+.po-side .po-rec { margin-left: 0; min-width: 0; }
+.po-side .po-div { padding: 0; background: none; font-size: 8.5px; }

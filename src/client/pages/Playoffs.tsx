@@ -10,6 +10,8 @@ import type { Conference } from '../../shared/nfl';
 import type { NflStandings, PlayerInfo } from '../../shared/types';
 import { weekLabel } from '../../shared/weeks';
 
+/** "AFC East" → "AFCE" */
+const divAbbr = (division: string) => division.replace(/^(AFC|NFC) (\w).*$/, '$1$2');
 const CONF_KEY = 'monalisa:conference';
 const VIEW_KEY = 'monalisa:playoff-view';
 const pct = (n: number) => (n >= 1 ? '1.000' : n.toFixed(3).replace(/^0/, ''));
@@ -271,14 +273,19 @@ function SplitPicture({ data, onTeam }: { data: NflStandings; onTeam: (t: string
         className={`po-cell ${out ? 'is-out' : ''}`}
         onClick={() => onTeam(r.team)}
         title={fate ?? undefined}
-        aria-label={`${label ? `${label.startsWith('WC') ? `Wild card ${label.slice(2)}` : `${label} seed`}: ` : ''}${nflTeamName(r.team, true)}, ${fmtRecord(r.record)}${fate ? `, ${fate}` : ''}`}
+        aria-label={`${label ? `${label.startsWith('WC') ? `Wild card ${label.slice(2)}` : `${label} seed`}: ` : ''}${nflTeamName(r.team, true)}, ${r.division}, ${fmtRecord(r.record)}${fate ? `, ${fate}` : ''}`}
       >
         {label && <span className="po-slot">{label}</span>}
         <NflLogo team={r.team} size={18} />
         <span className="po-name">{nflTeamName(r.team)}</span>
         {r.clinch && <span className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`}>{r.clinch}</span>}
         {mine > 0 && <span className="mine-dot">{mine}</span>}
-        <span className="po-rec">{fmtRecord(r.record)}</span>
+        <span className="po-side">
+          <span className="po-rec">{fmtRecord(r.record)}</span>
+          <span className="po-div" title={r.division}>
+            {divAbbr(r.division)}
+          </span>
+        </span>
       </button>
     );
   };
