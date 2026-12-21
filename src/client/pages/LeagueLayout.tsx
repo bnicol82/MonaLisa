@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { useTabSwipe } from '../swipe';
-import { ArrowLeftRight, BookOpen, Bot, Route, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Printer, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Bot, Route, ChevronDown, Clock3, LogOut, Medal, MessageCircle, Palette, Printer, Settings, Share2, Shirt, Trophy, UserRound, UserSearch, ListOrdered, Menu, Radio, Smartphone } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { ErrorNote, Field, Loading, TeamAvatar } from '../components/ui';
 import { Sheet } from '../components/Sheet';
+import { useInstallAction } from '../components/InstallApp';
 import { useToast } from '../components/Toast';
 import type { LeagueDetail, NflStandings } from '../../shared/types';
 import { NflContext } from '../nfl';
@@ -341,6 +342,7 @@ function LeagueMenu({
   const viaAccount = me != null && (view?.teams.some((t) => t.team.id === me.id) ?? false);
   const link = league.inviteCode ? `${window.location.origin}/join/${league.inviteCode}` : null;
   const presetIsPinTeam = league.teams.some((t) => t.id === presetTeamId && t.claimed && !t.hasAccount);
+  const install = useInstallAction();
 
   const share = async () => {
     if (!link) return;
@@ -467,6 +469,15 @@ function LeagueMenu({
           <Link className="list-row" to={`/l/${league.id}/boards`} style={{ color: 'var(--text)' }} onClick={onClose}>
             <Printer size={18} /> <span className="grow">Print & share boards</span>
           </Link>
+          {!install.installed && (
+            <button
+              className="list-row"
+              style={{ background: 'none', border: 0, font: 'inherit', cursor: 'pointer', textAlign: 'left', color: 'var(--text)', width: '100%' }}
+              onClick={() => void install.start()}
+            >
+              <Smartphone size={18} /> <span className="grow">Add to home screen</span>
+            </button>
+          )}
           <Link className="list-row" to={`/l/${league.id}/rules`} style={{ color: 'var(--text)' }}>
             <BookOpen size={18} /> <span className="grow">League rules & scoring</span>
           </Link>
@@ -496,6 +507,7 @@ function LeagueMenu({
         </div>
         <ErrorNote error={action.error} />
       </div>
+      {install.sheet}
     </Sheet>
   );
 }

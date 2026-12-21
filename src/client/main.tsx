@@ -9,11 +9,13 @@ import './styles.css';
 import { applyMode, printInLight, savedMode } from './theme';
 import { unlockSoundOnFirstTouch } from './sound';
 import { refreshServiceWorker } from './push';
+import { listenForInstall } from './install';
 
 applyMode(savedMode());
 printInLight();
 unlockSoundOnFirstTouch();
 refreshServiceWorker();
+listenForInstall();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

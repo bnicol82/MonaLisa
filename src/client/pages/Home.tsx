@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, LogIn, Sparkles, UserRound } from 'lucide-react';
 import { Card } from '../components/ui';
+import { InstallCard } from '../components/InstallApp';
 import { Logo } from '../components/Logo';
 import { Sheet } from '../components/Sheet';
 import { LeagueList } from '../components/MyLeagues';
@@ -67,6 +68,7 @@ export function HomePage() {
           </>,
           slot,
         )}
+      <InstallCard />
 
       {account ? (
         <>

@@ -179,6 +179,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
   co-commissioners, and they can't remove or reassign the commissioner.
 - **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
   Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
+- **Add to home screen**: a "Get the app" card on the home page (and "Add to home screen" in the league menu). On
+  Android it opens the browser's install prompt; on iPhone and iPad, which have no prompt, it shows the Share →
+  Add to Home Screen steps. Hidden once the app is opened from the home screen, or when closed.
 - **Playoffs**: opens with both conferences side by side (the **AFC | NFC** view), slot by slot (seeds 1–4, wild cards 1–3, in the hunt, eliminated); **Table** goes back to the full picture for one conference in seed order (division leaders, wild cards, in the
   hunt, eliminated) with W-L-T, win %, division and conference records, points for and against, point
   differential and streak, plus clinch marks (`*` #1 seed, `z` division, `x` playoff spot, `e` eliminated). In the
