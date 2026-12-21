@@ -257,46 +257,28 @@ export function PlayoffsPage() {
 function SplitPicture({ data, onTeam }: { data: NflStandings; onTeam: (t: string) => void }) {
   const post = data.phase !== 'regular';
   const conf = (name: string) => data.conferences.find((c) => c.name === name)?.rows ?? [];
-  const slots = [1, 2, 3, 4, 5, 6, 7].map((seed) => ({
-    seed,
-    label: seed <= 4 ? `${seed} seed` : `Wild card ${seed - 4}`,
-  }));
+  const slots = [1, 2, 3, 4, 5, 6, 7].map((seed) => ({ seed, label: seed <= 4 ? String(seed) : `WC${seed - 4}` }));
+  // One tight row per team: seed, logo, name, record.
   const cell = (r: NflStandingRow | undefined, label?: string) => {
-    if (!r) return <div className="po-cell empty">{label ? <span className="po-slot">{label}</span> : null}–</div>;
+    if (!r) return <div className="po-cell empty">{label && <span className="po-slot">{label}</span>}–</div>;
     const mine = data.mine[r.team] ?? 0;
     const out = post && r.seed != null && r.alive === false;
+    const fate =
+      post && r.seed != null ? (r.alive ? (data.phase === 'done' ? 'Champs' : 'Alive') : `Out (${r.outIn})`) : null;
     return (
       <button
         type="button"
         className={`po-cell ${out ? 'is-out' : ''}`}
         onClick={() => onTeam(r.team)}
-        aria-label={`${label ? `${label}: ` : ''}${nflTeamName(r.team, true)}, details`}
+        title={fate ?? undefined}
+        aria-label={`${label ? `${label.startsWith('WC') ? `Wild card ${label.slice(2)}` : `${label} seed`}: ` : ''}${nflTeamName(r.team, true)}, ${fmtRecord(r.record)}${fate ? `, ${fate}` : ''}`}
       >
         {label && <span className="po-slot">{label}</span>}
-        <span className="po-team">
-          <NflLogo team={r.team} size={24} />
-          <span className="po-name">{nflTeamName(r.team)}</span>
-          {r.clinch && (
-            <span className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`} title={CLINCH_TITLE[r.clinch]}>
-              {r.clinch}
-            </span>
-          )}
-          {mine > 0 && (
-            <span className="mine-dot" title={`${mine} of your players`}>
-              {mine}
-            </span>
-          )}
-        </span>
-        <span className="po-rec tiny muted">
-          {fmtRecord(r.record)}
-          {post && r.seed != null
-            ? r.alive
-              ? data.phase === 'done'
-                ? ' · Champs'
-                : ' · Alive'
-              : ` · Out (${r.outIn})`
-            : ''}
-        </span>
+        <NflLogo team={r.team} size={18} />
+        <span className="po-name">{nflTeamName(r.team)}</span>
+        {r.clinch && <span className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`}>{r.clinch}</span>}
+        {mine > 0 && <span className="mine-dot">{mine}</span>}
+        <span className="po-rec">{fmtRecord(r.record)}</span>
       </button>
     );
   };
@@ -336,18 +318,21 @@ function SplitPicture({ data, onTeam }: { data: NflStandings; onTeam: (t: string
         <div className="po-conf afc">AFC</div>
         <div className="po-conf nfc">NFC</div>
       </div>
-      <div className="po-split-head">{post ? 'Playoff seeds' : 'In playoff position'}</div>
       {slots.map(({ seed, label }) => (
-        <div key={seed} className={`po-split ${seed === 5 ? 'po-wc-start' : ''}`}>
-          {cell(
-            conf('AFC').find((r) => r.seed === seed),
-            label,
-          )}
-          {cell(
-            conf('NFC').find((r) => r.seed === seed),
-            label,
-          )}
-        </div>
+        <Fragment key={seed}>
+          {seed === 1 && <div className="po-split-head">{post ? 'Division winners' : 'Division leaders'}</div>}
+          {seed === 5 && <div className="po-split-head">Wild cards</div>}
+          <div className="po-split">
+            {cell(
+              conf('AFC').find((r) => r.seed === seed),
+              label,
+            )}
+            {cell(
+              conf('NFC').find((r) => r.seed === seed),
+              label,
+            )}
+          </div>
+        </Fragment>
       ))}
       {!post && extra('In the hunt', 'hunt')}
       {extra(post ? 'Season over' : 'Eliminated', 'out')}
