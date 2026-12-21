@@ -13,7 +13,8 @@ import { weekLabel } from '../../shared/weeks';
 /** "AFC East" → "AFCE" */
 const divAbbr = (division: string) => division.replace(/^(AFC|NFC) (\w).*$/, '$1$2');
 const CONF_KEY = 'monalisa:conference';
-const VIEW_KEY = 'monalisa:playoff-view';
+// A new key, so everyone starts on the side-by-side view (the new default).
+const VIEW_KEY = 'monalisa:playoff-view-v2';
 const pct = (n: number) => (n >= 1 ? '1.000' : n.toFixed(3).replace(/^0/, ''));
 const CLINCH_TITLE: Record<string, string> = {
   '*': 'Clinched the #1 seed',
@@ -34,7 +35,7 @@ export function PlayoffsPage() {
   const [team, setTeam] = useState<string | null>(null);
   // Table (one conference, full splits) or the AFC and NFC side by side.
   const [view, setView] = useState<'table' | 'split'>(() =>
-    localStorage.getItem(VIEW_KEY) === 'split' ? 'split' : 'table',
+    localStorage.getItem(VIEW_KEY) === 'table' ? 'table' : 'split',
   );
   const [player, setPlayer] = useState<PlayerInfo | null>(null);
 
