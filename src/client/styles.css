@@ -6264,3 +6264,11 @@ button.news-sum {
 .install-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .install-steps li { display: flex; align-items: center; gap: 12px; line-height: 1.35; }
 .install-icon { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-2); color: var(--gold); font-weight: 800; }
+
+/* Light mode: the selected chip is dark, so its text is light; AFC/NFC labels in solid colors. */
+:root[data-mode='light'] .chip-on,
+:root[data-mode='light'] .chip.chip-on {
+  color: #fff;
+}
+:root[data-mode='light'] .po-conf.afc { background: #c8102e; color: #fff; }
+:root[data-mode='light'] .po-conf.nfc { background: #013369; color: #fff; }
