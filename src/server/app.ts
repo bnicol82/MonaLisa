@@ -1189,6 +1189,10 @@ export function createApp(opts: AppOptions) {
   const clientDir = opts.clientDir;
   if (clientDir && fs.existsSync(clientDir)) {
     app.use(express.static(clientDir, { index: false, maxAge: '1h' }));
+    // A missing app file (from an older version) is a 404, never the page.
+    app.use('/assets', (_req, res) => {
+      res.status(404).end();
+    });
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(clientDir, 'index.html'));
     });

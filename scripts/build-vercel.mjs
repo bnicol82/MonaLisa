@@ -62,6 +62,9 @@ fs.writeFileSync(
         // The service worker (phone alerts) must always be fresh.
         { src: '^/sw\\.js$', headers: { 'cache-control': 'no-cache' }, continue: true },
         { handle: 'filesystem' },
+        // A file from an older version of the app (someone had it open during a deploy) is a 404,
+        // never the page: the app sees the error and reloads itself onto the new version.
+        { src: '^/assets/(.*)$', status: 404 },
         { src: '^/(.*)$', dest: '/index.html' },
       ],
       // Daily alerts run (lineup checks, draft day, overdue picks): 15:00 UTC = 10 AM Eastern.

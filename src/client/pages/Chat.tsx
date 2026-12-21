@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
@@ -8,6 +8,7 @@ import { useToast } from '../components/Toast';
 import type { ChatMessage, ChatMove, ChatResponse, ChatWaiverTurn, LeagueDetail, TeamSummary, PlayerInfo } from '../../shared/types';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
 import { fmtDay, fmtTime } from '../format';
+import { lazyPage } from '../stale';
 import { markSeen, useUnreadDms } from '../chat-state';
 import { DirectMessages } from '../components/DirectMessages';
 import { QUICK_CHAT, buzz } from '../fun';
@@ -32,7 +33,7 @@ type FeedItem = { kind: 'msg'; at: string; msg: ChatMessage } | { kind: 'tx'; at
 const ONLY_EMOJI = /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u;
 
 // The meme maker loads when it's opened.
-const MemeMaker = lazy(() => import('../components/MemeMaker').then((m) => ({ default: m.MemeMaker })));
+const MemeMaker = lazyPage(() => import('../components/MemeMaker').then((m) => ({ default: m.MemeMaker })));
 
 /** The league chat, and private messages with one team at a time. */
 export function ChatPage() {

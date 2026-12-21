@@ -1,5 +1,7 @@
-import { lazy, Suspense } from 'react';
-import { Link, Navigate, Route, Routes, useMatch } from 'react-router-dom';
+import { Suspense } from 'react';
+import { Link, Navigate, Route, Routes, useLocation, useMatch } from 'react-router-dom';
+import { lazyPage } from './stale';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomePage } from './pages/Home';
 import { JoinPage } from './pages/Join';
 import { LeagueLayout } from './pages/LeagueLayout';
@@ -14,19 +16,20 @@ import { Logo } from './components/Logo';
 import { Empty, Loading } from './components/ui';
 
 // Screens people open now and then load on first visit, keeping the first download small.
-const CreateLeaguePage = lazy(() => import('./pages/CreateLeague').then((m) => ({ default: m.CreateLeaguePage })));
-const AccountPage = lazy(() => import('./pages/Account').then((m) => ({ default: m.AccountPage })));
-const TradesPage = lazy(() => import('./pages/Trades').then((m) => ({ default: m.TradesPage })));
-const HistoryPage = lazy(() => import('./pages/History').then((m) => ({ default: m.HistoryPage })));
-const BoardsPage = lazy(() => import('./pages/Boards').then((m) => ({ default: m.BoardsPage })));
-const MockDraftPage = lazy(() => import('./pages/MockDraft').then((m) => ({ default: m.MockDraftPage })));
-const PathsPage = lazy(() => import('./pages/Paths').then((m) => ({ default: m.PathsPage })));
-const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
-const RulesPage = lazy(() => import('./pages/Rules').then((m) => ({ default: m.RulesPage })));
-const ProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
+const CreateLeaguePage = lazyPage(() => import('./pages/CreateLeague').then((m) => ({ default: m.CreateLeaguePage })));
+const AccountPage = lazyPage(() => import('./pages/Account').then((m) => ({ default: m.AccountPage })));
+const TradesPage = lazyPage(() => import('./pages/Trades').then((m) => ({ default: m.TradesPage })));
+const HistoryPage = lazyPage(() => import('./pages/History').then((m) => ({ default: m.HistoryPage })));
+const BoardsPage = lazyPage(() => import('./pages/Boards').then((m) => ({ default: m.BoardsPage })));
+const MockDraftPage = lazyPage(() => import('./pages/MockDraft').then((m) => ({ default: m.MockDraftPage })));
+const PathsPage = lazyPage(() => import('./pages/Paths').then((m) => ({ default: m.PathsPage })));
+const SettingsPage = lazyPage(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
+const RulesPage = lazyPage(() => import('./pages/Rules').then((m) => ({ default: m.RulesPage })));
+const ProfilePage = lazyPage(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
 
 export function App() {
   const inLeague = useMatch('/l/:leagueId/*') != null;
+  const location = useLocation();
   return (
     <div className={`app ${inLeague ? 'has-nav' : ''}`}>
       <header className="topbar">
@@ -37,6 +40,7 @@ export function App() {
         <div className="topbar-slot" id="topbar-slot" />
       </header>
       <main className="content">
+        <ErrorBoundary resetKey={location.pathname}>
         <Suspense fallback={<Loading />}>
         <Routes>
           <Route path="/" element={<HomePage />} />
@@ -72,6 +76,7 @@ export function App() {
           />
         </Routes>
         </Suspense>
+        </ErrorBoundary>
       </main>
       <footer className="footer">
         Stats and projections from the{' '}
