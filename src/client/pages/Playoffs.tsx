@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Medal } from 'lucide-react';
+import { Columns2, Medal, Rows3 } from 'lucide-react';
 import { useLeague } from './LeagueLayout';
 import { ErrorNote, Loading, Segmented } from '../components/ui';
 import { PlayerSheet } from '../components/PlayerSheet';
@@ -7,10 +7,11 @@ import { NflTeamSheet } from '../components/NflTeamSheet';
 import { NflLogo, nflTeamName, useNfl } from '../nfl';
 import { fmtRecord, type NflGame, type NflStandingRow } from '../../shared/standings';
 import type { Conference } from '../../shared/nfl';
-import type { PlayerInfo } from '../../shared/types';
+import type { NflStandings, PlayerInfo } from '../../shared/types';
 import { weekLabel } from '../../shared/weeks';
 
 const CONF_KEY = 'monalisa:conference';
+const VIEW_KEY = 'monalisa:playoff-view';
 const pct = (n: number) => (n >= 1 ? '1.000' : n.toFixed(3).replace(/^0/, ''));
 const CLINCH_TITLE: Record<string, string> = {
   '*': 'Clinched the #1 seed',
@@ -29,6 +30,10 @@ export function PlayoffsPage() {
   const { data, error } = useNfl();
   const [conf, setConf] = useState<Conference>(() => (localStorage.getItem(CONF_KEY) === 'NFC' ? 'NFC' : 'AFC'));
   const [team, setTeam] = useState<string | null>(null);
+  // Table (one conference, full splits) or the AFC and NFC side by side.
+  const [view, setView] = useState<'table' | 'split'>(() =>
+    localStorage.getItem(VIEW_KEY) === 'split' ? 'split' : 'table',
+  );
   const [player, setPlayer] = useState<PlayerInfo | null>(null);
 
   if (error && !data) return <ErrorNote error={error} />;
@@ -39,7 +44,11 @@ export function PlayoffsPage() {
   // Sections: in the regular season, leaders → wild cards → the hunt → eliminated.
   const ordered = post
     ? rows
-    : [...rows.filter((r) => r.seed != null), ...rows.filter((r) => r.seed == null && r.status !== 'out'), ...rows.filter((r) => r.status === 'out')];
+    : [
+        ...rows.filter((r) => r.seed != null),
+        ...rows.filter((r) => r.seed == null && r.status !== 'out'),
+        ...rows.filter((r) => r.status === 'out'),
+      ];
   const sectionFor = (r: NflStandingRow): string =>
     post
       ? r.seed != null
@@ -62,21 +71,42 @@ export function PlayoffsPage() {
         <div>
           <h2>Playoff picture</h2>
           <p className="small muted" style={{ margin: 0 }}>
-            {data.phase === 'done' ? `${data.season} season complete` : data.weekLabel ? `${data.season} · ${data.weekLabel}` : `${data.season} season`}
+            {data.phase === 'done'
+              ? `${data.season} season complete`
+              : data.weekLabel
+                ? `${data.season} · ${data.weekLabel}`
+                : `${data.season} season`}
           </p>
         </div>
-        <Segmented
-          label="Conference"
-          value={conf}
-          onChange={(c) => {
-            setConf(c);
-            localStorage.setItem(CONF_KEY, c);
-          }}
-          options={[
-            { value: 'AFC', label: 'AFC' },
-            { value: 'NFC', label: 'NFC' },
-          ]}
-        />
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-small btn-ghost po-view-btn"
+            aria-pressed={view === 'split'}
+            onClick={() => {
+              const next = view === 'split' ? 'table' : 'split';
+              setView(next);
+              localStorage.setItem(VIEW_KEY, next);
+            }}
+          >
+            {view === 'split' ? <Rows3 size={16} /> : <Columns2 size={16} />}
+            {view === 'split' ? 'Table' : 'AFC | NFC'}
+          </button>
+          {view === 'table' && (
+            <Segmented
+              label="Conference"
+              value={conf}
+              onChange={(c) => {
+                setConf(c);
+                localStorage.setItem(CONF_KEY, c);
+              }}
+              options={[
+                { value: 'AFC', label: 'AFC' },
+                { value: 'NFC', label: 'NFC' },
+              ]}
+            />
+          )}
+        </div>
       </div>
 
       {league.myTeamId != null && myPlayers > 0 && (
@@ -93,77 +123,93 @@ export function PlayoffsPage() {
         </div>
       )}
 
-      <section className="card flush">
-        <div className="table-scroll">
-          <table className="nfl-table">
-            <thead>
-              <tr>
-                <th className="sticky-col nfl-team-col">{conf}</th>
-                <th>W-L{rows.some((r) => r.record.t) ? '-T' : ''}</th>
-                <th>PCT</th>
-                <th>DIV</th>
-                <th>CONF</th>
-                <th>PF</th>
-                <th>PA</th>
-                <th>DIFF</th>
-                <th>STRK</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ordered.map((r, i) => {
-                const section = sectionFor(r);
-                const newSection = i === 0 || sectionFor(ordered[i - 1]!) !== section;
-                const mine = data.mine[r.team] ?? 0;
-                const diff = r.pf - r.pa;
-                return (
-                  <Fragment key={r.team}>
-                    {newSection && (
-                      <tr className="nfl-section">
-                        <td colSpan={9}>
-                          <span>{section}</span>
+      {view === 'split' ? (
+        <SplitPicture data={data} onTeam={setTeam} />
+      ) : (
+        <section className="card flush">
+          <div className="table-scroll">
+            <table className="nfl-table">
+              <thead>
+                <tr>
+                  <th className="sticky-col nfl-team-col">{conf}</th>
+                  <th>W-L{rows.some((r) => r.record.t) ? '-T' : ''}</th>
+                  <th>PCT</th>
+                  <th>DIV</th>
+                  <th>CONF</th>
+                  <th>PF</th>
+                  <th>PA</th>
+                  <th>DIFF</th>
+                  <th>STRK</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ordered.map((r, i) => {
+                  const section = sectionFor(r);
+                  const newSection = i === 0 || sectionFor(ordered[i - 1]!) !== section;
+                  const mine = data.mine[r.team] ?? 0;
+                  const diff = r.pf - r.pa;
+                  return (
+                    <Fragment key={r.team}>
+                      {newSection && (
+                        <tr className="nfl-section">
+                          <td colSpan={9}>
+                            <span>{section}</span>
+                          </td>
+                        </tr>
+                      )}
+                      <tr
+                        className={`nfl-row ${post && r.seed != null && r.alive === false ? 'is-out' : ''}`}
+                        onClick={() => setTeam(r.team)}
+                      >
+                        <td className="sticky-col nfl-team-col">
+                          <button
+                            type="button"
+                            className="nfl-team-btn"
+                            aria-label={`${nflTeamName(r.team, true)}, details`}
+                          >
+                            <span className="nfl-rank">{i + 1}</span>
+                            <NflLogo team={r.team} size={26} />
+                            <span className="nfl-name ellipsis">{nflTeamName(r.team)}</span>
+                            {r.clinch && (
+                              <span
+                                className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`}
+                                title={CLINCH_TITLE[r.clinch]}
+                              >
+                                {r.clinch}
+                              </span>
+                            )}
+                            {mine > 0 && (
+                              <span className="mine-dot" title={`${mine} of your players`}>
+                                {mine}
+                              </span>
+                            )}
+                          </button>
+                          {post && r.seed != null && (
+                            <span className={`alive-tag ${r.alive ? 'on' : ''}`}>
+                              {r.alive ? (data.phase === 'done' ? 'Champs' : 'Alive') : `Out · ${r.outIn}`}
+                            </span>
+                          )}
                         </td>
+                        <td>{fmtRecord(r.record)}</td>
+                        <td>{pct(r.pct)}</td>
+                        <td>{fmtRecord(r.div)}</td>
+                        <td>{fmtRecord(r.conf)}</td>
+                        <td>{r.pf}</td>
+                        <td>{r.pa}</td>
+                        <td className={diff > 0 ? 'pos-diff' : diff < 0 ? 'neg-diff' : ''}>
+                          {diff > 0 ? '+' : ''}
+                          {diff}
+                        </td>
+                        <td>{r.streak ?? '–'}</td>
                       </tr>
-                    )}
-                    <tr className={`nfl-row ${post && r.seed != null && r.alive === false ? 'is-out' : ''}`} onClick={() => setTeam(r.team)}>
-                      <td className="sticky-col nfl-team-col">
-                        <button type="button" className="nfl-team-btn" aria-label={`${nflTeamName(r.team, true)}, details`}>
-                          <span className="nfl-rank">{i + 1}</span>
-                          <NflLogo team={r.team} size={26} />
-                          <span className="nfl-name ellipsis">{nflTeamName(r.team)}</span>
-                          {r.clinch && (
-                            <span className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`} title={CLINCH_TITLE[r.clinch]}>
-                              {r.clinch}
-                            </span>
-                          )}
-                          {mine > 0 && (
-                            <span className="mine-dot" title={`${mine} of your players`}>
-                              {mine}
-                            </span>
-                          )}
-                        </button>
-                        {post && r.seed != null && (
-                          <span className={`alive-tag ${r.alive ? 'on' : ''}`}>{r.alive ? (data.phase === 'done' ? 'Champs' : 'Alive') : `Out · ${r.outIn}`}</span>
-                        )}
-                      </td>
-                      <td>{fmtRecord(r.record)}</td>
-                      <td>{pct(r.pct)}</td>
-                      <td>{fmtRecord(r.div)}</td>
-                      <td>{fmtRecord(r.conf)}</td>
-                      <td>{r.pf}</td>
-                      <td>{r.pa}</td>
-                      <td className={diff > 0 ? 'pos-diff' : diff < 0 ? 'neg-diff' : ''}>
-                        {diff > 0 ? '+' : ''}
-                        {diff}
-                      </td>
-                      <td>{r.streak ?? '–'}</td>
-                    </tr>
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {data.postGames.length > 0 && <PostGames games={data.postGames} onTeam={setTeam} />}
 
@@ -188,8 +234,9 @@ export function PlayoffsPage() {
         </span>
       </div>
       <p className="tiny faint" style={{ margin: 0 }}>
-        Worked out from Sleeper’s game stats. Seeds use the NFL’s main tiebreakers (head-to-head, division and conference
-        record, strength of victory and schedule, points); clinch marks appear once no result can change them.
+        Worked out from Sleeper’s game stats. Seeds use the NFL’s main tiebreakers (head-to-head, division and
+        conference record, strength of victory and schedule, points); clinch marks appear once no result can change
+        them.
       </p>
 
       <NflTeamSheet
@@ -203,6 +250,108 @@ export function PlayoffsPage() {
       />
       <PlayerSheet league={league} player={player} onClose={() => setPlayer(null)} />
     </div>
+  );
+}
+
+/** The playoff picture with the AFC on the left and the NFC on the right, slot by slot. */
+function SplitPicture({ data, onTeam }: { data: NflStandings; onTeam: (t: string) => void }) {
+  const post = data.phase !== 'regular';
+  const conf = (name: string) => data.conferences.find((c) => c.name === name)?.rows ?? [];
+  const slots = [1, 2, 3, 4, 5, 6, 7].map((seed) => ({
+    seed,
+    label: seed <= 4 ? `${seed} seed` : `Wild card ${seed - 4}`,
+  }));
+  const cell = (r: NflStandingRow | undefined, label?: string) => {
+    if (!r) return <div className="po-cell empty">{label ? <span className="po-slot">{label}</span> : null}–</div>;
+    const mine = data.mine[r.team] ?? 0;
+    const out = post && r.seed != null && r.alive === false;
+    return (
+      <button
+        type="button"
+        className={`po-cell ${out ? 'is-out' : ''}`}
+        onClick={() => onTeam(r.team)}
+        aria-label={`${label ? `${label}: ` : ''}${nflTeamName(r.team, true)}, details`}
+      >
+        {label && <span className="po-slot">{label}</span>}
+        <span className="po-team">
+          <NflLogo team={r.team} size={24} />
+          <span className="po-name">{nflTeamName(r.team)}</span>
+          {r.clinch && (
+            <span className={`clinch clinch-${r.clinch === '*' ? 'star' : r.clinch}`} title={CLINCH_TITLE[r.clinch]}>
+              {r.clinch}
+            </span>
+          )}
+          {mine > 0 && (
+            <span className="mine-dot" title={`${mine} of your players`}>
+              {mine}
+            </span>
+          )}
+        </span>
+        <span className="po-rec tiny muted">
+          {fmtRecord(r.record)}
+          {post && r.seed != null
+            ? r.alive
+              ? data.phase === 'done'
+                ? ' · Champs'
+                : ' · Alive'
+              : ` · Out (${r.outIn})`
+            : ''}
+        </span>
+      </button>
+    );
+  };
+  const rest = (name: string, which: 'hunt' | 'out') =>
+    conf(name).filter(
+      (r) => r.seed == null && (post ? which === 'out' : which === 'out' ? r.status === 'out' : r.status !== 'out'),
+    );
+  const extra = (title: string, which: 'hunt' | 'out') => {
+    const afc = rest('AFC', which);
+    const nfc = rest('NFC', which);
+    if (afc.length + nfc.length === 0) return null;
+    return (
+      <>
+        <div className="po-split-head">{title}</div>
+        <div className="po-split">
+          <div className="po-col">
+            {afc.length ? (
+              afc.map((r) => <Fragment key={r.team}>{cell(r)}</Fragment>)
+            ) : (
+              <div className="po-cell empty">–</div>
+            )}
+          </div>
+          <div className="po-col">
+            {nfc.length ? (
+              nfc.map((r) => <Fragment key={r.team}>{cell(r)}</Fragment>)
+            ) : (
+              <div className="po-cell empty">–</div>
+            )}
+          </div>
+        </div>
+      </>
+    );
+  };
+  return (
+    <section className="card po-split-card">
+      <div className="po-split po-split-confs">
+        <div className="po-conf afc">AFC</div>
+        <div className="po-conf nfc">NFC</div>
+      </div>
+      <div className="po-split-head">{post ? 'Playoff seeds' : 'In playoff position'}</div>
+      {slots.map(({ seed, label }) => (
+        <div key={seed} className={`po-split ${seed === 5 ? 'po-wc-start' : ''}`}>
+          {cell(
+            conf('AFC').find((r) => r.seed === seed),
+            label,
+          )}
+          {cell(
+            conf('NFC').find((r) => r.seed === seed),
+            label,
+          )}
+        </div>
+      ))}
+      {!post && extra('In the hunt', 'hunt')}
+      {extra(post ? 'Season over' : 'Eliminated', 'out')}
+    </section>
   );
 }
 
@@ -231,7 +380,9 @@ function PostGames({ games, onTeam }: { games: NflGame[]; onTeam: (t: string) =>
                 <div key={g.id} className="post-game">
                   {side(g.away, g.awayPts, (g.awayPts ?? 0) > (g.homePts ?? 0))}
                   {side(g.home, g.homePts, (g.homePts ?? 0) > (g.awayPts ?? 0))}
-                  <span className="tiny faint">{final ? 'Final' : g.status === 'in_game' ? 'Live' : (g.date ?? '')}</span>
+                  <span className="tiny faint">
+                    {final ? 'Final' : g.status === 'in_game' ? 'Live' : (g.date ?? '')}
+                  </span>
                 </div>
               );
             })}

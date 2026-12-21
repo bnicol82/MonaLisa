@@ -179,7 +179,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
   co-commissioners, and they can't remove or reassign the commissioner.
 - **Players** shows this week's waivers (who's on the clock, the countdown, the order and each team's result) and
   Sleeper's trending adds and drops (all Sleeper leagues, last 24 hours). The Players tab gets a badge on your turn.
-- **Playoffs**: the NFL playoff picture for each conference in seed order (division leaders, wild cards, in the
+- **Playoffs**: the **AFC | NFC** button shows both conferences side by side, slot by slot (seeds 1–4, wild cards 1–3, in the hunt, eliminated); **Table** goes back to (division leaders, wild cards, in the
   hunt, eliminated) with W-L-T, win %, division and conference records, points for and against, point
   differential and streak, plus clinch marks (`*` #1 seed, `z` division, `x` playoff spot, `e` eliminated). In the
   postseason it shows who's still alive and the playoff games. Tap a team for its schedule and results, depth chart,
