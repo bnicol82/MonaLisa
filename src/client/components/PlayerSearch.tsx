@@ -34,7 +34,7 @@ export function PlayerSearch({
 }) {
   const [q, setQ] = useState('');
   const [pos, setPos] = useState('');
-  const [sort, setSort] = useState<PlayerSort>('proj');
+  const [sort, setSort] = useState<PlayerSort>('total');
   const [asc, setAsc] = useState(false);
   const [nfl, setNfl] = useState('');
   const [status, setStatus] = useState<PlayoffFilter>('');
@@ -83,7 +83,9 @@ export function PlayerSearch({
 
   const hasProj = players?.some((p) => p.proj != null) ?? false;
   const hasGames = players?.some((p) => p.games != null) ?? false;
-  const showTotal = sort === 'total' && (players?.some((p) => p.total != null) ?? false);
+  // Total projected (per game × games left) is the number to draft by; next week's projection
+  // shows only when the NFL schedule can't be loaded and there's no total.
+  const hasTotal = players?.some((p) => p.total != null) ?? false;
 
   return (
     <div className="stack-sm">
@@ -135,7 +137,6 @@ export function PlayerSearch({
         <label className="sort-pick">
           <span className="tiny muted">Sort</span>
           <select aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as PlayerSort)}>
-            <option value="proj">Projected</option>
             <option value="total">Total projected</option>
             <option value="rank">Rank</option>
             <option value="seed">Seed</option>
@@ -173,8 +174,11 @@ export function PlayerSearch({
               onClick={onPlayer ? () => onPlayer(p) : undefined}
               extraMeta={p.teamId != null && ownerName ? <span className="tag tag-owner">{ownerName(p.teamId)}</span> : null}
               stats={[
-                ...(hasProj ? [{ label: 'proj', value: p.proj, kind: 'proj' as const }] : []),
-                ...(showTotal ? [{ label: 'total', value: p.total ?? null, kind: 'proj' as const }] : []),
+                ...(hasTotal
+                  ? [{ label: 'total proj', value: p.total ?? null, kind: 'proj' as const }]
+                  : hasProj
+                    ? [{ label: 'proj', value: p.proj, kind: 'proj' as const }]
+                    : []),
                 ...(hasGames ? [{ label: 'games', value: p.games, kind: 'games' as const }] : []),
               ]}
               trailing={action(p)}

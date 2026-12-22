@@ -1327,7 +1327,10 @@ export class LeagueService {
   private async autopick(seen: LeagueRow): Promise<void> {
     try {
       const [players, weeks] = await Promise.all([this.players(), this.weeks(seen)]);
-      const proj = await this.projectedPoints(seen, nextWeek(weeks), players);
+      const [proj, outlook] = await Promise.all([this.projectedPoints(seen, nextWeek(weeks), players), this.nflOutlook(seen)]);
+      // Draft by total projected (per game × expected games left), like the draft room shows.
+      const gamesLeft = outlook?.gamesLeft ?? null;
+      const value = (p: PlayerInfo) => (proj.get(p.id) ?? 0) * (gamesLeft ? (p.team ? (gamesLeft[p.team] ?? 0) : 0) : 1);
       await this.db.tx(async (q) => {
         const league = await one<LeagueRow>(q, 'SELECT * FROM leagues WHERE id = $1 FOR UPDATE', [seen.id]);
         if (!league || !this.clockExpired(league)) return; // someone else just picked
@@ -1354,7 +1357,7 @@ export class LeagueService {
           .filter((p): p is PlayerInfo => p != null)
           .map(entry);
         const byValue = (a: PlayerInfo, b: PlayerInfo) =>
-          (proj.get(b.id) ?? 0) - (proj.get(a.id) ?? 0) || (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name);
+          value(b) - value(a) || (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name);
         const pool = [...players.values()].filter(
           (p) => p.team && !owned.has(p.id) && p.positions.some((pos) => (POSITIONS as readonly string[]).includes(pos)),
         );
