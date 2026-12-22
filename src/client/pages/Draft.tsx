@@ -17,7 +17,7 @@ import { fmtDateTime } from '../format';
 import { buzz, celebrate } from '../fun';
 import { sounds } from '../sound';
 import { SoundButton } from '../components/ModeToggle';
-import { PickCallout, speakPick, type AnnouncedPick } from '../components/PickAnnouncer';
+import { PickCallout, type AnnouncedPick } from '../components/PickAnnouncer';
 import { pickAnnouncement } from '../../shared/announce';
 import { QueueList, QueueStar, useDraftQueue } from '../components/DraftQueue';
 import { DraftReportCard } from '../components/DraftReportCard';
@@ -51,11 +51,10 @@ export function DraftPage() {
     const onClockPick = d.onClock?.pickNo ?? null;
     if (was.status !== undefined) {
       const fresh = was.picks != null && d.picks.length > was.picks ? d.picks.slice(was.picks) : [];
-      // Read the new pick out like draft night (just the latest if several landed at once).
+      // Show the new pick like draft night (just the latest if several landed at once).
       const latest = fresh[fresh.length - 1];
       if (latest) {
         setFreshPick(latest.pickNo);
-        speakPick(announcedPick(d, latest, league).ann.text, 700);
       }
       for (const p of fresh) {
         if (p.auto && p.teamId === league.myTeamId) {

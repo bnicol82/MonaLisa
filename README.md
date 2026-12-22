@@ -49,8 +49,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
      lobby (teams, order and clock stay). A finished draft can't be reset once a week has been played.
    - **The pick is in**: the top of the On the Clock card reads the latest pick the way the NFL reads it from the podium ("With
      the fifth pick in the 2026 Family Affairs Draft, The Smiling Sfumatos select Lamar Jackson, quarterback,
-     Baltimore Ravens"), and the phone reads it out loud when sounds are on (the megaphone button turns the voice
-     off). The last pick of the draft is crowned Mr. Irrelevant.
+     Baltimore Ravens"). The last pick of the draft is crowned Mr. Irrelevant.
    - **Who's in the room**: a green dot marks each manager who has the draft room open right now (in the lobby's
      draft order, on the clock, and in an "In the room" strip during the draft). It clears about 25 seconds after
      they leave or put the app in the background.
