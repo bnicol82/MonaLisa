@@ -952,6 +952,19 @@ describe('Mona Lisa API', () => {
     expect(inbox.threads[0]).toMatchObject({ teamId: M2, unread: 1, last: { body: 'Deal 🤝', fromTeamId: M2 } });
     // Nothing shows up in the league chat.
     expect((await c.get(`${base}/chat`)).body.messages.some((m: { body: string }) => /trade|Deal/.test(m.body))).toBe(false);
+
+    // A photo, no caption needed: only the two of them can open it.
+    const jpeg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]).toString('base64')}`;
+    await m2.post(`${base}/dms/${M1}`).send({ photo: { data: 'data:image/png;base64,aGVsbG8gdGhlcmUgd29ybGQ=', width: 9, height: 9 } }).expect(400);
+    const withPhoto = (await m2.post(`${base}/dms/${M1}`).send({ photo: { data: jpeg, width: 1280, height: 960 } }).expect(201)).body;
+    const pic = withPhoto.at(-1);
+    expect(pic).toMatchObject({ fromTeamId: M2, body: '', photo: { width: 1280, height: 960 } });
+    expect(pic.photo.url).toMatch(new RegExp(`^${base}/dm-images/\\d+$`));
+    expect((await m1.get(pic.photo.url).expect(200)).headers['content-type']).toBe('image/jpeg');
+    await m2.get(pic.photo.url).expect(200);
+    await c.get(pic.photo.url).expect(404);
+    await request(app).get(pic.photo.url).expect(401);
+    expect((await m1.get(`${base}/dms`)).body.threads[0]).toMatchObject({ teamId: M2, last: { body: '📷 Photo' } });
   });
 
   it('runs a timed draft: clock, autopick, pause, and reset', async () => {

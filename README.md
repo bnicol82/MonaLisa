@@ -136,7 +136,7 @@ When the bench is on "automatic", it follows the number of teams that are actual
   season's chat and league home link to the new one.
 - **Chat**: league chat with emoji reactions and an unread badge on the tab. Mona Lisa posts every pickup and drop (add and drop, add only or drop only), and on waiver weeks who's up, their deadline (time and time left) and who's next, then when the week's waivers are done. Messages
   can be deleted by their author or the commissioner. The **✉️ Messages** tab next to the league chat holds private
-  one-on-one messages with each other team (only the two teams see them), with unread counts on the Chat tab and a
+  one-on-one messages with each other team (only the two teams see them, photos included), with unread counts on the Chat tab and a
   phone alert (Direct messages, on by default). Type **@** to tag a team (or **@league** for everyone): the
   tagged manager gets a phone alert. The picture button opens **Reactions**: 🔥 Trending, GIFs, 😂 Memes,
   🎬 Clips (short videos; they play silently, tap one for sound), 🏈 Football, ⭐ Favorites (tap the star on any tile)
@@ -148,9 +148,10 @@ When the bench is on "automatic", it follows the number of teams that are actual
   Each fills in a caption from the standings; change the team, the rival or the text, then **Send to chat**. Whatever
   is typed in the message box goes with it. **📷 Your photo** puts captions on a picture from your phone. Memes are
   kept with the league, only members can see them, and deleting the message deletes the picture.
-- **Photos in chat**: the 📷 button sends a picture from the phone's camera or library, with an optional caption (or
+- **Photos in chat**: the 📷 button (in league chat and private messages) sends a picture from the phone's camera or library, with an optional caption (or
   *Make it a meme* to caption it in the meme maker). Photos are shrunk on the phone first (to 1280 px, under 400 KB),
-  kept with the league like memes, and open full screen with a tap.
+  kept with the league like memes (a private message's photo opens only for the two teams), and open full screen with a
+  tap. *Make it a meme* is in league chat only.
 - **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.

@@ -136,7 +136,7 @@ export function createApp(opts: AppOptions) {
   const smallJson = express.json({ limit: '100kb' });
   const photoJson = express.json({ limit: '600kb' });
   app.use((req, res, next) =>
-    ((req.method === 'PUT' && req.path.endsWith('/photo')) || (req.method === 'POST' && req.path.endsWith('/chat/meme')) ? photoJson : smallJson)(req, res, next),
+    ((req.method === 'PUT' && req.path.endsWith('/photo')) || (req.method === 'POST' && (req.path.endsWith('/chat/meme') || /\/dms\/\d+$/.test(req.path))) ? photoJson : smallJson)(req, res, next),
   );
   app.use(cookieParser());
 
@@ -1038,11 +1038,28 @@ export function createApp(opts: AppOptions) {
 
   api.post('/leagues/:id/dms/:teamId', async (req, res) => {
     const teamId = parse(z.coerce.number().int().positive(), req.params.teamId);
-    const body = parse(z.object({ body: z.string().max(2000) }), req.body);
+    const body = parse(
+      z.object({
+        body: z.string().max(2000).default(''),
+        photo: z
+          .object({ data: z.string().min(20).max(600_000), width: z.number().int().min(1).max(2000), height: z.number().int().min(1).max(2000) })
+          .nullish(),
+      }),
+      req.body,
+    );
     const actor = await requireMember(req, req.params.id);
-    const sent = await service.sendDm(req.params.id, actor, teamId, body.body);
-    alerts.dm(req.params.id, actor.teamId!, teamId, sent.body);
+    const sent = await service.sendDm(req.params.id, actor, teamId, body.body, body.photo);
+    alerts.dm(req.params.id, actor.teamId!, teamId, sent.body || '📷 Sent you a photo');
     res.status(201).json(await service.dmThread(req.params.id, actor, teamId));
+  });
+
+  api.get('/leagues/:id/dm-images/:imageId', async (req, res) => {
+    const actor = await requireMember(req, req.params.id);
+    const image = await service.dmImage(req.params.id, actor, intParam(req.params.imageId, 'image'));
+    res.setHeader('content-type', image.mime);
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+    res.end(image.bytes);
   });
 
   api.get('/leagues/:id/chat-images/:imageId', async (req, res) => {

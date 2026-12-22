@@ -183,8 +183,11 @@ export const MAX_WAIVER_CLAIMS = 10;
 export interface DirectMessage {
   id: number;
   fromTeamId: number;
+  /** May be empty when a photo is sent without a caption. */
   body: string;
   createdAt: string;
+  /** A photo sent with the message (only the two teams can open it). */
+  photo?: { url: string; width: number; height: number } | null;
 }
 
 /** A conversation with one other team: the latest message and how many are unread. */

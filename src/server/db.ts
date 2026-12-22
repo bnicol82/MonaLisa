@@ -176,6 +176,20 @@ CREATE TABLE IF NOT EXISTS direct_messages (
 CREATE INDEX IF NOT EXISTS direct_messages_to ON direct_messages(league_id, to_team);
 CREATE INDEX IF NOT EXISTS direct_messages_from ON direct_messages(league_id, from_team);
 
+-- Photos sent in a private message: only the two teams in the conversation can open them.
+CREATE TABLE IF NOT EXISTS dm_images (
+  id         SERIAL PRIMARY KEY,
+  league_id  TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  from_team  INTEGER NOT NULL,
+  to_team    INTEGER NOT NULL,
+  mime       TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS image_id INTEGER;
+ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS image_width INTEGER;
+ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS image_height INTEGER;
+
 -- Queued waiver claims: "add X, drop Y" in priority order, tried the moment the team's turn starts.
 CREATE TABLE IF NOT EXISTS waiver_claims (
   id             SERIAL PRIMARY KEY,

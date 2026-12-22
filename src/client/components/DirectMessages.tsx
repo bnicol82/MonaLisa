@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, SendHorizontal } from 'lucide-react';
+import { Camera, ChevronLeft, SendHorizontal } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { Empty, ErrorNote, Loading, TeamAvatar } from './ui';
+import { ChatMedia } from './MediaPanel';
+import { PhotoSend } from './PhotoSend';
 import type { DirectMessage, DmInbox, LeagueDetail } from '../../shared/types';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
 import { fmtDay, fmtTime } from '../format';
@@ -58,6 +60,8 @@ export function DirectMessages({ league, withTeamId, onOpen }: { league: LeagueD
 function Conversation({ league, teamId, onBack, onRead }: { league: LeagueDetail; teamId: number; onBack: () => void; onRead: () => void }) {
   const thread = useApi<DirectMessage[]>(`/leagues/${league.id}/dms/${teamId}`, 4000);
   const [text, setText] = useState('');
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
   const send = useAction();
   const bottom = useRef<HTMLDivElement>(null);
   const team = league.teams.find((t) => t.id === teamId)!;
@@ -122,8 +126,9 @@ function Conversation({ league, teamId, onBack, onRead }: { league: LeagueDetail
             {header}
             <div className={`msg ${mine ? 'mine' : ''}`}>
               <div className="bubble-wrap">
-                <div className="bubble">
-                  <span className="msg-text">{m.body}</span>
+                <div className={`bubble ${m.photo && !m.body ? 'gif-only' : ''}`}>
+                  {m.photo && <ChatMedia gif={{ id: String(m.id), url: m.photo.url, width: m.photo.width, height: m.photo.height, title: 'Photo', kind: 'custom' }} />}
+                  {m.body && <span className="msg-text">{m.body}</span>}
                 </div>
                 <span className="msg-time">{fmtTime(m.createdAt)}</span>
               </div>
@@ -141,6 +146,19 @@ function Conversation({ league, teamId, onBack, onRead }: { league: LeagueDetail
               if (text.trim()) void post();
             }}
           >
+            <button type="button" className="composer-tool" aria-label="Send a photo" onClick={() => photoInput.current?.click()}>
+              <Camera size={20} />
+            </button>
+            <input
+              ref={photoInput}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                setPhotoFile(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
             <input
               aria-label={`Message ${team.name}`}
               placeholder={`Message ${team.name} privately…`}
@@ -155,6 +173,22 @@ function Conversation({ league, teamId, onBack, onRead }: { league: LeagueDetail
           </form>
         </div>
       </div>
+      <PhotoSend
+        title={`Send ${team.name} a photo`}
+        file={photoFile}
+        caption={text}
+        onClose={() => setPhotoFile(null)}
+        onSend={async (photo, caption) => {
+          const res = await api<DirectMessage[]>(`/leagues/${league.id}/dms/${teamId}`, {
+            body: { body: caption, photo: { data: photo.data, width: photo.width, height: photo.height } },
+          });
+          thread.setData(res);
+          setPhotoFile(null);
+          setText('');
+          buzz(15);
+          sounds.confirm();
+        }}
+      />
     </div>
   );
 }

@@ -281,6 +281,28 @@ function decodeImage(dataUrl: string): { mime: string; bytes: Buffer } | null {
   return mime ? { mime, bytes } : null;
 }
 
+interface DmRow {
+  id: number;
+  from_team: number;
+  body: string;
+  created_at: string;
+  image_id: number | null;
+  image_width: number | null;
+  image_height: number | null;
+}
+
+function dmMessage(leagueId: string, r: DmRow): DirectMessage {
+  return {
+    id: r.id,
+    fromTeamId: r.from_team,
+    body: r.body,
+    createdAt: r.created_at,
+    photo: r.image_id
+      ? { url: `/api/leagues/${encodeURIComponent(leagueId)}/dm-images/${r.image_id}`, width: r.image_width ?? 720, height: r.image_height ?? 720 }
+      : null,
+  };
+}
+
 export class LeagueService {
   readonly espn: EspnClient;
 
@@ -2821,8 +2843,16 @@ export class LeagueService {
     const me = actor.teamId;
     if (me == null) throw forbidden();
     const teams = await this.teams(leagueId);
-    const rows = await this.db.query<{ id: number; from_team: number; to_team: number; body: string; created_at: string; read_at: string | null }>(
-      `SELECT id, from_team, to_team, body, created_at, read_at FROM direct_messages
+    const rows = await this.db.query<{
+      id: number;
+      from_team: number;
+      to_team: number;
+      body: string;
+      created_at: string;
+      read_at: string | null;
+      image_id: number | null;
+    }>(
+      `SELECT id, from_team, to_team, body, created_at, read_at, image_id FROM direct_messages
        WHERE league_id = $1 AND (from_team = $2 OR to_team = $2) ORDER BY id`,
       [leagueId, me],
     );
@@ -2833,7 +2863,7 @@ export class LeagueService {
         const last = mine.at(-1);
         return {
           teamId: t.id,
-          last: last ? { id: last.id, fromTeamId: last.from_team, body: last.body, createdAt: last.created_at } : null,
+          last: last ? { id: last.id, fromTeamId: last.from_team, body: last.body || (last.image_id ? '📷 Photo' : ''), createdAt: last.created_at } : null,
           unread: mine.filter((r) => r.to_team === me && r.read_at == null).length,
         };
       })
@@ -2853,29 +2883,59 @@ export class LeagueService {
       me,
       withTeamId,
     ]);
-    const rows = await this.db.query<{ id: number; from_team: number; body: string; created_at: string }>(
-      `SELECT id, from_team, body, created_at FROM direct_messages
+    const rows = await this.db.query<DmRow>(
+      `SELECT id, from_team, body, created_at, image_id, image_width, image_height FROM direct_messages
        WHERE league_id = $1 AND ((from_team = $2 AND to_team = $3) OR (from_team = $3 AND to_team = $2)) ORDER BY id DESC LIMIT 200`,
       [leagueId, me, withTeamId],
     );
-    return rows.reverse().map((r) => ({ id: r.id, fromTeamId: r.from_team, body: r.body, createdAt: r.created_at }));
+    return rows.reverse().map((r) => dmMessage(leagueId, r));
   }
 
-  async sendDm(leagueId: string, actor: Actor, toTeamId: number, body: string): Promise<DirectMessage> {
+  /** A photo from a private message: only for the two teams in it. */
+  async dmImage(leagueId: string, actor: Actor, imageId: number): Promise<{ mime: string; bytes: Buffer }> {
+    const row = await one<{ mime: string; data: string }>(
+      this.db,
+      'SELECT mime, data FROM dm_images WHERE id = $1 AND league_id = $2 AND (from_team = $3 OR to_team = $3)',
+      [imageId, leagueId, actor.teamId ?? -1],
+    );
+    if (!row) throw notFound('That picture isn’t here anymore.');
+    return { mime: row.mime, bytes: Buffer.from(row.data, 'base64') };
+  }
+
+  async sendDm(
+    leagueId: string,
+    actor: Actor,
+    toTeamId: number,
+    body: string,
+    photo?: { data: string; width: number; height: number } | null,
+  ): Promise<DirectMessage> {
     const me = actor.teamId;
     if (me == null) throw forbidden();
     if (toTeamId === me) throw badRequest('That’s your own team.');
     const text = body.trim();
-    if (!text) throw badRequest('Write a message first.');
+    if (!text && !photo) throw badRequest('Write a message first.');
     if (text.length > CHAT_MAX_LENGTH) throw badRequest(`Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    const image = photo ? decodeImage(photo.data) : null;
+    if (photo && (!image || image.mime === 'image/webp')) throw badRequest('That photo couldn’t be read. Try again.');
+    if (image && image.bytes.length > MAX_MEME_BYTES) throw badRequest('That photo is too large.');
     await this.team(leagueId, toTeamId);
     const at = this.now().toISOString();
-    const row = await one<{ id: number }>(
-      this.db,
-      'INSERT INTO direct_messages (league_id, from_team, to_team, body, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [leagueId, me, toTeamId, text, at],
-    );
-    return { id: row!.id, fromTeamId: me, body: text, createdAt: at };
+    const row = await this.db.tx(async (q) => {
+      const img = image
+        ? await one<{ id: number }>(
+            q,
+            'INSERT INTO dm_images (league_id, from_team, to_team, mime, data, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+            [leagueId, me, toTeamId, image.mime, image.bytes.toString('base64'), at],
+          )
+        : null;
+      return one<DmRow>(
+        q,
+        `INSERT INTO direct_messages (league_id, from_team, to_team, body, created_at, image_id, image_width, image_height)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, from_team, body, created_at, image_id, image_width, image_height`,
+        [leagueId, me, toTeamId, text, at, img?.id ?? null, img ? photo!.width : null, img ? photo!.height : null],
+      );
+    });
+    return dmMessage(leagueId, row!);
   }
 
   /** Told how each team's queued claims went when its turn came (the phone alert). */

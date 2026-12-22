@@ -400,17 +400,18 @@ function LeagueChat() {
             }}
           />
           <PhotoSend
-            leagueId={league.id}
             file={photoFile}
             caption={text}
-            encode={(t) => encodeMentions(t, league.teams)}
             onClose={() => setPhotoFile(null)}
             onMeme={(file) => {
               setPhotoFile(null);
               setMemePhoto(file);
               setMemeOpen(true);
             }}
-            onPosted={(res) => {
+            onSend={async (photo, caption) => {
+              const res = await api<ChatResponse>(`/leagues/${league.id}/chat/meme`, {
+                body: { data: photo.data, width: photo.width, height: photo.height, title: 'Photo', body: encodeMentions(caption, league.teams), photo: true },
+              });
               chat.setData(res);
               setPhotoFile(null);
               setText('');
