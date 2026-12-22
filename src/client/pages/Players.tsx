@@ -15,9 +15,13 @@ import { canMovePlayers, myWaiverTurn } from '../waivers';
 import { celebrate } from '../fun';
 import { sounds } from '../sound';
 import { fmtCount } from '../format';
+import { QueueStar, useDraftQueue } from '../components/DraftQueue';
 
 export function PlayersPage() {
   const { league, reload } = useLeague();
+  // Before and during the draft, stars here build the draft queue (the watch list).
+  const queueOn = league.myTeamId != null && league.draftStatus !== 'complete';
+  const draftQueue = useDraftQueue(league.id, queueOn, null);
   const [filter, setFilter] = useState<'available' | 'all'>('available');
   const [pending, setPending] = useState<PlayerInfo | null>(null);
   const [dropId, setDropId] = useState<string | null>(null);
@@ -142,8 +146,11 @@ export function PlayersPage() {
           refreshKey={refresh}
           ownerName={teamName}
           onPlayer={(p) => setSheetPlayer(p)}
+          queueIds={queueOn ? draftQueue.ids : undefined}
           action={(p: SearchPlayer) =>
-            p.teamId == null && (faOpen || canQueue) ? (
+            queueOn ? (
+              p.teamId == null ? <QueueStar queue={draftQueue} player={p} /> : null
+            ) : p.teamId == null && (faOpen || canQueue) ? (
               <span className="row" style={{ gap: 2 }}>
                 {canQueue && !queueFull && !queued.some((c) => c.add.id === p.id) && (
                   <button className="icon-btn" aria-label={`Queue a claim for ${p.name}`} title="Queue a waiver claim" onClick={() => startQueue(p)} style={{ color: 'var(--gold)' }}>

@@ -105,8 +105,12 @@ When the bench is on "automatic", it follows the number of teams that are actual
   confetti when the draft wraps up. Player lists show **expected games left** (regular-season games still to play in
   the league's weeks, plus the playoff games the player's NFL team can expect from where it stands; a #1 seed skips
   the Wild Card round) and can be sorted by it.
-- **Draft queue**: star players (in the lobby or during the draft) to line them up in order. When your pick clock runs
-  out, autopick takes the top of your queue that's still there before falling back on the best projection.
+- **Draft queue** (your watch list): star players to line them up in order: in the draft room before the draft
+  (*Scout players*), during it, or on the Players tab until the draft is done. When your pick clock runs out, autopick
+  takes the top of your queue that's still there before falling back on the best projection.
+- **Player filters and sorts** (draft room and Players tab): position, an NFL team or conference, playoff status (playoff
+  teams, clinched, in a spot, in the hunt, eliminated), *Healthy only* (no Out, IR or Doubtful), and *My queue*. Sort by
+  projected, total projected (per game × expected games left), rank, seed or games left, highest or lowest first.
 - **Draft report card** (draft room → *Grades*, or *Draft grades* on the Live page): a letter grade for every team
   from the projected points of its best lineup over the rest of the season, plus the steal and the reach of the
   draft (players who went well after or before their rank). Worked out once when the draft ends, so it doesn't

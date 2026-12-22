@@ -827,8 +827,13 @@ export function createApp(opts: AppOptions) {
       position,
       available: req.query.available === '1' || req.query.available === 'true',
       limit: req.query.limit ? intParam(String(req.query.limit), 'limit') : undefined,
-      sort: req.query.sort === 'proj' ? 'proj' : req.query.sort === 'seed' ? 'seed' : req.query.sort === 'games' ? 'games' : 'rank',
+      sort: (['proj', 'total', 'seed', 'games'] as const).find((x) => x === req.query.sort) ?? 'rank',
+      asc: req.query.dir === 'asc',
       playoffs: req.query.playoffs === '1' || req.query.playoffs === 'true',
+      nfl: typeof req.query.nfl === 'string' && /^[A-Za-z]{2,3}$/.test(req.query.nfl) ? req.query.nfl : undefined,
+      status: (['playoffs', 'clinched', 'in', 'hunt', 'out'] as const).find((x) => x === req.query.status),
+      healthy: req.query.healthy === '1',
+      ids: typeof req.query.ids === 'string' ? req.query.ids.split(',').filter(Boolean).slice(0, 200) : undefined,
     });
     res.json({ players });
   });

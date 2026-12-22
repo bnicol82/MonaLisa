@@ -105,7 +105,6 @@ export function DraftPage() {
   const tickedAt = useRef<string | null>(null);
   const reloadDraft = draft.reload;
   const queue = useDraftQueue(league.id, league.myTeamId != null && league.draftStatus !== 'complete', d?.picks.length);
-  const [lobbyAdding, setLobbyAdding] = useState(false);
   useEffect(() => {
     if (left == null || clockPick == null || d?.paused || !d?.clockRunning) return;
     if (left === 0 && expiredFor.current !== clockPick) {
@@ -187,10 +186,11 @@ export function DraftPage() {
           <div className="row">
             <DraftIcon size={52} />
             <div className="grow">
-              <h2>Draft day</h2>
+              <h2>Draft room</h2>
               <p className="small muted">
                 Snake draft · {d.rounds} rounds · {league.teams.length} of {league.maxTeams} managers
               </p>
+              {league.myTeamId != null && <p className="small" style={{ margin: '4px 0 0' }}>You’re in. Scout players at the bottom and star ☆ them to build your queue before the draft starts.</p>}
             </div>
           </div>
           <DraftTimeSetting d={d} canEdit={league.isCommissioner} busy={action.busy} onSave={schedule} />
@@ -212,26 +212,11 @@ export function DraftPage() {
         {league.myTeamId != null && (
           <Card
             className="flush"
-            title="Your draft queue"
-            actions={
-              <button type="button" className="btn btn-small btn-ghost" onClick={() => setLobbyAdding((v) => !v)}>
-                {lobbyAdding ? 'Done' : 'Add players'}
-              </button>
-            }
+            title={`⭐ Your draft queue${queue.ids.length ? ` · ${queue.ids.length}` : ''}`}
           >
             <p className="small muted" style={{ padding: '0 16px', margin: '0 0 8px' }}>
-              Line up the players you want before the draft. If your pick clock runs out, you get the top player still on your list.
+              Your watch list, in order. If your pick clock runs out, you get the top player still on it. Reorder it with the arrows.
             </p>
-            {lobbyAdding && (
-              <div style={{ padding: '0 16px 12px' }}>
-                <PlayerSearch
-                  leagueId={league.id}
-                  availableOnly
-                  onPlayer={(p) => setSheetPlayer(p)}
-                  action={(p: SearchPlayer) => <QueueStar queue={queue} player={p} />}
-                />
-              </div>
-            )}
             <QueueList queue={queue} onPlayer={setSheetPlayer} />
             <ErrorNote error={queue.error} />
           </Card>
@@ -355,6 +340,17 @@ export function DraftPage() {
             )}
           </div>
         </Card>
+        {league.myTeamId != null && (
+          <Card title="Scout players" actions={<span className="muted small">Tap ☆ to queue</span>}>
+            <PlayerSearch
+              leagueId={league.id}
+              availableOnly
+              queueIds={queue.ids}
+              onPlayer={(p) => setSheetPlayer(p)}
+              action={(p: SearchPlayer) => <QueueStar queue={queue} player={p} />}
+            />
+          </Card>
+        )}
         <PlayerSheet league={league} player={sheetPlayer} onClose={() => setSheetPlayer(null)} />
       </div>
     );
@@ -554,6 +550,7 @@ export function DraftPage() {
           <PlayerSearch
             leagueId={league.id}
             availableOnly
+            queueIds={league.myTeamId != null ? queue.ids : undefined}
             refreshKey={d.picks.length}
             onPlayer={(p) => setSheetPlayer(p)}
             action={(p: SearchPlayer) => (

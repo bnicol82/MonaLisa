@@ -691,6 +691,28 @@ describe('Mona Lisa API', () => {
     const firstOff = bySeed.findIndex((p) => !nfl.marks[p.team]);
     expect(bySeed[0]!.team).toBe('KC');
     expect(bySeed.slice(firstOff).every((p) => !nfl.marks[p.team])).toBe(true);
+
+    // More filters: an NFL team or conference, playoff status, healthy only, a list of ids; sort either way.
+    type P = { id: string; team: string; injury: string | null; proj: number | null; games: number | null; total: number | null };
+    const get = async (qs: string) => (await c.get(`${base}/players?limit=200&${qs}`).expect(200)).body.players as P[];
+    expect((await get('nfl=KC')).every((p) => p.team === 'KC')).toBe(true);
+    const afcPlayers = await get('nfl=AFC');
+    expect(afcPlayers.length).toBeGreaterThan(0);
+    expect(afcPlayers.every((p) => ['BUF', 'MIA', 'NE', 'NYJ', 'BAL', 'CIN', 'CLE', 'PIT', 'HOU', 'IND', 'JAX', 'TEN', 'DEN', 'KC', 'LV', 'LAC'].includes(p.team))).toBe(true);
+    const inPlayoffs = await get('status=playoffs');
+    expect(inPlayoffs.map((p) => p.id).sort()).toEqual(playoffs.map((p) => p.id).sort());
+    const all = await get('');
+    const buckets = await Promise.all(['clinched', 'in', 'hunt', 'out'].map((st) => get(`status=${st}`)));
+    expect(buckets.reduce((n, b) => n + b.length, 0)).toBe(all.length);
+    expect((await get('healthy=1')).some((p) => ['Out', 'IR', 'Doubtful'].includes(p.injury ?? ''))).toBe(false);
+    expect((await get('ids=QB1,RB1')).map((p) => p.id).sort()).toEqual(['QB1', 'RB1']);
+    expect(await get('ids=')).toEqual([]);
+    const desc = await get('sort=rank');
+    const asc = await get('sort=rank&dir=asc');
+    expect(asc.map((p) => p.id)).toEqual([...desc].reverse().map((p) => p.id));
+    const byTotal = await get('sort=total');
+    expect(byTotal.every((p) => p.total === Math.round((p.proj ?? 0) * (p.games ?? 0) * 10) / 10)).toBe(true);
+    for (let i = 1; i < byTotal.length; i++) expect(byTotal[i - 1]!.total!).toBeGreaterThanOrEqual(byTotal[i]!.total!);
   });
 
   it('runs weekly waivers: worst team first, fixed 4-hour slots from 8am to 10pm', async () => {

@@ -411,7 +411,13 @@ export interface SearchPlayer extends PlayerInfo {
   proj: number | null;
   /** Expected games left for his NFL team in the league's weeks (null without the NFL schedule). */
   games: number | null;
+  /** Projected points per game × expected games left (null without both). */
+  total?: number | null;
 }
+
+/** Player list filters by where the player's NFL team stands. */
+export type PlayoffFilter = '' | 'playoffs' | 'clinched' | 'in' | 'hunt' | 'out';
+export type PlayerSort = 'proj' | 'total' | 'rank' | 'seed' | 'games';
 
 /** Status and bio details from Sleeper's player data (free, refreshed daily). */
 export interface PlayerProfile {

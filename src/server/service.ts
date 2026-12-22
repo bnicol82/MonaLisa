@@ -6,7 +6,7 @@ import { isUniqueViolation, nowIso, one, type DB, type Queryable } from './db.js
 import { SleeperClient, type NflScheduleGame, type SeasonLine } from './sleeper.js';
 import { EspnClient } from './espn.js';
 import { isEmoji, readLogo, teamColor, writeLogo, type LogoChoice } from '../shared/profile.js';
-import { isNflTeam } from '../shared/nfl.js';
+import { NFL_TEAMS, isNflTeam } from '../shared/nfl.js';
 import { expectedGames, expectedGamesLeft, teamAlive, teamOutlooks, type TeamOutlook } from '../shared/outlook.js';
 import type { MockPlayer, MockPool } from '../shared/mock.js';
 import { maxGames, pathOdds, type PathPlayer } from '../shared/paths.js';
@@ -119,6 +119,8 @@ import type {
   DmInbox,
   WaiverTurnResult,
   WeekInfo,
+  PlayerSort,
+  PlayoffFilter,
 } from '../shared/types.js';
 
 /** The draft room polls every 3 seconds; save presence at most this often per team. */
@@ -3107,7 +3109,23 @@ export class LeagueService {
 
   async searchPlayers(
     leagueId: string,
-    opts: { q?: string; position?: string; available?: boolean; limit?: number; sort?: 'rank' | 'proj' | 'seed' | 'games'; playoffs?: boolean },
+    opts: {
+      q?: string;
+      position?: string;
+      available?: boolean;
+      limit?: number;
+      sort?: PlayerSort;
+      /** Flip the sort (lowest first). */
+      asc?: boolean;
+      playoffs?: boolean;
+      /** An NFL team's abbreviation, or AFC / NFC. */
+      nfl?: string;
+      status?: PlayoffFilter;
+      /** Leave out players who are out, on IR, or doubtful. */
+      healthy?: boolean;
+      /** Only these players (the manager's draft queue). */
+      ids?: string[];
+    },
   ): Promise<SearchPlayer[]> {
     const league = await this.league(leagueId);
     const [players, ownerRows, weeks] = await Promise.all([
@@ -3123,6 +3141,8 @@ export class LeagueService {
     const marks = outlook?.marks ?? {};
     const gamesLeft = outlook?.gamesLeft ?? null;
     const gamesOf = (p: PlayerInfo) => (gamesLeft && p.team ? (gamesLeft[p.team] ?? 0) : null);
+    const totalOf = (p: PlayerInfo) => (proj.size && gamesLeft ? Math.round((proj.get(p.id) ?? 0) * (gamesOf(p) ?? 0) * 10) / 10 : null);
+    const standing = outlook?.standing ?? {};
     const owners = new Map(ownerRows.map((r) => [r.player_id, r.team_id]));
     const q = opts.q?.trim().toLowerCase();
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
@@ -3136,24 +3156,36 @@ export class LeagueService {
     };
     // Most games left first, then the best of those.
     const byGames = (a: PlayerInfo, b: PlayerInfo) => (gamesOf(b) ?? 0) - (gamesOf(a) ?? 0) || byProj(a, b);
-    const sorted = [...players.values()].sort(
+    const byTotal = (a: PlayerInfo, b: PlayerInfo) => (totalOf(b) ?? 0) - (totalOf(a) ?? 0) || byProj(a, b);
+    const compare =
       opts.sort === 'seed'
-        ? (a, b) => seedKey(a) - seedKey(b) || byProj(a, b)
+        ? (a: PlayerInfo, b: PlayerInfo) => seedKey(a) - seedKey(b) || byProj(a, b)
         : opts.sort === 'games' && gamesLeft
           ? byGames
-          : opts.sort === 'proj' && proj.size
-            ? byProj
-            : byRank,
-    );
+          : opts.sort === 'total' && gamesLeft && proj.size
+            ? byTotal
+            : (opts.sort === 'proj' || opts.sort === 'total') && proj.size
+              ? byProj
+              : byRank;
+    const sorted = [...players.values()].sort(opts.asc ? (a, b) => compare(b, a) : compare);
+    const nfl = opts.nfl?.toUpperCase();
+    const ids = opts.ids ? new Set(opts.ids) : null;
     for (const p of sorted) {
       if (opts.position && !p.positions.includes(opts.position)) continue;
       if (opts.playoffs && !(p.team && marks[p.team])) continue;
+      if (ids && !ids.has(p.id)) continue;
+      if (nfl === 'AFC' || nfl === 'NFC' ? NFL_TEAMS[p.team ?? '']?.conference !== nfl : nfl && p.team !== nfl) continue;
+      if (opts.status) {
+        const st = p.team ? standing[p.team] : undefined;
+        if (opts.status === 'playoffs' ? !(p.team && marks[p.team]) : st !== opts.status) continue;
+      }
+      if (opts.healthy && (UNAVAILABLE.has(p.injury ?? '') || p.injury === 'Doubtful')) continue;
       if (q && !p.name.toLowerCase().includes(q) && p.team?.toLowerCase() !== q) continue;
       const teamId = owners.get(p.id) ?? null;
       if (opts.available && teamId != null) continue;
       // Without a search, hide players who aren't on an NFL team.
       if (!q && !p.team) continue;
-      out.push({ ...p, teamId, proj: proj.size ? (proj.get(p.id) ?? 0) : null, games: gamesOf(p) });
+      out.push({ ...p, teamId, proj: proj.size ? (proj.get(p.id) ?? 0) : null, games: gamesOf(p), total: totalOf(p) });
       if (out.length >= limit) break;
     }
     return out;
@@ -4185,11 +4217,34 @@ export class LeagueService {
    * Who's still playing and how many games each NFL team has left in this league's weeks;
    * null if the NFL schedule can't be loaded.
    */
-  async nflOutlook(league: LeagueRow): Promise<{ phase: NflStandingsResult['phase']; marks: Record<string, PlayoffMark>; gamesLeft: Record<string, number> } | null> {
+  async nflOutlook(league: LeagueRow): Promise<{
+    phase: NflStandingsResult['phase'];
+    marks: Record<string, PlayoffMark>;
+    gamesLeft: Record<string, number>;
+    /** Each NFL team: clinched a playoff spot, in one, in the hunt, or out. */
+    standing: Record<string, Exclude<PlayoffFilter, '' | 'playoffs'>>;
+  } | null> {
     try {
       const core = await this.nflCore(league.season);
+      const { phase } = core.standings;
+      const standing: Record<string, Exclude<PlayoffFilter, '' | 'playoffs'>> = {};
+      for (const r of core.standings.conferences.flatMap((c) => c.rows)) {
+        standing[r.team] =
+          phase === 'regular'
+            ? r.clinch === 'e' || r.status === 'out'
+              ? 'out'
+              : r.clinch
+                ? 'clinched'
+                : r.status === 'hunt'
+                  ? 'hunt'
+                  : 'in'
+            : r.alive
+              ? 'clinched'
+              : 'out';
+      }
       return {
         phase: core.standings.phase,
+        standing,
         marks: core.standings.marks,
         gamesLeft: expectedGamesLeft(core.games, core.standings, league.start_week),
       };
