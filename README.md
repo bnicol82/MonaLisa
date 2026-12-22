@@ -378,7 +378,9 @@ requests use `HTTPS_PROXY`.
   *Vegas Vic* (the Bettor: chases ceilings and long playoff runs), *Hedge Fund Hank* (spreads players over many
   teams so one upset can't sink him), *Chaos Carl* (reaches for big upside) and *Old School Otis* (takes the best
   player, waits on kickers and defenses). Every computer pick shows its reason. **Suggest a pick** shows what the
-  Analyst would take for you. At the end you get a report card and a simulated range of season totals for every
+  Analyst would take for you. The mock room works like the real one: *The pick is in* card, the same player filters and
+  sorts (total projected), a ⭐ queue that your autopick takes from when your clock runs out, and Players / Board /
+  Rosters / Queue tabs (Rosters shows each computer team's strategy). At the end you get a report card and a simulated range of season totals for every
   team. Mocks run on your phone only: nothing is saved to the league, and a mock in progress survives a reload.
 - **Playoff paths & title odds** (league menu, or the card on Standings, once the draft is done): the rest of the
   season played out 500 times from today's NFL playoff odds and projections, giving each team's title odds, likely

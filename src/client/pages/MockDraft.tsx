@@ -8,6 +8,12 @@ import { Headshot, PlayerRow } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { useToast } from '../components/Toast';
 import { ClockRing, clockTone, fmtClock } from '../components/PickClock';
+import { PickCallout, type AnnouncedPick } from '../components/PickAnnouncer';
+import { NO_FILTERS, NoPlayersMatch, PlayerFilterBar, type PlayerFilters } from '../components/PlayerSearch';
+import { QueueList, QueueStar, type QueueControls } from '../components/DraftQueue';
+import { SoundButton } from '../components/ModeToggle';
+import { pickAnnouncement } from '../../shared/announce';
+import { NFL_TEAMS } from '../../shared/nfl';
 import { sounds } from '../sound';
 import { buzz, celebrate } from '../fun';
 import {
@@ -27,8 +33,9 @@ import {
   type MockState,
   type MockTeam,
 } from '../../shared/mock';
-import { MAX_TEAMS, MIN_TEAMS, POSITIONS } from '../../shared/rules';
-import type { PlayerInfo, TeamSummary } from '../../shared/types';
+import { MAX_TEAMS, MIN_TEAMS } from '../../shared/rules';
+import type { PlayerInfo, PlayoffFilter, TeamSummary } from '../../shared/types';
+import type { TeamOutlook } from '../../shared/outlook';
 
 type Speed = 'instant' | 'quick' | 'live';
 const SPEED_MS: Record<Speed, number> = { instant: 60, quick: 700, live: 2500 };
@@ -41,9 +48,54 @@ interface Settings {
 interface Saved {
   settings: Settings;
   state: MockState;
+  /** My mock queue (stars), best first: when my clock runs out I get the top one left. */
+  queue?: string[];
 }
-type View = 'players' | 'board' | 'teams' | 'mine';
-type Sort = 'value' | 'perGame' | 'games';
+type View = 'players' | 'board' | 'rosters' | 'queue';
+
+/** Where a player's NFL team stands, for the playoff status filter. */
+function standingOf(o: TeamOutlook | undefined): Exclude<PlayoffFilter, '' | 'playoffs'> | null {
+  if (!o) return null;
+  if (o.playoffChance <= 0) return 'out';
+  if (o.seed != null) return o.playoffChance >= 0.999 ? 'clinched' : 'in';
+  return 'hunt';
+}
+const totalOf = (p: MockPlayer) => Math.round(p.perGame * p.games * 10) / 10;
+
+/** The draft room's filters and sorts, on the mock's own player pool. */
+function filterPool(pool: MockPool, taken: Set<string>, f: PlayerFilters, queue: string[]): MockPlayer[] {
+  const outlook = new Map(pool.outlooks.map((o) => [o.team, o]));
+  const q = f.q.trim().toLowerCase();
+  const nfl = f.nfl.toUpperCase();
+  const queued = new Set(queue);
+  const seedKey = (p: MockPlayer) => {
+    const o = p.team ? outlook.get(p.team) : undefined;
+    return o?.seed != null ? o.seed * 2 + (o.conference === 'AFC' ? 0 : 1) : 1e6;
+  };
+  const byTotal = (a: MockPlayer, b: MockPlayer) => totalOf(b) - totalOf(a) || soloValue(b) - soloValue(a);
+  const compare =
+    f.sort === 'rank'
+      ? (a: MockPlayer, b: MockPlayer) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name)
+      : f.sort === 'seed'
+        ? (a: MockPlayer, b: MockPlayer) => seedKey(a) - seedKey(b) || byTotal(a, b)
+        : f.sort === 'games'
+          ? (a: MockPlayer, b: MockPlayer) => b.games - a.games || byTotal(a, b)
+          : byTotal;
+  return pool.players
+    .filter((p) => !taken.has(p.id))
+    .filter((p) => !f.pos || p.positions.includes(f.pos))
+    .filter((p) => !q || p.name.toLowerCase().includes(q) || p.team?.toLowerCase() === q)
+    .filter((p) => (nfl === 'AFC' || nfl === 'NFC' ? NFL_TEAMS[p.team ?? '']?.conference === nfl : !nfl || p.team === nfl))
+    .filter((p) => {
+      if (!f.status) return true;
+      const o = p.team ? outlook.get(p.team) : undefined;
+      return f.status === 'playoffs' ? o?.seed != null && o.playoffChance > 0 : standingOf(o) === f.status;
+    })
+    .filter((p) => !f.healthy || (!isOut(p) && p.injury !== 'Doubtful'))
+    .filter((p) => !f.queueOnly || queued.has(p.id))
+    .sort(f.asc ? (a, b) => compare(b, a) : compare)
+    .slice(0, 60);
+}
 
 const storeKey = (leagueId: string) => `monalisa:mock:${leagueId}`;
 function load(leagueId: string): Saved | null {
@@ -104,7 +156,10 @@ export function MockDraftPage() {
       saved={saved}
       myTeam={league.teams.find((t) => t.id === league.myTeamId) ?? null}
       onChange={update}
-      onAgain={() => update({ settings: saved.settings, state: createMock(data, { teamCount: saved.settings.teams, slot: saved.settings.slot }) })}
+      onAgain={() =>
+        // A fresh mock keeps your queue.
+        update({ settings: saved.settings, queue: saved.queue, state: createMock(data, { teamCount: saved.settings.teams, slot: saved.settings.slot }) })
+      }
       onQuit={() => {
         setSettings(saved.settings);
         update(null);
@@ -260,9 +315,9 @@ function MockRoom({
   const [paused, setPaused] = useState(false);
   const [hint, setHint] = useState<MockChoice | null>(null);
   const [sheet, setSheet] = useState<PlayerInfo | null>(null);
-  const [q, setQ] = useState('');
-  const [pos, setPos] = useState<string>('ALL');
-  const [sort, setSort] = useState<Sort>('value');
+  const [filters, setFilters] = useState<PlayerFilters>(NO_FILTERS);
+  const [rosterTeam, setRosterTeam] = useState<number>(state.userTeamId);
+  const [freshPick, setFreshPick] = useState<number | null>(null);
   const [left, setLeft] = useState<number | null>(null);
   const byId = useMemo(() => new Map(pool.players.map((p) => [p.id, p])), [pool]);
   const order = useMemo(() => mockOrder(state), [state.teams, state.benchSlots]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -278,12 +333,35 @@ function MockRoom({
   };
   const stateRef = useRef(state);
   stateRef.current = state;
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
 
   const pick = (playerId: string, reason = '', auto = false) => {
     const next = applyMockPick(stateRef.current, playerId, reason, auto);
     if (next === stateRef.current) return;
     setHint(null);
-    onChange({ settings, state: next });
+    setFreshPick(next.picks.length);
+    onChange({ ...savedRef.current, state: next });
+  };
+
+  // My queue, like the draft room's (kept with this mock on this phone).
+  const takenNow = new Set(state.picks.map((p) => p.playerId));
+  const queueIds = (saved.queue ?? []).filter((id) => !takenNow.has(id) && byId.has(id));
+  const setQueue = (ids: string[]) => onChange({ ...savedRef.current, queue: ids });
+  const queue: QueueControls = {
+    ids: queueIds,
+    players: Object.fromEntries(queueIds.map((id) => [id, byId.get(id)!])),
+    has: (id) => queueIds.includes(id),
+    toggle: (p) => setQueue(queueIds.includes(p.id) ? queueIds.filter((x) => x !== p.id) : [...queueIds, p.id]),
+    move: (i, by) => {
+      const ids = [...queueIds];
+      const j = i + by;
+      if (j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+      setQueue(ids);
+    },
+    remove: (id) => setQueue(queueIds.filter((x) => x !== id)),
+    error: null,
   };
 
   // Computer teams pick by themselves.
@@ -314,7 +392,10 @@ function MockRoom({
       setLeft(ms);
       if (ms <= 0) {
         window.clearInterval(timer);
-        const choice = chooseMockPick(pool, stateRef.current, 'analyst');
+        // Like the real draft: the top of my queue that's still there, else the best player left.
+        const taken = new Set(stateRef.current.picks.map((p) => p.playerId));
+        const queued = (savedRef.current.queue ?? []).find((id) => !taken.has(id) && byId.has(id));
+        const choice = queued ? { playerId: queued } : chooseMockPick(pool, stateRef.current, 'analyst');
         if (choice) {
           toast(`Time ran out, so you drafted ${byId.get(choice.playerId)?.name ?? 'the best player left'}`, '🤖');
           pick(choice.playerId, '', true);
@@ -336,14 +417,36 @@ function MockRoom({
   }, [done]);
 
   const taken = new Set(state.picks.map((p) => p.playerId));
-  const myPicks = state.picks.filter((p) => p.teamId === state.userTeamId).map((p) => byId.get(p.playerId)!).filter(Boolean);
-  const available = pool.players
-    .filter((p) => !taken.has(p.id))
-    .filter((p) => pos === 'ALL' || p.positions.includes(pos))
-    .filter((p) => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()) || p.team?.toLowerCase() === q.trim().toLowerCase())
-    .sort((a, b) => (sort === 'perGame' ? b.perGame - a.perGame : sort === 'games' ? b.games - a.games || soloValue(b) - soloValue(a) : soloValue(b) - soloValue(a)))
-    .slice(0, 60);
-  const recent = [...state.picks].reverse().slice(0, 6);
+  const available = filterPool(pool, taken, filters, queueIds);
+  const recent = [...state.picks].reverse().slice(0, 8);
+  // "The pick is in": the latest pick, worded like draft night.
+  const lastPick = state.picks.at(-1);
+  const lastPlayer = lastPick ? (byId.get(lastPick.playerId) ?? null) : null;
+  const announced: AnnouncedPick | null = lastPick
+    ? (() => {
+        const inRound = lastPick.pickNo - (Math.ceil(lastPick.pickNo / teams) - 1) * teams;
+        const round = Math.ceil(lastPick.pickNo / teams);
+        return {
+          pickNo: lastPick.pickNo,
+          label: `Round ${round} · Pick ${round}.${String(inRound).padStart(2, '0')}`,
+          ann: pickAnnouncement({
+            pickNo: lastPick.pickNo,
+            totalPicks: order.length,
+            season: pool.season,
+            leagueName: `${pool.leagueName} Mock`,
+            teamName: nameOf(lastPick.teamId),
+            player: lastPlayer,
+            auto: lastPick.auto,
+          }),
+          player: lastPlayer,
+          team: lastPick.teamId === state.userTeamId ? (myTeam ?? undefined) : undefined,
+          mine: lastPick.teamId === state.userTeamId,
+        };
+      })()
+    : null;
+  const rosterOf = (teamId: number) => state.picks.filter((p) => p.teamId === teamId);
+  const shownTeam = state.teams.some((t) => t.id === rosterTeam) ? rosterTeam : state.userTeamId;
+  const shownBot = teamOf(shownTeam);
   const onClockTeam = slot ? teamOf(slot.teamId) : null;
   const upNext = slot ? order.filter((s) => s.pickNo > slot.pickNo).slice(0, 4) : [];
   const total = (settings.clock ?? 0) * 1000;
@@ -371,6 +474,7 @@ function MockRoom({
         slot &&
         onClockTeam && (
           <section className={`clock ${mine ? 'mine' : ''} ${paused && !mine ? 'paused' : ''}`}>
+            {announced && <PickCallout key={announced.pickNo} item={announced} fresh={freshPick === announced.pickNo} />}
             <div className="clock-main">
               {mine && left != null && total > 0 ? (
                 <ClockRing fraction={left / total} tone={clockTone(left, total)}>
@@ -474,66 +578,61 @@ function MockRoom({
         </div>
       )}
 
-      <Segmented<View>
-        label="Mock draft view"
-        value={done && view === 'players' ? 'board' : view}
-        onChange={setView}
-        fill
-        options={[
-          ...(done ? [] : [{ value: 'players' as View, label: 'Players' }]),
-          { value: 'board', label: 'Board' },
-          { value: 'teams', label: 'Bots' },
-          { value: 'mine', label: `Mine ${myPicks.length}` },
-        ]}
-      />
+      <div className="row between">
+        <Segmented<View>
+          label="Mock draft view"
+          value={done && (view === 'players' || view === 'queue') ? 'board' : view}
+          onChange={setView}
+          options={[
+            ...(done ? [] : [{ value: 'players' as View, label: 'Players' }]),
+            { value: 'board', label: 'Board' },
+            { value: 'rosters', label: 'Rosters' },
+            ...(done ? [] : [{ value: 'queue' as View, label: queueIds.length ? `Queue ${queueIds.length}` : 'Queue' }]),
+          ]}
+        />
+        <SoundButton />
+      </div>
 
       {view === 'players' && !done && (
-        <Card className="flush">
-          <div className="stack-sm" style={{ padding: 12 }}>
-            <input type="search" placeholder="Search players or a team (KC)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search players" />
-            <div className="chips" role="group" aria-label="Position">
-              {['ALL', ...POSITIONS].map((p) => (
-                <button key={p} type="button" className={`chip ${pos === p ? 'active' : ''}`} onClick={() => setPos(p)}>
-                  {p === 'ALL' ? 'All' : p}
-                </button>
-              ))}
-            </div>
-            <Segmented<Sort>
-              label="Sort players"
-              value={sort}
-              onChange={setSort}
-              options={[
-                { value: 'value', label: 'Season value' },
-                { value: 'perGame', label: 'Pts / game' },
-                { value: 'games', label: 'Games left' },
-              ]}
-            />
+        <Card>
+          <div className="stack-sm">
+            <PlayerFilterBar f={filters} set={(patch) => setFilters((cur) => ({ ...cur, ...patch }))} queueCount={queueIds.length} />
+            {available.length === 0 ? (
+              <NoPlayersMatch f={filters} queueEmpty={queueIds.length === 0} />
+            ) : (
+              <div>
+                {available.map((p) => (
+                  <PlayerRow
+                    key={p.id}
+                    player={p}
+                    onClick={() => setSheet(p)}
+                    state={isOut(p) ? 'dim' : undefined}
+                    stats={[
+                      { label: 'total proj', value: totalOf(p), kind: 'proj' },
+                      { label: 'games', value: p.games, kind: 'games' },
+                    ]}
+                    trailing={
+                      <span className="row queue-tools">
+                        <QueueStar queue={queue} player={p} />
+                        {draftButton(p)}
+                      </span>
+                    }
+                  />
+                ))}
+              </div>
+            )}
           </div>
-          {available.length === 0 ? (
-            <Empty emoji="🔍" title="Nobody left who matches" />
-          ) : (
-            <div style={{ padding: '0 4px 6px' }}>
-              {available.map((p) => (
-                <PlayerRow
-                  key={p.id}
-                  player={p}
-                  onClick={() => setSheet(p)}
-                  state={isOut(p) ? 'dim' : undefined}
-                  detail={`≈ ${Math.round(soloValue(p))} pts rest of season`}
-                  stats={[
-                    { label: 'PTS/G', value: p.perGame, kind: 'proj' },
-                    { label: 'GAMES', value: p.games, kind: 'games' },
-                  ]}
-                  trailing={draftButton(p)}
-                />
-              ))}
-            </div>
-          )}
         </Card>
       )}
 
-      {(view === 'board' || (done && view === 'players')) && (
-        <Card title="Mock board">
+      {view === 'queue' && !done && (
+        <Card className="flush" title="Your queue" actions={<span className="muted small">Autopick takes the top one</span>}>
+          <QueueList queue={queue} onPlayer={setSheet} draftButton={(p) => draftButton(byId.get(p.id)!)} />
+        </Card>
+      )}
+
+      {(view === 'board' || (done && (view === 'players' || view === 'queue'))) && (
+        <Card title="Draft board">
           <div className="board-wrap">
             <div className="board" style={{ gridTemplateColumns: `28px repeat(${teams}, 104px)` }}>
               <span />
@@ -551,73 +650,61 @@ function MockRoom({
         </Card>
       )}
 
-      {view === 'teams' && (
-        <div className="stack">
-          {state.teams
-            .filter((t) => t.strategy)
-            .map((t) => {
-              const s = STRATEGIES[t.strategy!];
-              const picks = state.picks.filter((p) => p.teamId === t.id);
-              return (
-                <Card key={t.id}>
-                  <div className="row" style={{ alignItems: 'flex-start' }}>
-                    <TeamAvatar team={botTeam(t, myTeam)} size={40} />
-                    <div className="grow">
-                      <strong>{t.name}</strong>
-                      <div className="small muted">
-                        {s.label}
-                        {t.targets.length > 0 && ` · believes in ${t.targets.join(' & ')}`}
-                      </div>
-                      <p className="small faint">{s.blurb}</p>
-                    </div>
-                  </div>
-                  {picks.length > 0 && (
-                    <div style={{ marginTop: 6 }}>
-                      {picks.map((p) => {
-                        const player = byId.get(p.playerId);
-                        return player ? (
-                          <PlayerRow
-                            key={p.pickNo}
-                            player={player}
-                            onClick={() => setSheet(player)}
-                            leading={<span className="slot-tag">{pickLabel(p.pickNo)}</span>}
-                            detail={p.reason ? `“${p.reason}”` : undefined}
-                          />
-                        ) : null;
-                      })}
-                    </div>
-                  )}
-                </Card>
-              );
-            })}
-        </div>
-      )}
-
-      {view === 'mine' && (
-        <Card className="flush" title="Your team">
-          {myPicks.length === 0 ? (
+      {view === 'rosters' && (
+        <Card
+          className="flush"
+          title="Rosters"
+          actions={
+            <select aria-label="Team" value={shownTeam} onChange={(e) => setRosterTeam(Number(e.target.value))} style={{ width: 'auto' }}>
+              {order
+                .filter((o) => o.round === 1)
+                .map((o) => (
+                  <option key={o.teamId} value={o.teamId}>
+                    {o.teamId === state.userTeamId ? `⭐ ${nameOf(o.teamId)} (you)` : `${STRATEGIES[teamOf(o.teamId).strategy!].emoji} ${nameOf(o.teamId)}`}
+                  </option>
+                ))}
+            </select>
+          }
+        >
+          {shownBot.strategy && (
+            <div className="row" style={{ alignItems: 'flex-start', padding: '0 16px 8px' }}>
+              <TeamAvatar team={botTeam(shownBot, myTeam)} size={36} />
+              <div className="grow">
+                <div className="small muted">
+                  {STRATEGIES[shownBot.strategy].label}
+                  {shownBot.targets.length > 0 && ` · believes in ${shownBot.targets.join(' & ')}`}
+                </div>
+                <p className="small faint" style={{ margin: 0 }}>
+                  {STRATEGIES[shownBot.strategy].blurb}
+                </p>
+              </div>
+            </div>
+          )}
+          {rosterOf(shownTeam).length === 0 ? (
             <Empty emoji="🫥" title="No picks yet">
-              You pick {order.filter((s) => s.teamId === state.userTeamId).slice(0, 2).map((s) => pickLabel(s.pickNo)).join(' and ')} first.
+              {shownTeam === state.userTeamId
+                ? `You pick ${order
+                    .filter((o) => o.teamId === state.userTeamId)
+                    .slice(0, 2)
+                    .map((o) => pickLabel(o.pickNo))
+                    .join(' and ')} first.`
+                : null}
             </Empty>
           ) : (
             <div style={{ padding: '0 4px 6px' }}>
-              {state.picks
-                .filter((p) => p.teamId === state.userTeamId)
-                .map((p) => {
-                  const player = byId.get(p.playerId);
-                  return player ? (
-                    <PlayerRow
-                      key={p.pickNo}
-                      player={player}
-                      onClick={() => setSheet(player)}
-                      leading={<span className="slot-tag">{pickLabel(p.pickNo)}</span>}
-                      stats={[
-                        { label: 'PTS/G', value: player.perGame, kind: 'proj' },
-                        { label: 'GAMES', value: player.games, kind: 'games' },
-                      ]}
-                    />
-                  ) : null;
-                })}
+              {rosterOf(shownTeam).map((p) => {
+                const player = byId.get(p.playerId);
+                return player ? (
+                  <PlayerRow
+                    key={p.pickNo}
+                    player={player}
+                    onClick={() => setSheet(player)}
+                    leading={<span className="slot-tag">{pickLabel(p.pickNo)}</span>}
+                    detail={p.reason ? `“${p.reason}”` : undefined}
+                    stats={[{ label: 'total proj', value: totalOf(player), kind: 'proj' }]}
+                  />
+                ) : null;
+              })}
             </div>
           )}
         </Card>
