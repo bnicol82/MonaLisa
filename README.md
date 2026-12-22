@@ -146,8 +146,11 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Meme maker** (Reactions → *Make a meme*): original templates (Scoreboard, Eliminated, Breaking news, Wanted,
   Champion, I'm cooked) drawn with the league's own team names, logos and photos, points, standings and players left.
   Each fills in a caption from the standings; change the team, the rival or the text, then **Send to chat**. Whatever
-  is typed in the message box goes with it. Memes are kept with the league, only members can see them, and deleting
-  the message deletes the picture.
+  is typed in the message box goes with it. **📷 Your photo** puts captions on a picture from your phone. Memes are
+  kept with the league, only members can see them, and deleting the message deletes the picture.
+- **Photos in chat**: the 📷 button sends a picture from the phone's camera or library, with an optional caption (or
+  *Make it a meme* to caption it in the meme maker). Photos are shrunk on the phone first (to 1280 px, under 400 KB),
+  kept with the league like memes, and open full screen with a tap.
 - **Lineup check** (My team): for the week being set, the team page flags an empty starter slot, a starter who is
   Out, on IR or suspended, one whose NFL team doesn't play that week (a bye, or knocked out in the playoffs), and
   Doubtful or Questionable starters, with a **Start …** button for the best healthy bench player who fits the slot.

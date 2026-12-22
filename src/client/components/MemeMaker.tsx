@@ -1,19 +1,20 @@
 /**
  * The meme maker: original templates drawn in the browser with the league's own teams, logos,
- * scores, standings and eliminations, sent to chat as a picture.
+ * scores, standings and eliminations (or your own photo with captions), sent to chat as a picture.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Send, Shuffle } from 'lucide-react';
+import { Camera, Send, Shuffle } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { Sheet } from './Sheet';
 import { ErrorNote, Field, Loading, teamGradient } from './ui';
 import { fmtPts1, initials } from '../format';
+import { loadImage as openPhoto } from '../photo';
 import type { ChatResponse, LeagueDetail, ScoresResponse, TeamSummary } from '../../shared/types';
 
 const SIZE = 720;
 
-type TemplateId = 'scoreboard' | 'eliminated' | 'breaking' | 'wanted' | 'champion' | 'cooked';
+type TemplateId = 'photo' | 'scoreboard' | 'eliminated' | 'breaking' | 'wanted' | 'champion' | 'cooked';
 
 interface Facts {
   team: TeamSummary;
@@ -42,6 +43,13 @@ const pts = (n: number) => `${fmtPts1(n)} pts`;
 const other = (f: Omit<Facts, 'team' | 'rival'>, t: TeamSummary) => (t.id === f.leader.id ? f.last : f.leader);
 
 const TEMPLATES: Template[] = [
+  {
+    id: 'photo',
+    name: 'Your photo',
+    emoji: '📷',
+    pick: (f, me) => [me ?? f.leader, other(f, me ?? f.leader)],
+    captions: (f) => ['When the waiver claim hits', `${f.team.name} sitting ${ord(f.rank(f.team))}`],
+  },
   {
     id: 'scoreboard',
     name: 'Scoreboard',
@@ -227,7 +235,15 @@ function brand(ctx: CanvasRenderingContext2D, color = 'rgba(255,255,255,0.75)') 
   ctx.fillText('🎨 Mona Lisa', SIZE - 18, SIZE - 14);
 }
 
-function draw(ctx: CanvasRenderingContext2D, id: TemplateId, f: Facts, top: string, bottom: string, logos: Map<number, HTMLImageElement>) {
+function draw(
+  ctx: CanvasRenderingContext2D,
+  id: TemplateId,
+  f: Facts,
+  top: string,
+  bottom: string,
+  logos: Map<number, HTMLImageElement>,
+  photo: HTMLImageElement | null,
+) {
   ctx.clearRect(0, 0, SIZE, SIZE);
   ctx.filter = 'none';
   const W = SIZE;
@@ -238,6 +254,32 @@ function draw(ctx: CanvasRenderingContext2D, id: TemplateId, f: Facts, top: stri
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, W);
   };
+
+  if (id === 'photo') {
+    // The classic: the picture fills the square, white captions top and bottom.
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, W, W);
+    if (photo) {
+      const s = Math.min(photo.naturalWidth, photo.naturalHeight);
+      ctx.drawImage(photo, (photo.naturalWidth - s) / 2, (photo.naturalHeight - s) / 2, s, s, 0, 0, W, W);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '700 34px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('📷 Choose a photo below', W / 2, W / 2);
+    }
+    const cap = { size: 64, min: 26, fill: '#fff', stroke: '#000', upper: true, lines: 3, font: 'Impact, "Arial Black", "Helvetica Neue", sans-serif' };
+    if (top.trim()) fitText(ctx, top, W / 2, 22, W - 50, cap);
+    if (bottom.trim()) {
+      // Measure first so the bottom caption sits on the bottom edge.
+      const probe = document.createElement('canvas').getContext('2d')!;
+      const h = fitText(probe, bottom, W / 2, 0, W - 50, cap);
+      fitText(ctx, bottom, W / 2, W - 46 - h, W - 50, cap);
+    }
+    brand(ctx);
+    return;
+  }
 
   if (id === 'scoreboard') {
     bg([[0, '#101531'], [1, '#04050c']]);
@@ -418,6 +460,7 @@ export function MemeMaker({
   onClose,
   text,
   onPosted,
+  photo,
 }: {
   league: LeagueDetail;
   open: boolean;
@@ -425,15 +468,27 @@ export function MemeMaker({
   /** What's typed in the message box; sent along with the meme. */
   text: string;
   onPosted: (res: ChatResponse) => void;
+  /** A photo picked in chat: the meme maker opens on the "Your photo" template with it. */
+  photo?: File | null;
 }) {
   return (
     <Sheet open={open} onClose={onClose} title="Make a meme">
-      {open && <MemeBody league={league} text={text} onPosted={onPosted} />}
+      {open && <MemeBody league={league} text={text} onPosted={onPosted} initialPhoto={photo ?? null} />}
     </Sheet>
   );
 }
 
-function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: string; onPosted: (res: ChatResponse) => void }) {
+function MemeBody({
+  league,
+  text,
+  onPosted,
+  initialPhoto,
+}: {
+  league: LeagueDetail;
+  text: string;
+  onPosted: (res: ChatResponse) => void;
+  initialPhoto: File | null;
+}) {
   const scores = useApi<ScoresResponse>(`/leagues/${league.id}/scores`);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [templateId, setTemplateId] = useState<TemplateId>('scoreboard');
@@ -442,6 +497,9 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
   const [top, setTop] = useState('');
   const [bottom, setBottom] = useState('');
   const [logos, setLogos] = useState<Map<number, HTMLImageElement>>(new Map());
+  const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const action = useAction();
   const template = TEMPLATES.find((t) => t.id === templateId)!;
 
@@ -480,7 +538,7 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
   };
 
   useEffect(() => {
-    if (base && teamId == null) choose('scoreboard');
+    if (base && teamId == null) choose(initialPhoto ? 'photo' : 'scoreboard');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base]);
 
@@ -488,20 +546,32 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
     void logoImages(league.teams).then(setLogos);
   }, [league.teams]);
 
+  const pickPhoto = (file: File | null | undefined) => {
+    if (!file) return;
+    setPhotoError(null);
+    openPhoto(file, true).then(setPhoto, () => setPhotoError('That photo couldn’t be opened. Try a different one.'));
+  };
+  useEffect(() => {
+    pickPhoto(initialPhoto);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPhoto]);
+
   useEffect(() => {
     const ctx = canvas.current?.getContext('2d');
     if (!ctx || !base || !team || !rival) return;
-    draw(ctx, templateId, { ...base, team, rival }, top, bottom, logos);
-  }, [templateId, base, team, rival, top, bottom, logos]);
+    draw(ctx, templateId, { ...base, team, rival }, top, bottom, logos, photo);
+  }, [templateId, base, team, rival, top, bottom, logos, photo]);
 
   if (scores.error) return <ErrorNote error={scores.error} />;
   if (!base || !team || !rival) return <Loading label="Warming up the meme machine…" />;
 
+  const isPhoto = templateId === 'photo';
   const send = () =>
     action.run(async () => {
+      if (isPhoto && !photo) throw new Error('Choose a photo first.');
       const data = canvas.current!.toDataURL('image/jpeg', 0.86);
       const res = await api<ChatResponse>(`/leagues/${league.id}/chat/meme`, {
-        body: { data, width: SIZE, height: SIZE, title: `${template.name}: ${team.name}`.slice(0, 120), body: text },
+        body: { data, width: SIZE, height: SIZE, title: (isPhoto ? 'Meme' : `${template.name}: ${team.name}`).slice(0, 120), body: text },
       });
       onPosted(res);
     });
@@ -516,7 +586,16 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
         ))}
       </div>
       <canvas ref={canvas} width={SIZE} height={SIZE} className="meme-canvas" aria-label="Meme preview" />
-      <div className="row" style={{ gap: 8 }}>
+      {isPhoto && (
+        <>
+          <input ref={fileInput} type="file" accept="image/*" hidden onChange={(e) => { pickPhoto(e.target.files?.[0]); e.target.value = ''; }} />
+          <button type="button" className="btn btn-ghost" onClick={() => fileInput.current?.click()}>
+            <Camera size={16} /> {photo ? 'Choose a different photo' : 'Choose a photo'}
+          </button>
+          <ErrorNote error={photoError} />
+        </>
+      )}
+      {!isPhoto && <div className="row" style={{ gap: 8 }}>
         <Field label={template.versus ? 'Team' : 'Starring'}>
           <select value={team.id} onChange={(e) => choose(templateId, { team: league.teams.find((t) => t.id === Number(e.target.value))!, rival })}>
             {league.teams.map((t) => (
@@ -539,7 +618,7 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
             </select>
           </Field>
         )}
-      </div>
+      </div>}
       <Field label="Top text">
         <input value={top} maxLength={90} onChange={(e) => setTop(e.target.value)} />
       </Field>
@@ -547,7 +626,7 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
         <input value={bottom} maxLength={90} onChange={(e) => setBottom(e.target.value)} />
       </Field>
       <div className="row" style={{ gap: 8 }}>
-        <button
+        {!isPhoto && <button
           type="button"
           className="btn btn-ghost"
           aria-label="Someone else"
@@ -558,7 +637,7 @@ function MemeBody({ league, text, onPosted }: { league: LeagueDetail; text: stri
           }}
         >
           <Shuffle size={16} /> Someone else
-        </button>
+        </button>}
         <button type="button" className="btn btn-primary grow" disabled={action.busy} onClick={() => void send()}>
           <Send size={16} /> {action.busy ? 'Sending…' : 'Send to chat'}
         </button>

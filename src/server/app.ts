@@ -1014,12 +1014,14 @@ export function createApp(opts: AppOptions) {
         height: z.number().int().min(1).max(2000),
         title: z.string().max(120).default('Meme'),
         body: z.string().max(2000).default(''),
+        /** A photo from the phone rather than a meme from the meme maker. */
+        photo: z.boolean().default(false),
       }),
       req.body,
     );
     const actor = await requireMember(req, req.params.id);
     const posted = await service.postMeme(req.params.id, actor, body);
-    await chatAlert(req.params.id, actor, posted, body.body.trim() || 'made a meme');
+    await chatAlert(req.params.id, actor, posted, body.body.trim() || (body.photo ? 'sent a photo 📷' : 'made a meme'));
     res.status(201).json(await service.chat(req.params.id, undefined, gifs != null));
   });
 

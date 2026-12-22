@@ -3413,17 +3413,18 @@ export class LeagueService {
     return { id, mentions: mentionedTeams(text, teamIds) };
   }
 
-  /** Post a meme made in the meme maker: the picture is kept with the league, then sent like a GIF. */
+  /** Post a meme made in the meme maker, or a photo from the phone: the picture is kept with the league, then sent like a GIF. */
   async postMeme(
     leagueId: string,
     actor: Actor,
-    input: { data: string; width: number; height: number; title: string; body: string },
+    input: { data: string; width: number; height: number; title: string; body: string; photo?: boolean },
   ): Promise<{ id: number; mentions: number[] | 'all' }> {
     if (actor.teamId == null) throw forbidden('Sign in to your team to chat.');
     await this.league(leagueId);
+    const what = input.photo ? 'photo' : 'meme';
     const image = decodeImage(input.data);
-    if (!image || image.mime === 'image/webp') throw badRequest('That meme couldn’t be read. Try again.');
-    if (image.bytes.length > MAX_MEME_BYTES) throw badRequest('That meme is too large.');
+    if (!image || image.mime === 'image/webp') throw badRequest(`That ${what} couldn’t be read. Try again.`);
+    if (image.bytes.length > MAX_MEME_BYTES) throw badRequest(`That ${what} is too large.`);
     const row = await one<{ id: number }>(
       this.db,
       'INSERT INTO chat_images (league_id, team_id, mime, data, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id',

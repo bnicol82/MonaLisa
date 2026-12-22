@@ -6272,3 +6272,55 @@ button.news-sum {
 }
 :root[data-mode='light'] .po-conf.afc { background: #c8102e; color: #fff; }
 :root[data-mode='light'] .po-conf.nfc { background: #013369; color: #fff; }
+
+/* ------------------------------------------------------- photos in chat */
+.chat-picture {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+.bubble .chat-picture + span {
+  display: block;
+  margin-top: 6px;
+}
+.picture-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: calc(env(safe-area-inset-top) + 16px) 12px calc(env(safe-area-inset-bottom) + 16px);
+  background: rgba(0, 0, 0, 0.92);
+  cursor: zoom-out;
+}
+.picture-viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+}
+.picture-close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 12px);
+  right: 12px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.photo-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 52vh;
+  object-fit: contain;
+  border-radius: 14px;
+  background: #000;
+}

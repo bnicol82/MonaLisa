@@ -1,5 +1,5 @@
 import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
+import { Camera, ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
@@ -17,6 +17,7 @@ import { MentionSuggestions, MessageText, PollCard } from '../components/ChatExt
 import { AwardsPost } from '../components/AwardsPost';
 import { DraftRecapPost } from '../components/DraftRecapPost';
 import { ChatMedia, MediaPanel, rememberSent } from '../components/MediaPanel';
+import { PhotoSend } from '../components/PhotoSend';
 import { encodeMentions } from '../../shared/chat';
 import type { ChatGif } from '../../shared/types';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -82,6 +83,9 @@ function LeagueChat() {
   const [picker, setPicker] = useState<number | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
   const [memeOpen, setMemeOpen] = useState(false);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [memePhoto, setMemePhoto] = useState<File | null>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
   const send = useAction();
   const react = useAction();
   const toast = useToast();
@@ -347,6 +351,19 @@ function LeagueChat() {
                 if (text.trim()) void post(text);
               }}
             >
+              <button type="button" className="composer-tool" aria-label="Send a photo" onClick={() => photoInput.current?.click()}>
+                <Camera size={20} />
+              </button>
+              <input
+                ref={photoInput}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => {
+                  setPhotoFile(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
               <button type="button" className="composer-tool" aria-label="GIFs, memes and clips" onClick={() => setGifOpen(true)}>
                 <ImagePlay size={20} />
               </button>
@@ -370,6 +387,7 @@ function LeagueChat() {
             enabled={chat.data?.gifs ?? false}
             onMeme={() => {
               setGifOpen(false);
+              setMemePhoto(null);
               setMemeOpen(true);
             }}
             onPick={(item) => {
@@ -381,12 +399,32 @@ function LeagueChat() {
               });
             }}
           />
+          <PhotoSend
+            leagueId={league.id}
+            file={photoFile}
+            caption={text}
+            encode={(t) => encodeMentions(t, league.teams)}
+            onClose={() => setPhotoFile(null)}
+            onMeme={(file) => {
+              setPhotoFile(null);
+              setMemePhoto(file);
+              setMemeOpen(true);
+            }}
+            onPosted={(res) => {
+              chat.setData(res);
+              setPhotoFile(null);
+              setText('');
+              buzz(15);
+              sounds.confirm();
+            }}
+          />
           {memeOpen && (
             <Suspense fallback={null}>
           <MemeMaker
             league={league}
             open={memeOpen}
             onClose={() => setMemeOpen(false)}
+            photo={memePhoto}
             text={encodeMentions(text, league.teams)}
             onPosted={(res) => {
               chat.setData(res);

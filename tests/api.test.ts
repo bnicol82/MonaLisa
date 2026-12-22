@@ -1659,6 +1659,13 @@ describe('Mona Lisa API', () => {
     await c.delete(`${base}/chat/${meme.id}`).expect(200);
     await c.get(meme.gif.url).expect(404);
 
+    // A photo from the phone goes the same way, at its own size.
+    chat = (await m.post(`${base}/chat/meme`).send({ data: jpeg, width: 1280, height: 960, title: 'Photo', body: 'Tailgate', photo: true }).expect(201)).body;
+    const photo = chat.messages.find((x: { body: string }) => x.body === 'Tailgate');
+    expect(photo).toMatchObject({ gif: { kind: 'custom', width: 1280, height: 960, title: 'Photo' } });
+    expect((await m.post(`${base}/chat/meme`).send({ data: 'data:image/png;base64,aGVsbG8gdGhlcmUgd29ybGQ=', width: 9, height: 9, photo: true }).expect(400)).body.error).toMatch(/photo/);
+    await m.delete(`${base}/chat/${photo.id}`).expect(200);
+
     // Polls: 2–6 different choices; one vote per team, changeable, tap again to take it back.
     await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us'] }).expect(400);
     await c.post(`${base}/chat`).send({ body: 'Who wins?', poll: ['Us', 'us '] }).expect(400);

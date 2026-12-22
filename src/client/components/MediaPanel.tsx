@@ -4,7 +4,8 @@
  * door to the meme maker. Also how a message's picture or clip is shown.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Search, SendHorizontal, Star, Volume2, VolumeX, Wand2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Search, SendHorizontal, Star, Volume2, VolumeX, Wand2, X } from 'lucide-react';
 import { api } from '../api';
 import { Sheet } from './Sheet';
 import { ErrorNote } from './ui';
@@ -16,7 +17,37 @@ export function ChatMedia({ gif }: { gif: ChatGif }) {
   const width = Math.min(240, gif.width);
   const height = Math.round((gif.height / gif.width) * width);
   if (gif.kind === 'clip') return <ChatClip gif={gif} width={width} height={height} />;
-  return <img className="chat-gif" src={gif.url} alt={gif.title || (gif.kind === 'custom' ? 'Meme' : 'GIF')} width={width} height={height} loading="lazy" />;
+  if (gif.kind === 'custom') return <ChatPicture gif={gif} width={width} height={height} />;
+  return <img className="chat-gif" src={gif.url} alt={gif.title || 'GIF'} width={width} height={height} loading="lazy" />;
+}
+
+/** Photos and memes sent in the league: tap to see them full screen. */
+function ChatPicture({ gif, width, height }: { gif: ChatGif; width: number; height: number }) {
+  const [big, setBig] = useState(false);
+  const alt = gif.title || 'Picture';
+  useEffect(() => {
+    if (!big) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setBig(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [big]);
+  return (
+    <>
+      <button type="button" className="chat-picture" aria-label={`View ${alt.toLowerCase()} full screen`} onClick={(e) => { e.stopPropagation(); setBig(true); }}>
+        <img className="chat-gif" src={gif.url} alt={alt} width={width} height={height} loading="lazy" />
+      </button>
+      {big &&
+        createPortal(
+          <div className="picture-viewer" role="dialog" aria-label={alt} onClick={(e) => { e.stopPropagation(); setBig(false); }}>
+            <img src={gif.url} alt={alt} />
+            <button type="button" className="picture-close" aria-label="Close">
+              <X size={22} />
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 /** Clips play silently on a loop; tap for sound. */
