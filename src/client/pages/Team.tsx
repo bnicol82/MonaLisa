@@ -105,12 +105,13 @@ export function TeamPage() {
   const picked = teamColor(data.team.color);
   const teamGlow = picked ? `${picked.a}59` : `hsl(${hueA} 80% 60% / 0.35)`;
 
-  const statsFor = (id: string): StatCell[] =>
-    view.locked && (isLocked(id) || !view.projected)
-      ? [{ label: 'pts', value: view.points[id] ?? 0, kind: (view.points[id] ?? 0) >= 20 ? 'hot' : undefined }]
-      : view.projected
-        ? [{ label: 'proj', value: view.projected[id] ?? 0, kind: 'proj' }]
-        : [];
+  // Like the leaderboard: points on top (0.0 until his game starts), his projection underneath.
+  const statsFor = (id: string): StatCell[] => {
+    const pts = view.points[id] ?? 0;
+    const started = view.locked && isLocked(id);
+    if (!view.projected) return view.locked ? [{ label: 'pts', value: pts, kind: pts >= 20 ? 'hot' : undefined }] : [];
+    return [{ label: 'pts', value: pts, kind: !started ? 'proj' : pts >= 20 ? 'hot' : undefined, sub: `proj ${fmtPts1(view.projected[id] ?? 0)}` }];
+  };
 
   const change = (next: (string | null)[]) => {
     setSlots(next);
@@ -340,9 +341,9 @@ export function TeamPage() {
             </b>
           </div>
           <div className="hero-stat">
-            <small>{view.closed ? view.label : underway ? 'Live' : 'Projected'}</small>
-            <b>{view.closed ? fmtPts1(view.total) : underway ? fmtPts1(liveTotal) : fmtPts1(projectedTotal)}</b>
-            {underway && projectedTotal != null && <span className="muted small">proj {fmtPts1(projectedTotal)}</span>}
+            <small>{view.closed ? view.label : underway ? 'Live' : view.label}</small>
+            <b>{view.closed ? fmtPts1(view.total) : fmtPts1(liveTotal)}</b>
+            {!view.closed && projectedTotal != null && <span className="muted small">proj {fmtPts1(projectedTotal)}</span>}
           </div>
         </div>
       </section>

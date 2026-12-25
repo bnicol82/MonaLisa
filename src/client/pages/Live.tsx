@@ -134,13 +134,17 @@ export function LivePage() {
                           );
                         }
                         // Still to play: his projection. Playing: points so far and projected final. Done: points.
-                        const pts: StatCell = { label: 'pts', value: s.points, kind: s.points >= 20 ? 'hot' : undefined };
-                        const proj: StatCell = { label: 'proj', value: s.state === 'in' ? s.projected : s.projection, kind: 'proj' };
-                        const stats: StatCell[] = !data.locked || s.state === 'pre'
-                          ? [proj]
-                          : s.state === 'in' && data.hasProjections
-                            ? [pts, proj]
-                            : [pts];
+                        // Points on top (0.0 until his game starts), projection underneath, like the team totals.
+                        const started = data.locked && (s.state === 'in' || s.state === 'post');
+                        const projValue = s.state === 'in' ? s.projected : s.projection;
+                        const stats: StatCell[] = [
+                          {
+                            label: 'pts',
+                            value: started ? s.points : 0,
+                            kind: !started ? 'proj' : s.points >= 20 ? 'hot' : undefined,
+                            sub: data.hasProjections && projValue != null ? `proj ${fmtPts1(projValue)}` : undefined,
+                          },
+                        ];
                         return (
                           <PlayerRow
                             key={s.slot}

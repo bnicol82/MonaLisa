@@ -50,6 +50,8 @@ export interface StatCell {
   label: string;
   value: number | null | undefined;
   kind?: 'proj' | 'hot' | 'games';
+  /** Replaces the small label under the number (e.g. "proj 14.2" under a player's points). */
+  sub?: string;
 }
 
 /**
@@ -108,7 +110,7 @@ export function PlayerRow({
           {stats.map((s) => (
             <span key={s.label} className={`stat ${s.kind ?? ''}`}>
               <b>{fmtPts1(s.value)}</b>
-              <small>{s.label}</small>
+              <small>{s.sub ?? s.label}</small>
             </span>
           ))}
         </span>

@@ -504,7 +504,7 @@ export class LeagueService {
     const benchAuto = input.benchSlots == null;
     const benchSlots = benchAuto ? defaultBenchSlots(maxTeams) : input.benchSlots!;
     const id = randomId();
-    const createdAt = nowIso();
+    const createdAt = this.now().toISOString();
 
     const importMembers = Boolean(input.sleeperLeagueId && input.importMembers && members.length > 0);
     const me = importMembers ? members.find((m) => m.userId === input.mySleeperUserId) : undefined;
