@@ -222,6 +222,19 @@ export interface StandingsRow {
   weeks: Record<number, number>;
 }
 
+/** A league at a glance for the home page: your place, season total and this week. */
+export interface LeagueGlance {
+  draftStatus: 'pre' | 'drafting' | 'complete';
+  draftAt: string | null;
+  rank: number | null;
+  teams: number;
+  total: number | null;
+  /** Points behind first place (0 when leading). */
+  behind: number | null;
+  /** The week being played now, or the last one played. */
+  week: { label: string; points: number; live: boolean; final: boolean } | null;
+}
+
 export interface ScoresResponse {
   standings: StandingsRow[];
   /** Each team's projected points for the next week to lock (Sleeper projections, league scoring). */

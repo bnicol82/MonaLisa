@@ -121,6 +121,7 @@ import type {
   WeekInfo,
   PlayerSort,
   PlayoffFilter,
+  LeagueGlance,
 } from '../shared/types.js';
 
 /** The draft room polls every 3 seconds; save presence at most this often per team. */
@@ -3622,6 +3623,35 @@ export class LeagueService {
         }),
     );
     return { stats, warnings };
+  }
+
+  /** Your place, season total and this week's points, for the league tiles on the home page. */
+  async glance(leagueId: string, teamId: number | null): Promise<LeagueGlance> {
+    const league = await this.league(leagueId);
+    const teams = await this.teams(leagueId);
+    const base: LeagueGlance = {
+      draftStatus: league.draft_status as LeagueGlance['draftStatus'],
+      draftAt: league.draft_status === 'pre' ? league.draft_at : null,
+      rank: null,
+      teams: teams.length,
+      total: null,
+      behind: null,
+      week: null,
+    };
+    if (league.draft_status !== 'complete' || teamId == null) return base;
+    const scores = await this.scores(leagueId);
+    const row = scores.standings.find((r) => r.teamId === teamId);
+    if (!row) return base;
+    const played = scores.weeks.filter((w) => w.locked);
+    const current = played.find((w) => w.live) ?? played[played.length - 1];
+    const leader = scores.standings[0]?.total ?? row.total;
+    return {
+      ...base,
+      rank: played.length ? row.rank : null,
+      total: row.total,
+      behind: roundPoints(Math.max(0, leader - row.total)),
+      week: current ? { label: current.label, points: row.weeks[current.week] ?? 0, live: current.live, final: !current.live } : null,
+    };
   }
 
   async scores(leagueId: string): Promise<ScoresResponse> {

@@ -3,11 +3,12 @@ import { inviteCodeFrom } from '../../shared/invite';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Check, LogIn, Search, X } from 'lucide-react';
 import { api } from '../api';
-import { useAction } from '../hooks';
+import { useAction, useApi } from '../hooks';
+import { fmtDateTime, fmtPts1 } from '../format';
 import { forgetLeague, savedSleeperName, saveSleeperName, type MyLeague } from '../leagues';
 import { ErrorNote, Field, TeamAvatar } from './ui';
 import { weekLabel } from '../../shared/weeks';
-import type { TeamSummary } from '../../shared/types';
+import type { LeagueGlance, TeamSummary } from '../../shared/types';
 
 const ART = ['🖼️', '🎨', '🏛️', '🗿', '🌅', '🦚'];
 
@@ -54,8 +55,9 @@ export function LeagueList({
                 </strong>
                 <span className="small muted block ellipsis">
                   {sub}
-                  {l.season && l.startWeek ? ` · ${l.season} · from ${weekLabel(l.startWeek)}` : ''}
+                  {!l.team && l.season && l.startWeek ? ` · ${l.season} · from ${weekLabel(l.startWeek)}` : ''}
                 </span>
+                {l.team && <GlanceLine leagueId={l.id} />}
               </span>
               {current ? (
                 <span className="tile-tag">
@@ -83,6 +85,37 @@ export function LeagueList({
         );
       })}
     </div>
+  );
+}
+
+function ordinal(n: number): string {
+  const v = n % 100;
+  return `${n}${v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+}
+
+/** Your place, season total and this week's points, under the league name. */
+function GlanceLine({ leagueId }: { leagueId: string }) {
+  const g = useApi<LeagueGlance>(`/leagues/${leagueId}/glance`, 60_000).data;
+  if (!g) return <span className="glance glance-loading" aria-hidden="true" />;
+  if (g.draftStatus === 'drafting') return <span className="glance"><span className="glance-pill live"><i className="glance-dot" /> Draft is live</span></span>;
+  if (g.draftStatus === 'pre') return <span className="glance"><span className="glance-pill">{g.draftAt ? `Draft ${fmtDateTime(g.draftAt)}` : 'Draft not scheduled yet'}</span></span>;
+  return (
+    <span className="glance">
+      <span className={`glance-pill ${g.rank === 1 ? 'gold' : ''}`}>
+        {g.rank != null ? <>{g.rank === 1 ? '🏆 ' : ''}<b>{ordinal(g.rank)}</b> of {g.teams}</> : 'Season not started'}
+      </span>
+      {g.total != null && g.rank != null && (
+        <span className="glance-pill">
+          <b>{fmtPts1(g.total)}</b> pts{g.behind ? <span className="faint"> · −{fmtPts1(g.behind)}</span> : null}
+        </span>
+      )}
+      {g.week && (
+        <span className={`glance-pill ${g.week.live ? 'live' : ''}`}>
+          {g.week.live && <i className="glance-dot" />}
+          {g.week.label.replace(/^Week /, 'Wk ')} <b>{fmtPts1(g.week.points)}</b>
+        </span>
+      )}
+    </span>
   );
 }
 

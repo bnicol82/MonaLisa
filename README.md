@@ -232,7 +232,9 @@ When the bench is on "automatic", it follows the number of teams that are actual
   The commissioner's own team can't be unlinked, so commissioners should add a phone number once texting is on.
 - Wrong PINs are limited to 8 tries in 15 minutes and 30 a day per account; texted codes to 3 in 15 minutes and 10 a
   day.
-- **Your leagues**: the home page (tap the logo) lists every league you're in, with your team, and the leagues this
+- **Your leagues**: the home page (tap the logo) lists every league you're in, with your team, your place (🏆 when
+  you lead), season points and how far you are behind first, and this week's points (pulsing green while games are on;
+  before the draft, the draft time), and the leagues this
   phone has opened before. Tap a league's name at the top of any league page (or **Switch league** in the menu) to
   jump between leagues.
 - **Team profile** (account menu → *Customize your team & app colors*, or the pencil on a team page): pick the

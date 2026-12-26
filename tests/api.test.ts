@@ -366,6 +366,12 @@ describe('Mona Lisa API', () => {
     expect(mRow.weeks[16]).toBe(10);
     expect(cRow.rank).toBe(1);
     expect(scores.weeks.find((w: { week: number }) => w.week === 16)).toMatchObject({ locked: true, live: true });
+    // The home page tile: place, total, gap to first and this week.
+    expect((await c.get(`/api/leagues/${leagueId}/glance`).expect(200)).body).toMatchObject({
+      draftStatus: 'complete', rank: 1, teams: 2, total: 32, behind: 0, week: { label: 'Week 16', points: 32, live: true },
+    });
+    expect((await m.get(`/api/leagues/${leagueId}/glance`)).body).toMatchObject({ rank: 2, total: 10, behind: 22, week: { points: 10 } });
+    expect((await request(app).get(`/api/leagues/${leagueId}/glance`)).body).toMatchObject({ rank: null, total: null, week: null });
     // A finished draft can't be reset once a week has been scored.
     await c.post(`/api/leagues/${leagueId}/draft/reset`).send({}).expect(409);
 

@@ -256,6 +256,11 @@ export function createApp(opts: AppOptions) {
     res.json({ leagues: leagues.filter((l) => l != null) });
   });
 
+  /** One league at a glance for the home page tile: your place, total and this week. */
+  api.get('/leagues/:id/glance', async (req, res) => {
+    res.json(await service.glance(req.params.id, await myTeam(req, req.params.id)));
+  });
+
   // Mona Lisa leagues with a team linked to this Sleeper user (imported leagues), to sign in from any device.
   api.get('/leagues/find', async (req, res) => {
     const username = parse(
