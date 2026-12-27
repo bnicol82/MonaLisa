@@ -2,6 +2,7 @@
  * Postgres access. In production (Vercel) this is Neon via DATABASE_URL; locally and in
  * tests it falls back to PGlite, an embedded Postgres, so no database server is needed.
  */
+import { createHash } from 'node:crypto';
 import pg from 'pg';
 
 export interface Queryable {
@@ -365,16 +366,72 @@ CREATE TABLE IF NOT EXISTS draft_queue (
 // COUNT(*) and other int8 values come back as strings by default; they are small here.
 pg.types.setTypeParser(20, (v: string) => Number(v));
 
+/** Changes whenever SCHEMA does, so a deploy that adds a table or column runs it once. */
+export const SCHEMA_VERSION = createHash('sha256').update(SCHEMA).digest('hex').slice(0, 16);
+
 /**
- * Create the schema before the first query. `CREATE ... IF NOT EXISTS` is safe to run on
- * every cold start, and concurrent first runs are serialized with an advisory lock. The whole
- * string is sent as one simple query, which Postgres runs as one transaction, so the
- * transaction-level lock is released even if a statement fails (and works through a pooler).
+ * The schema script, run as one simple query, which Postgres runs as one transaction:
+ * - an advisory lock serializes concurrent first runs (and is released with the transaction,
+ *   even through a pooler);
+ * - `lock_timeout` makes the script give up quickly instead of making a user's request wait
+ *   or deadlock on a table it locks (`ALTER TABLE ... IF NOT EXISTS` takes an exclusive lock on
+ *   the table even when the column is already there);
+ * - the last statement records which schema is now in place.
+ */
+export const SCHEMA_SCRIPT = `SELECT pg_advisory_xact_lock(7041503);
+SET LOCAL lock_timeout = '500ms';
+${SCHEMA}
+INSERT INTO app_settings (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}')
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;`;
+
+const UNDEFINED_TABLE = '42P01';
+const DEADLOCK = '40P01';
+const LOCK_TIMEOUT = '55P03';
+
+function errorCode(err: unknown): string | undefined {
+  return (err as { code?: string } | null)?.code;
+}
+
+/** Postgres rolled the statement back because of a lock conflict; trying again is safe. */
+export function isLockConflict(err: unknown): boolean {
+  const code = errorCode(err);
+  return code === DEADLOCK || code === LOCK_TIMEOUT;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Make sure the schema is in place before the first query. Every cold start used to run the
+ * whole script, and its exclusive table locks deadlocked with requests already being served
+ * by warm instances ("deadlock detected" on sign-in and league pages). Now a cold start only
+ * reads the recorded version, which takes no lock that blocks anyone, and runs the script
+ * only when the schema changed. If the script loses a lock conflict it waits and tries again.
  */
 function withSchema(raw: DB, exec: (sql: string) => Promise<void>): DB {
   let ready: Promise<void> | null = null;
+  const current = async () => {
+    try {
+      const row = await one<{ value: string }>(raw, `SELECT value FROM app_settings WHERE key = 'schema_version'`);
+      return row?.value === SCHEMA_VERSION;
+    } catch (err) {
+      if (errorCode(err) === UNDEFINED_TABLE) return false; // a new, empty database
+      throw err;
+    }
+  };
+  const migrate = async () => {
+    if (await current()) return;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await exec(SCHEMA_SCRIPT);
+        return;
+      } catch (err) {
+        if (!isLockConflict(err) || attempt >= 5) throw err;
+        await sleep(200 * attempt);
+      }
+    }
+  };
   const ensure = () =>
-    (ready ??= exec(`SELECT pg_advisory_xact_lock(7041503); ${SCHEMA}`).catch((err) => {
+    (ready ??= migrate().catch((err) => {
       ready = null;
       throw err;
     }));
@@ -409,8 +466,10 @@ export function createPgDatabase(connectionString: string): DB {
       try {
         return (await pool.query(sql, params as unknown[])).rows;
       } catch (err) {
-        // Single statements are safe to retry once on a fresh connection.
-        if (!isDroppedConnection(err)) throw err;
+        // A single statement outside a transaction is rolled back on its own when it fails,
+        // so it is safe to retry once on a fresh connection or after losing a lock conflict.
+        if (!isDroppedConnection(err) && !isLockConflict(err)) throw err;
+        if (isLockConflict(err)) await sleep(50);
         return (await pool.query(sql, params as unknown[])).rows;
       }
     },
