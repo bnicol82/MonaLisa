@@ -2209,76 +2209,162 @@ button.leader {
   margin: 6px 12px 0;
 }
 .nfl-games {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  columns: 310px;
+  column-gap: 0;
+  column-rule: 1px solid var(--line);
 }
+/* The score on the left, whose starters are in it on the right. */
 .nfl-game {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.18);
-  font-size: 14px;
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 7px 5px 7px 12px;
+  border-top: 1px solid var(--line);
+  break-inside: avoid;
 }
 .nfl-game.in {
-  border-color: rgba(47, 227, 168, 0.45);
+  background: rgba(47, 227, 168, 0.06);
+  box-shadow: inset 3px 0 var(--mint);
 }
-.nfl-game-row {
+.nfl-score {
   display: flex;
-  justify-content: space-between;
-  font-weight: 700;
+  flex-direction: column;
+  gap: 2px;
+}
+.nfl-score > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 18px;
+}
+.nfl-score b {
+  margin-left: auto;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
-.nfl-game-row span {
+.nfl-score time {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
   color: var(--muted);
 }
-.nfl-game-row span.winning {
-  color: var(--text);
+.nfl-score .behind {
+  color: var(--muted);
 }
-.nfl-game.pre .nfl-game-row span {
-  color: var(--text);
-}
-.nfl-game-status {
+.nfl-score small {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 6px;
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 14px;
   color: var(--muted);
 }
-.nfl-game.in .nfl-game-status {
+.nfl-game.in .nfl-score small {
   color: var(--mint);
   font-weight: 700;
 }
-.nfl-game-ours {
-  margin-top: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--gold);
-}
-/* Whose starters: the manager, then his players in this game. */
-.nfl-game-manager {
+.nfl-ours {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin-top: 7px;
-  font-size: 12px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
+  gap: 2px;
+  min-width: 0;
 }
-.nfl-game-manager strong {
+.nfl-ours > div {
+  display: grid;
+  grid-template-columns: clamp(52px, calc(26px + var(--chars) * 0.92ch), 108px) minmax(0, 1fr);
+  gap: 5px;
+  padding: 2px 5px;
+  font-size: 11px;
+  border-radius: 8px;
+}
+.nfl-ours > .mine {
+  background: rgba(255, 93, 115, 0.12);
+}
+.nfl-manager {
+  display: flex;
+  align-items: center;
+  align-self: start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 20px;
+}
+.nfl-manager > :first-child {
+  flex: none;
+}
+.nfl-manager strong {
+  min-width: 0;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  overflow-wrap: break-word;
   color: var(--muted);
 }
-.nfl-game-manager.mine strong {
+.mine > .nfl-manager strong {
   color: var(--coral);
 }
-.nfl-game-manager span {
-  font-weight: 600;
+.nfl-players {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  min-width: 0;
 }
-[data-mode='light'] .nfl-game {
-  background: rgba(22, 26, 43, 0.03);
+.nfl-players > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 20px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+.nfl-players .headshot {
+  box-shadow: inset 0 0 0 1.5px var(--ring, var(--faint));
+}
+.nfl-quiet {
+  padding: 9px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+.nfl-quiet h3 {
+  margin: 0 0 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--faint);
+}
+.nfl-quiet ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 4px 14px;
+  font-size: 12px;
+}
+.nfl-quiet li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 7px;
+  color: var(--muted);
+}
+.nfl-quiet b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.nfl-quiet li span {
+  font-size: 11px;
+}
+.nfl-quiet li.in span {
+  color: var(--mint);
+  font-weight: 700;
 }
 .clock-note {
   display: flex;
@@ -6730,5 +6816,11 @@ button.news-sum {
   }
   .player-row:has(.slot-tag) .name {
     font-size: 13.5px;
+  }
+  .nfl-game .nfl-ours :is(.avatar, .avatar-initials, .headshot) {
+    display: none;
+  }
+  .nfl-ours > div {
+    grid-template-columns: clamp(30px, calc(3px + var(--chars) * 0.92ch), 84px) minmax(0, 1fr);
   }
 }

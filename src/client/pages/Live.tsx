@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ListOrdered, RefreshCw } from 'lucide-
 import { useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
 import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
-import { PlayerRow, type StatCell } from '../components/PlayerRow';
+import { Headshot, PlayerRow, TeamMark, type StatCell } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
 import { GameMeta, fmtKickoff } from '../components/GameMeta';
 import { STARTER_SLOTS } from '../../shared/rules';
@@ -271,58 +271,95 @@ function IfItEndedNow({ data, teamById, myTeamId }: { data: LiveResponse; teamBy
   );
 }
 
-/** The week's NFL games, with the league starters in each: how many, and whose they are. */
+/** Live games first, then the ones still to come, then finals. */
+const GAME_ORDER: Record<GameStatus['state'], number> = { in: 0, pre: 1, post: 2 };
+
+/** The week's NFL games: each score with the league starters in it beside it, by manager. Games without any go in a short list at the end. */
 function NflGames({ data, teamById, myTeamId }: { data: LiveResponse; teamById: Map<number, TeamSummary>; myTeamId: number | null }) {
   // Your players first, then the other managers in this week's order.
   const teams = [...data.teams].sort((a, b) => Number(b.teamId === myTeamId) - Number(a.teamId === myTeamId));
   // Two managers with the same name (or none yet) go by their team names.
   const names = [...teamById.values()].map((t) => t.managerName);
-  const managerOf = (id: number) => {
-    const t = teamById.get(id);
-    if (!t) return '';
-    return !t.managerName || t.managerName === 'TBD' || names.filter((n) => n === t.managerName).length > 1 ? t.name : t.managerName;
-  };
-  const startersIn = (g: GameStatus) =>
-    teams
-      .map((t) => ({
-        id: t.teamId,
-        players: t.starters.map((s) => (s.playerId ? data.players[s.playerId] : null)).filter((p): p is PlayerInfo => p != null && (p.team === g.home || p.team === g.away)),
-      }))
-      .filter((t) => t.players.length > 0);
+  const managerOf = (t: TeamSummary) => (!t.managerName || t.managerName === 'TBD' || names.filter((n) => n === t.managerName).length > 1 ? t.name : t.managerName);
+  const games = [...data.games]
+    .sort((a, b) => GAME_ORDER[a.state] - GAME_ORDER[b.state])
+    .map((g) => ({
+      g,
+      lead: g.homeScore != null && g.awayScore != null ? Math.sign(g.homeScore - g.awayScore) : 0,
+      status: g.state === 'pre' ? fmtKickoff(g.kickoff) : g.detail,
+      managers: teams.flatMap((t) => {
+        const team = teamById.get(t.teamId);
+        const players = t.starters.map((s) => (s.playerId ? data.players[s.playerId] : null)).filter((p): p is PlayerInfo => p != null && (p.team === g.home || p.team === g.away));
+        return team && players.length ? [{ team, players }] : [];
+      }),
+    }));
+  const ours = games.filter((x) => x.managers.length > 0);
+  const quiet = games.filter((x) => x.managers.length === 0);
+  // Room for the longest manager name (or its longest word, when it's long enough to wrap), so the rest goes to the players.
+  const managers = ours.flatMap((x) => x.managers.map((m) => managerOf(m.team)));
+  const longest = (texts: string[]) => Math.max(0, ...texts.map((t) => t.length));
+  const chars = Math.max(longest(managers.flatMap((m) => m.split(/\s+/))), Math.min(10, longest(managers)));
   return (
-    <Card title="NFL games">
-      <div className="nfl-games">
-        {data.games.map((g) => {
-          const managers = startersIn(g);
-          const ours = managers.reduce((n, m) => n + m.players.length, 0);
-          const lead = g.homeScore != null && g.awayScore != null ? Math.sign(g.homeScore - g.awayScore) : 0;
-          return (
-            <div key={g.id} className={`nfl-game ${g.state}`}>
-              <div className="nfl-game-row">
-                <span className={lead < 0 ? 'winning' : ''}>{g.away}</span>
-                <b>{g.awayScore ?? ''}</b>
-              </div>
-              <div className="nfl-game-row">
-                <span className={lead > 0 ? 'winning' : ''}>{g.home}</span>
-                <b>{g.homeScore ?? ''}</b>
-              </div>
-              <div className="nfl-game-status">
-                {g.state === 'in' && <span className="game-dot" aria-hidden="true" />}
-                {g.state === 'pre' ? fmtKickoff(g.kickoff) : g.detail}
-              </div>
-              {ours > 0 && <div className="nfl-game-ours">{ours} starter{ours === 1 ? '' : 's'}</div>}
-              {managers.map(({ id, players }) => (
-                <div key={id} className={`nfl-game-manager ${id === myTeamId ? 'mine' : ''}`}>
-                  <strong>{managerOf(id)}</strong>
-                  {players.map((p) => (
-                    <span key={p.id}>{p.name}</span>
-                  ))}
+    <Card className="flush" title="NFL games">
+      <div className="nfl-games" style={{ ['--chars' as string]: chars }}>
+        {ours.map(({ g, lead, status, managers }) => (
+          <div key={g.id} className={`nfl-game ${g.state}`}>
+            <div className="nfl-score">
+              {[
+                { team: g.away, score: g.awayScore, lost: lead > 0, when: { weekday: 'short' } as const },
+                { team: g.home, score: g.homeScore, lost: lead < 0, when: { hour: 'numeric', minute: '2-digit' } as const },
+              ].map((side) => (
+                <div key={side.team} className={side.lost ? 'behind' : ''}>
+                  <TeamMark team={side.team} />
+                  <span>{side.team}</span>
+                  {/* Before kickoff, the day and time go where the score will be. */}
+                  {g.state === 'pre' ? <time dateTime={g.kickoff}>{new Date(g.kickoff).toLocaleString(undefined, side.when).replace(/:00(?=\s?[AP]M)/, '')}</time> : <b>{side.score ?? ''}</b>}
+                </div>
+              ))}
+              {g.state !== 'pre' && (
+                <small>
+                  {g.state === 'in' && <span className="game-dot" aria-hidden="true" />}
+                  {status}
+                </small>
+              )}
+            </div>
+            <div className="nfl-ours">
+              {managers.map(({ team, players }) => (
+                <div key={team.id} className={team.id === myTeamId ? 'mine' : ''}>
+                  <span className="nfl-manager">
+                    <TeamAvatar team={team} size={18} />
+                    <strong>{managerOf(team)}</strong>
+                  </span>
+                  <span className="nfl-players">
+                    {players.map((p) => (
+                      <span key={p.id}>
+                        <Headshot player={p} size={18} />
+                        <span>{p.name}</span>
+                      </span>
+                    ))}
+                  </span>
                 </div>
               ))}
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
+      {quiet.length > 0 && (
+        <div className="nfl-quiet">
+          {ours.length > 0 && <h3>No league starters</h3>}
+          <ul>
+            {quiet.map(({ g, status }) => (
+              <li key={g.id} className={g.state}>
+                <b>
+                  {g.away} {g.awayScore ?? '@'} {g.homeScore != null && '· '}
+                  {g.home} {g.homeScore ?? ''}
+                </b>
+                <span>{status}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Card>
   );
 }
