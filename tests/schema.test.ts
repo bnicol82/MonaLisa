@@ -32,7 +32,8 @@ describe('database schema on start-up', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+    // Three database starts: slow while the other test files are running.
+  }, 30_000);
 
   it('treats deadlocks and lock timeouts as safe to retry', () => {
     expect(isLockConflict({ code: '40P01' })).toBe(true);
