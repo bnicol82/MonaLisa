@@ -65,6 +65,7 @@ export function PlayerRow({
   trailing,
   extraMeta,
   detail,
+  line,
   onClick,
   state,
   label,
@@ -74,14 +75,17 @@ export function PlayerRow({
   leading?: ReactNode;
   trailing?: ReactNode;
   extraMeta?: ReactNode;
-  /** A line of its own under the position and team (e.g. this week's game). */
+  /** This week's game, on a line of its own under the name and points. */
   detail?: ReactNode;
+  /** His box score for the week, one string per part of his game ("10 CAR, 30 YD"). It gets the full width under the name. */
+  line?: string[];
   onClick?: () => void;
   state?: 'selected' | 'target' | 'dim';
   label?: string;
 }) {
   // In the NFL postseason, players whose team is out can't score again.
   const eliminated = useEliminated(player.team);
+  const lined = detail != null || (line != null && line.length > 0);
   const body = (
     <>
       {leading}
@@ -103,7 +107,6 @@ export function PlayerRow({
           <InjuryTag injury={player.injury} />
           {extraMeta}
         </span>
-        {detail && <span className="detail">{detail}</span>}
       </span>
       {stats.length > 0 && (
         <span className="player-stats">
@@ -115,12 +118,25 @@ export function PlayerRow({
           ))}
         </span>
       )}
+      {lined && (
+        <span className="player-under">
+          {detail && <span className="detail">{detail}</span>}
+          {line != null && line.length > 0 && (
+            <span className="stat-line">
+              {line.map((part) => (
+                // Break after a comma, never between a number and its unit.
+                <span key={part}>{part.replace(/(?<!,) /g, '\u00a0')}</span>
+              ))}
+            </span>
+          )}
+        </span>
+      )}
     </>
   );
   const cls = `player-row ${state ?? ''} ${eliminated ? 'eliminated' : ''}`;
   if (!onClick) {
     return (
-      <div className={cls}>
+      <div className={`${cls} ${lined ? 'lined' : ''}`}>
         {body}
         {trailing}
       </div>
@@ -129,7 +145,7 @@ export function PlayerRow({
   // Keep the trailing action (a button) outside the tappable area so taps don't collide.
   return (
     <div className={`${cls} has-hit`}>
-      <button type="button" className="player-hit" onClick={onClick} aria-label={label}>
+      <button type="button" className={`player-hit ${lined ? 'lined' : ''}`} onClick={onClick} aria-label={label}>
         {body}
       </button>
       {trailing}

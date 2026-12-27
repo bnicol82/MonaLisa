@@ -1078,6 +1078,68 @@ input[type='checkbox'] {
   min-width: 0;
   color: var(--muted);
 }
+/* The name and points on top, then this week's game and his box score across the full width. */
+.player-row.lined,
+.player-hit.lined {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 3px;
+}
+.lined > :first-child:not(.headshot) {
+  grid-area: 1 / 1 / span 2;
+}
+.lined > .headshot {
+  grid-area: 1 / 2 / span 2;
+}
+.lined > .player-main {
+  grid-area: 1 / 3;
+}
+.lined > .player-stats {
+  grid-area: 1 / 4;
+}
+.lined > .player-under {
+  grid-area: 2 / 3 / auto / span 2;
+}
+.player-under {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.player-under .detail {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--muted);
+}
+.player-under .game-meta,
+.player-under .game-meta > span:last-child {
+  white-space: normal;
+}
+.stat-line {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  /* Parts wrap whole where they fit ("10 CAR, 30 YD" stays together). Each starts with a dot; the
+     ones at the start of a line fall in the clipped margin. */
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: -13px;
+  clip-path: inset(0 0 0 13px);
+}
+.stat-line > span {
+  position: relative;
+  padding-left: 13px;
+}
+.stat-line > span::before {
+  content: '·';
+  position: absolute;
+  left: 5px;
+  color: var(--faint);
+}
 .game-meta {
   display: inline-flex;
   align-items: center;
@@ -6232,6 +6294,17 @@ button.news-sum {
   .player-row.has-hit:has(> .player-hit + *):has(.stat + .stat):not(:has(.slot-tag, .player-hit > input)) {
     padding-right: 8px;
   }
+  /* Lineup rows: a little tighter, so names and box scores get the room. */
+  .player-row:has(.slot-tag),
+  .player-hit:has(> .slot-tag) {
+    column-gap: 8px;
+  }
+  .player-row:has(.slot-tag) {
+    padding-inline: 8px;
+  }
+  .player-row .slot-tag {
+    width: 40px;
+  }
   /* Full names on phones: a long one wraps to a second line instead of being cut off. */
   .player-main .name {
     white-space: normal;
@@ -6628,4 +6701,13 @@ button.news-sum {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+/* The smallest phones: a lineup row has no room for the photo beside a full name. */
+@media (max-width: 350px) {
+  .player-row:has(.slot-tag) .headshot {
+    display: none;
+  }
+  .player-row:has(.slot-tag) .name {
+    font-size: 13.5px;
+  }
 }

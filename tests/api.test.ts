@@ -365,6 +365,15 @@ describe('Mona Lisa API', () => {
     // WR2: 5 rec + 50 yds = 10 in PPR.
     expect(mRow.weeks[16]).toBe(10);
     expect(cRow.rank).toBe(1);
+    // The box scores behind the points, in the standings lineups, on the team page and live.
+    const line16 = (rows: { teamId: number; week?: number; starters: { playerId: string; line?: string[] }[] }[], id: string) =>
+      rows.find((r) => r.teamId === cTeam && (r.week ?? 16) === 16)!.starters.find((s) => s.playerId === id)!.line;
+    expect(line16(scores.teamWeeks, 'QB1')).toEqual(['250 YD, 2 TD']);
+    expect(line16(scores.teamWeeks, 'K1')).toBeUndefined();
+    const cWeeks = (await c.get(`/api/leagues/${leagueId}/teams/${cTeam}`)).body.weeks as { week: number; lines: Record<string, string[]> }[];
+    expect(cWeeks.find((w) => w.week === 16)!.lines).toEqual({ QB1: ['250 YD, 2 TD'], RB1: ['100 YD'] });
+    expect(cWeeks.find((w) => w.week === 17)!.lines).toEqual({});
+    expect(line16((await c.get(`/api/leagues/${leagueId}/live?week=16`)).body.teams, 'RB1')).toEqual(['100 YD']);
     expect(scores.weeks.find((w: { week: number }) => w.week === 16)).toMatchObject({ locked: true, live: true });
     // The home page tile: place, total, gap to first and this week.
     expect((await c.get(`/api/leagues/${leagueId}/glance`).expect(200)).body).toMatchObject({

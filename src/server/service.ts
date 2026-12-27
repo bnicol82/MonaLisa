@@ -10,6 +10,7 @@ import { NFL_TEAMS, isNflTeam } from '../shared/nfl.js';
 import { expectedGames, expectedGamesLeft, teamAlive, teamOutlooks, type TeamOutlook } from '../shared/outlook.js';
 import type { MockPlayer, MockPool } from '../shared/mock.js';
 import { maxGames, pathOdds, type PathPlayer } from '../shared/paths.js';
+import { gameStatLine } from '../shared/statline.js';
 import { draftReport, type DraftReportCore, type ReportPick } from '../shared/report.js';
 import { seasonAwards } from '../shared/history.js';
 import {
@@ -3341,7 +3342,8 @@ export class LeagueService {
         // Share of his game still to play: all of it before kickoff, none once it's over (or he has no game).
         const remaining =
           state === 'pre' ? 1 : state === 'in' ? (game?.remaining ?? 0.5) : state === 'unknown' ? (week.locked ? 0 : 1) : 0;
-        return { slot, playerId: id, points, projection, projected: roundPoints(points + (projection ?? 0) * remaining), state };
+        const line = week.locked ? gameStatLine(current.stats[id], p?.position ?? '') : [];
+        return { slot, playerId: id, points, projection, projected: roundPoints(points + (projection ?? 0) * remaining), state, ...(line.length ? { line } : {}) };
       });
       const count = (states: LiveState[]) => starters.filter((s) => s.playerId && states.includes(s.state)).length;
       return {
@@ -3605,7 +3607,7 @@ export class LeagueService {
     return week.lockAt ? Date.parse(week.lockAt) + WEEK_FINAL_AFTER_MS : null;
   }
 
-  private async lockedWeekStats(league: LeagueRow, weeks: WeekInfo[]) {
+  private async lockedWeekStats(league: LeagueRow, weeks: WeekInfo[], maxAgeMs?: number) {
     const warnings: string[] = [];
     const stats = new Map<number, Record<string, Record<string, number | null | undefined>>>();
     await Promise.all(
@@ -3613,7 +3615,7 @@ export class LeagueService {
         .filter((w) => w.locked)
         .map(async (w) => {
           try {
-            const res = await this.sleeper.getWeekStats(league.season, w.week, this.finalSince(w));
+            const res = await this.sleeper.getWeekStats(league.season, w.week, this.finalSince(w), maxAgeMs);
             stats.set(w.week, res.stats);
             if (res.stale) warnings.push(`${w.label}: showing saved stats — Sleeper couldn’t be reached.`);
           } catch (err) {
@@ -3688,7 +3690,8 @@ export class LeagueService {
           if (playerId && players.has(playerId)) usedPlayers[playerId] = players.get(playerId)!;
           const p = playerId ? players.get(playerId) : undefined;
           const points = w.locked && playerId ? computePoints(weekStats?.[playerId], scoring, p?.positions ?? []) : 0;
-          return { slot, playerId, points };
+          const line = w.locked && playerId ? gameStatLine(weekStats?.[playerId], p?.position ?? '') : [];
+          return { slot, playerId, points, ...(line.length ? { line } : {}) };
         });
         teamWeeks.push({
           teamId: team.id,
@@ -4082,7 +4085,12 @@ export class LeagueService {
     const { lineups, rosters, weeks } = await this.snapshotLockedWeeks(league, players, allWeeks);
     // Projections for the week lineups are being set for (still open, even if some games have started).
     const next = nextWeek(weeks);
-    const [{ stats }, proj] = await Promise.all([this.lockedWeekStats(league, weeks), this.projectedPoints(league, next, players)]);
+    // While games are on, stats as fresh as the Live page's.
+    const anyLive = [...games.values()].some((list) => list?.some((g) => g.state === 'in'));
+    const [{ stats }, proj] = await Promise.all([
+      this.lockedWeekStats(league, weeks, anyLive ? 60_000 : undefined),
+      this.projectedPoints(league, next, players),
+    ]);
     const rosterRows = rosters.get(teamId) ?? [];
     const effective = this.effectiveLineups(weeks, this.toEntries(rosterRows, players), lineups.get(teamId) ?? new Map());
 
@@ -4108,9 +4116,14 @@ export class LeagueService {
       const lockedIds = w.locked || weekGames ? [...everyone].filter(isLocked) : [];
       const gamesByTeam = weekGames ? Object.fromEntries(weekGames.flatMap((g) => [[g.home, g], [g.away, g]])) : null;
       const points: Record<string, number> = {};
+      const lines: Record<string, string[]> = {};
       if (w.locked) {
         const ids = new Set([...rosterRows.map((r) => r.player_id), ...slots.filter((s): s is string => s != null)]);
-        for (const id of ids) points[id] = computePoints(stats.get(w.week)?.[id], scoring, players.get(id)?.positions ?? []);
+        for (const id of ids) {
+          points[id] = computePoints(stats.get(w.week)?.[id], scoring, players.get(id)?.positions ?? []);
+          const line = gameStatLine(stats.get(w.week)?.[id], players.get(id)?.position ?? '');
+          if (line.length) lines[id] = line;
+        }
       }
       const total = roundPoints(slots.reduce((s, id) => s + (id ? (points[id] ?? 0) : 0), 0));
       let projected: Record<string, number> | null = null;
@@ -4132,6 +4145,7 @@ export class LeagueService {
         slots,
         explicit,
         points,
+        lines,
         total,
         projected,
         projectedTotal,

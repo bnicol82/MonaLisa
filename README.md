@@ -99,7 +99,11 @@ When the bench is on "automatic", it follows the number of teams that are actual
   next week's projections, and weekly awards (Masterpiece of the week, Renaissance man, Starving artist, Forgery)
   that can be shared.
 - **My team**: tap a starter, then a bench player (or another starter) to swap; **Optimize** fills the best lineup
-  by projections. Changes stay local until **Save**.
+  by projections. Changes stay local until **Save**. Points refresh every minute while games are on.
+- **Box scores**: once a player has numbers in his game, his row on My team, Live and the League page's lineups shows
+  them in fantasy shorthand: `10 CAR, 30 YD · 3/3 REC, 22 YD, 1 TD` (catches out of targets), `28/46 CMP, 311 YD, 1 TD`,
+  `4/4 FG, 44 LONG` or `16 PTS ALLOWED, 1 SACK, 4 INT` (`src/shared/statline.ts`). They come from the same Sleeper stats
+  the points do.
 - **Projections**: Sleeper's weekly projected stat lines, run through the league's own scoring, for the next week
   that hasn't locked. Player lists can be sorted by projection or by Sleeper rank.
 - **Draft room**: an "on the clock" card, the next picks, a ticker of recent picks, a color-coded board and

@@ -32,7 +32,8 @@ export function TeamPage() {
   const { league, reload: reloadLeague } = useLeague();
   const noteFor = useSeedNotes(league.currentWeek);
   const teamId = Number(useParams().teamId);
-  const detail = useApi<TeamDetail>(`/leagues/${league.id}/teams/${teamId}`);
+  const [pollMs, setPollMs] = useState<number | undefined>();
+  const detail = useApi<TeamDetail>(`/leagues/${league.id}/teams/${teamId}`, pollMs);
   const scores = useApi<ScoresResponse>(`/leagues/${league.id}/scores`);
   const [week, setWeek] = useState<number | null>(null);
   const [slots, setSlots] = useState<(string | null)[]>([]);
@@ -68,6 +69,12 @@ export function TeamPage() {
     // Reset the editor when the week or saved lineup changes.
   }, [view?.week, JSON.stringify(view?.slots)]);
 
+  // Keep points and box scores moving while games are on.
+  useEffect(() => {
+    const games = data?.weeks.filter((w) => !w.closed && w.games).flatMap((w) => Object.values(w.games!)) ?? [];
+    setPollMs(games.some((g) => g.state === 'in') ? 60_000 : games.some((g) => g.state === 'pre') ? 5 * 60_000 : undefined);
+  }, [data]);
+
   const rosterEntries = useMemo(() => {
     const entries = (data?.roster ?? []).map((p) => ({ playerId: p.id, positions: p.positions, rank: p.rank }));
     // Starters who already played this week stay in the lineup even after being dropped.
@@ -79,7 +86,7 @@ export function TeamPage() {
     return entries;
   }, [data, view]);
 
-  if (detail.error) return <ErrorNote error={detail.error} />;
+  if (detail.error && !data) return <ErrorNote error={detail.error} />;
   if (!data || !view) return <Loading />;
 
   // Game-time locks: once a player's game starts he can't move, but the rest of the lineup can.
@@ -496,6 +503,7 @@ export function TeamPage() {
                 player={p}
                 leading={tag}
                 stats={statsFor(p.id)}
+                line={view.lines[p.id]}
                 detail={
                   <>
                     <GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />
@@ -542,6 +550,7 @@ export function TeamPage() {
                 player={p}
                 leading={<span className="slot-tag">BN</span>}
                 stats={statsFor(p.id)}
+                line={view.lines[p.id]}
                 detail={
                   <>
                     <GameMeta team={p.team} games={view.games} week={view.week} locked={underway && isLocked(p.id)} />

@@ -206,6 +206,8 @@ export interface StarterScore {
   slot: number;
   playerId: string | null;
   points: number;
+  /** His box score that week ("10 CAR, 30 YD, 1 TD", "3/4 REC, 22 YD"), once he has one. */
+  line?: string[];
 }
 
 export interface TeamWeekScore {
@@ -305,6 +307,8 @@ export interface TeamWeekView {
   slots: (string | null)[];
   explicit: boolean; // false = carried over from an earlier week
   points: Record<string, number>; // every roster/lineup player's points that week
+  /** Box scores behind those points, for players who have one (see shared/statline.ts). */
+  lines: Record<string, string[]>;
   total: number;
   /** Projected points for roster/lineup players, for the week lineups are being set for; null otherwise. */
   projected: Record<string, number> | null;
@@ -323,6 +327,8 @@ export interface LiveStarter {
   /** Points so far plus his projection for the part of his game still to play. */
   projected: number;
   state: LiveState;
+  /** His box score so far ("10 CAR, 30 YD, 1 TD", "3/4 REC, 22 YD"), once he has one. */
+  line?: string[];
 }
 
 export interface LiveTeam {

@@ -153,6 +153,7 @@ export function StandingsPage() {
                         onClick={() => setSheetPlayer(p)}
                         leading={<span className={`slot-tag ${s.slot === 0 ? 'sf' : ''}`}>{s.slot === 0 ? 'SUPER FLEX' : 'FLEX'}</span>}
                         stats={[{ label: 'pts', value: s.points, kind: s.points >= 20 ? 'hot' : undefined }]}
+                        line={s.line}
                       />
                     ) : (
                       <div key={s.slot} className="player-row">

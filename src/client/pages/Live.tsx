@@ -151,6 +151,7 @@ export function LivePage() {
                             player={p}
                             leading={tag}
                             stats={stats}
+                            line={s.line}
                             detail={<GameMeta team={p.team} games={data.games.length ? gamesByTeam : null} week={data.week} locked={false} />}
                             onClick={() => setSheetPlayer(p)}
                           />
