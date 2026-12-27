@@ -2293,6 +2293,19 @@ button.nfl-game:hover {
   font-size: 13px;
   line-height: 1.4;
 }
+/* Manager, player, then his points right beside him in a column of their own. */
+.nfl-open dl.scored {
+  grid-template-columns: fit-content(42%) minmax(0, max-content) max-content;
+  justify-content: start;
+}
+.nfl-open .pts {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.nfl-open .in .pts {
+  color: var(--mint);
+}
 .nfl-open dt {
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -2312,6 +2325,16 @@ button.nfl-game:hover {
   }
   .nfl-game {
     padding: 9px 10px;
+  }
+  .nfl-open {
+    padding-inline: 12px;
+  }
+  .nfl-open dl {
+    column-gap: 10px;
+    align-items: baseline;
+  }
+  .nfl-open dt {
+    font-size: 12px;
   }
 }
 @media (max-width: 380px) {

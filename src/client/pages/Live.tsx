@@ -288,7 +288,10 @@ function NflGames({ data, teamById, myTeamId }: { data: LiveResponse; teamById: 
     .map((g) => {
       const managers = teams.flatMap((t) => {
         const team = teamById.get(t.teamId);
-        const players = t.starters.map((s) => (s.playerId ? data.players[s.playerId] : null)).filter((p): p is PlayerInfo => p != null && (p.team === g.home || p.team === g.away));
+        const players = t.starters.flatMap((s) => {
+          const p = s.playerId ? data.players[s.playerId] : null;
+          return p && (p.team === g.home || p.team === g.away) ? [{ id: p.id, name: p.name, points: s.points }] : [];
+        });
         return team && players.length ? [{ team, players }] : [];
       });
       return { g, managers, count: managers.reduce((n, m) => n + m.players.length, 0) };
@@ -336,18 +339,19 @@ function NflGames({ data, teamById, myTeamId }: { data: LiveResponse; teamById: 
                   <h3>
                     {g.away} at {g.home}
                   </h3>
-                  <dl>
+                  <dl className={g.state === 'pre' ? '' : `scored ${g.state}`}>
                     {managers.map(({ team, players }) => (
                       <Fragment key={team.id}>
-                        <dt className={team.id === myTeamId ? 'mine' : ''}>{managerOf(team)}</dt>
-                        <dd>
-                          {players.map((p, i) => (
-                            <span key={p.id}>
-                              {p.name}
-                              {i < players.length - 1 && ', '}
-                            </span>
-                          ))}
-                        </dd>
+                        <dt className={team.id === myTeamId ? 'mine' : ''} style={{ gridRow: `span ${players.length}` }}>
+                          {managerOf(team)}
+                        </dt>
+                        {players.map((p) => (
+                          <Fragment key={p.id}>
+                            <dd>{p.name}</dd>
+                            {/* His points so far, once his game has started. */}
+                            {g.state !== 'pre' && <dd className="pts">{fmtPts1(p.points)}</dd>}
+                          </Fragment>
+                        ))}
                       </Fragment>
                     ))}
                   </dl>
