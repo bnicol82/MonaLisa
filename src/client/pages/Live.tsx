@@ -175,7 +175,7 @@ export function LivePage() {
 
       {data.locked && <IfItEndedNow data={data} teamById={teamById} myTeamId={league.myTeamId} />}
 
-      {data.games.length > 0 && <NflGames data={data} />}
+      {data.games.length > 0 && <NflGames data={data} teamById={teamById} myTeamId={league.myTeamId} />}
 
       {league.draftStatus === 'complete' && (
         <div className="row" style={{ gap: 8 }}>
@@ -271,20 +271,30 @@ function IfItEndedNow({ data, teamById, myTeamId }: { data: LiveResponse; teamBy
   );
 }
 
-/** The week's NFL games, with how many league starters are in each. */
-function NflGames({ data }: { data: LiveResponse }) {
-  const starters = new Map<string, number>();
-  for (const t of data.teams) {
-    for (const s of t.starters) {
-      const team = s.playerId ? data.players[s.playerId]?.team : null;
-      if (team) starters.set(team, (starters.get(team) ?? 0) + 1);
-    }
-  }
+/** The week's NFL games, with the league starters in each: how many, and whose they are. */
+function NflGames({ data, teamById, myTeamId }: { data: LiveResponse; teamById: Map<number, TeamSummary>; myTeamId: number | null }) {
+  // Your players first, then the other managers in this week's order.
+  const teams = [...data.teams].sort((a, b) => Number(b.teamId === myTeamId) - Number(a.teamId === myTeamId));
+  // Two managers with the same name (or none yet) go by their team names.
+  const names = [...teamById.values()].map((t) => t.managerName);
+  const managerOf = (id: number) => {
+    const t = teamById.get(id);
+    if (!t) return '';
+    return !t.managerName || t.managerName === 'TBD' || names.filter((n) => n === t.managerName).length > 1 ? t.name : t.managerName;
+  };
+  const startersIn = (g: GameStatus) =>
+    teams
+      .map((t) => ({
+        id: t.teamId,
+        players: t.starters.map((s) => (s.playerId ? data.players[s.playerId] : null)).filter((p): p is PlayerInfo => p != null && (p.team === g.home || p.team === g.away)),
+      }))
+      .filter((t) => t.players.length > 0);
   return (
     <Card title="NFL games">
       <div className="nfl-games">
         {data.games.map((g) => {
-          const ours = (starters.get(g.home) ?? 0) + (starters.get(g.away) ?? 0);
+          const managers = startersIn(g);
+          const ours = managers.reduce((n, m) => n + m.players.length, 0);
           const lead = g.homeScore != null && g.awayScore != null ? Math.sign(g.homeScore - g.awayScore) : 0;
           return (
             <div key={g.id} className={`nfl-game ${g.state}`}>
@@ -301,6 +311,14 @@ function NflGames({ data }: { data: LiveResponse }) {
                 {g.state === 'pre' ? fmtKickoff(g.kickoff) : g.detail}
               </div>
               {ours > 0 && <div className="nfl-game-ours">{ours} starter{ours === 1 ? '' : 's'}</div>}
+              {managers.map(({ id, players }) => (
+                <div key={id} className={`nfl-game-manager ${id === myTeamId ? 'mine' : ''}`}>
+                  <strong>{managerOf(id)}</strong>
+                  {players.map((p) => (
+                    <span key={p.id}>{p.name}</span>
+                  ))}
+                </div>
+              ))}
             </div>
           );
         })}

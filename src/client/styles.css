@@ -2256,6 +2256,27 @@ button.leader {
   font-weight: 700;
   color: var(--gold);
 }
+/* Whose starters: the manager, then his players in this game. */
+.nfl-game-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.nfl-game-manager strong {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.nfl-game-manager.mine strong {
+  color: var(--coral);
+}
+.nfl-game-manager span {
+  font-weight: 600;
+}
 [data-mode='light'] .nfl-game {
   background: rgba(22, 26, 43, 0.03);
 }
