@@ -2208,163 +2208,122 @@ button.leader {
 .live-team-link {
   margin: 6px 12px 0;
 }
+/* Dense: the open game's panel takes the next full row, and the tiles after it fill up the row it came from. */
 .nfl-games {
-  columns: 310px;
-  column-gap: 0;
-  column-rule: 1px solid var(--line);
-}
-/* The score on the left, whose starters are in it on the right. */
-.nfl-game {
-  display: grid;
-  grid-template-columns: 94px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px;
-  padding: 7px 5px 7px 12px;
-  border-top: 1px solid var(--line);
-  break-inside: avoid;
-}
-.nfl-game.in {
-  background: rgba(47, 227, 168, 0.06);
-  box-shadow: inset 3px 0 var(--mint);
-}
-.nfl-score {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.nfl-score > div {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 750;
-  line-height: 18px;
-}
-.nfl-score b {
-  margin-left: auto;
-  font-family: var(--display);
-  font-size: 15px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-.nfl-score time {
-  margin-left: auto;
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--muted);
-}
-.nfl-score .behind {
-  color: var(--muted);
-}
-.nfl-score small {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--muted);
-}
-.nfl-game.in .nfl-score small {
-  color: var(--mint);
-  font-weight: 700;
-}
-.nfl-ours {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.nfl-ours > div {
-  display: grid;
-  grid-template-columns: clamp(52px, calc(26px + var(--chars) * 0.92ch), 108px) minmax(0, 1fr);
-  gap: 5px;
-  padding: 2px 5px;
-  font-size: 11px;
-  border-radius: 8px;
-}
-.nfl-ours > .mine {
-  background: rgba(255, 93, 115, 0.12);
-}
-.nfl-manager {
-  display: flex;
-  align-items: center;
-  align-self: start;
-  gap: 5px;
-  min-width: 0;
-  min-height: 20px;
-}
-.nfl-manager > :first-child {
-  flex: none;
-}
-.nfl-manager strong {
-  min-width: 0;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
-  overflow-wrap: break-word;
-  color: var(--muted);
-}
-.mine > .nfl-manager strong {
-  color: var(--coral);
-}
-.nfl-players {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  min-width: 0;
-}
-.nfl-players > span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  min-height: 20px;
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
-}
-.nfl-players .headshot {
-  box-shadow: inset 0 0 0 1.5px var(--ring, var(--faint));
-}
-.nfl-quiet {
-  padding: 9px 12px 12px;
-  border-top: 1px solid var(--line);
-}
-.nfl-quiet h3 {
-  margin: 0 0 5px;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--faint);
-}
-.nfl-quiet ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 4px 14px;
-  font-size: 12px;
+  grid-auto-flow: row dense;
+  gap: 8px;
 }
-.nfl-quiet li {
+.nfl-game {
+  appearance: none;
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 7px;
-  color: var(--muted);
+  flex-direction: column;
+  min-width: 0;
+  min-height: 98px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
 }
-.nfl-quiet b {
+button.nfl-game {
+  cursor: pointer;
+}
+button.nfl-game:hover {
+  border-color: var(--line-2);
+}
+.nfl-game.in {
+  border-color: rgba(47, 227, 168, 0.45);
+}
+.nfl-game.open,
+.nfl-game.open:hover,
+.nfl-open {
+  border-color: var(--gold);
+  background: rgba(255, 190, 70, 0.08);
+}
+.nfl-game-row {
+  display: flex;
+  justify-content: space-between;
   font-weight: 700;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
-.nfl-quiet li span {
-  font-size: 11px;
+.nfl-game-row.behind {
+  color: var(--muted);
 }
-.nfl-quiet li.in span {
+.nfl-game-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.nfl-game.in .nfl-game-status {
   color: var(--mint);
   font-weight: 700;
+}
+.nfl-game-ours {
+  margin-top: 1px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold);
+}
+.nfl-open {
+  grid-column: 1 / -1;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--gold);
+}
+.nfl-open h3 {
+  margin: 0 0 4px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+}
+.nfl-open dl {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 4px 20px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.nfl-open dt {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.nfl-open dt.mine {
+  color: var(--coral);
+  font-weight: 700;
+}
+.nfl-open dd {
+  margin: 0;
+  font-weight: 650;
+}
+/* Three across on phones. */
+@media (max-width: 520px) {
+  .nfl-games {
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  }
+  .nfl-game {
+    padding: 9px 10px;
+  }
+}
+@media (max-width: 380px) {
+  .nfl-game {
+    padding-inline: 8px;
+  }
+  .nfl-game-status {
+    font-size: 11px;
+  }
+}
+[data-mode='light'] .nfl-game:not(.open) {
+  background: rgba(22, 26, 43, 0.03);
 }
 .clock-note {
   display: flex;
@@ -6816,11 +6775,5 @@ button.news-sum {
   }
   .player-row:has(.slot-tag) .name {
     font-size: 13.5px;
-  }
-  .nfl-game .nfl-ours :is(.avatar, .avatar-initials, .headshot) {
-    display: none;
-  }
-  .nfl-ours > div {
-    grid-template-columns: clamp(30px, calc(3px + var(--chars) * 0.92ch), 84px) minmax(0, 1fr);
   }
 }

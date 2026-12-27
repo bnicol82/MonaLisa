@@ -91,9 +91,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
 - **Live** (replaces the Draft tab once the draft is done): game day for the week under way. Every team's live
   points, a dot per starter (still to play, playing, done), and a projected final: points so far plus each
   player's projection for the share of his game still to play. Tap a team for its starters with opponent, kickoff
-  or live score; "If it ended now" shows the season standings with this week's points; NFL games lists every game
-  (live ones first) with the league starters in it beside the score, by manager (yours first and shaded); games
-  without any go in a short list at the end. It refreshes every 30 seconds while games are on. The draft board stays
+  or live score; "If it ended now" shows the season standings with this week's points; NFL games shows every game as a
+  tile (live ones first) with how many league starters are in it; tap one to see them by manager, yours first. It refreshes every 30 seconds while games are on. The draft board stays
   a tap away.
 - **League**: the top 3 as framed portraits on a gallery wall (gold, silver and bronze frames, each with points and the gap to
   first), a leaderboard with rank movement since the last locked week, per-week score bars and

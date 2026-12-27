@@ -31,7 +31,7 @@ export function Headshot({ player, size = 44 }: { player: Pick<PlayerInfo, 'id' 
   );
 }
 
-export function TeamMark({ team }: { team: string }) {
+function TeamMark({ team }: { team: string }) {
   const [broken, setBroken] = useState(false);
   return broken ? null : <img className="team-logo" src={teamLogo(team)} alt="" loading="lazy" onError={() => setBroken(true)} />;
 }
