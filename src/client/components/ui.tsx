@@ -33,19 +33,25 @@ export function teamGradient(team: Pick<TeamSummary, 'name'> & Partial<Pick<Team
   return `linear-gradient(${angle}deg, hsl(${a} 80% 62%), hsl(${b} 75% 48%))`;
 }
 
-/** A team's logo: its photo, emoji or Sleeper avatar, or its initials, on the team's color. */
-export function TeamAvatar({ team, size = 32, ring = false }: { team: AvatarTeam; size?: number; ring?: boolean }) {
+/** What a team's logo shows: a picture (its photo or Sleeper avatar), an emoji, or neither (use its initials). */
+export function useTeamLogo(team: AvatarTeam, large = false): { src: string | null; emoji: string | null; onError: () => void } {
   const [broken, setBroken] = useState<string | null>(null);
   const kind = team.logo ?? (team.avatar ? 'sleeper' : 'initials');
-  const src = kind === 'photo' ? (team.photoUrl ?? null) : kind === 'sleeper' ? sleeperAvatar(team.avatar) : null;
+  const src = kind === 'photo' ? (team.photoUrl ?? null) : kind === 'sleeper' ? sleeperAvatar(team.avatar, large) : null;
+  return { src: src !== broken ? src : null, emoji: kind === 'emoji' ? team.emoji || null : null, onError: () => setBroken(src) };
+}
+
+/** A team's logo: its photo, emoji or Sleeper avatar, or its initials, on the team's color. */
+export function TeamAvatar({ team, size = 32, ring = false }: { team: AvatarTeam; size?: number; ring?: boolean }) {
+  const { src, emoji, onError } = useTeamLogo(team);
   const background = teamGradient(team);
   const box = { width: size, height: size, background };
   const inner =
-    src && broken !== src ? (
-      <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setBroken(src)} />
-    ) : kind === 'emoji' && team.emoji ? (
+    src ? (
+      <img className="avatar" src={src} alt="" width={size} height={size} onError={onError} />
+    ) : emoji ? (
       <span className="avatar-initials avatar-emoji" style={{ ...box, fontSize: size * 0.56 }}>
-        {team.emoji}
+        {emoji}
       </span>
     ) : (
       <span className="avatar-initials" style={{ ...box, fontSize: size * 0.38 }}>

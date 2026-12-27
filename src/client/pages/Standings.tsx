@@ -7,7 +7,7 @@ import { useLeague } from './LeagueLayout';
 import { Card, Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
 import { PlayerRow } from '../components/PlayerRow';
 import { PlayerSheet } from '../components/PlayerSheet';
-import { CountUp } from '../components/CountUp';
+import { GalleryPodium } from '../components/GalleryPodium';
 import { RecapSheet } from '../components/RecapCard';
 import { WrappedSheet } from '../components/WrappedCard';
 import type { LeagueDetail, PlayerInfo, ScoresResponse, TeamSummary } from '../../shared/types';
@@ -72,7 +72,7 @@ export function StandingsPage() {
         </p>
       ))}
 
-      {anyPoints && <Podium league={league} data={data} teamById={teamById} />}
+      {anyPoints && <GalleryPodium standings={data.standings} teamById={teamById} myTeamId={league.myTeamId} />}
 
       <Card
         className="flush"
@@ -205,38 +205,6 @@ function DraftCallout({ league }: { league: LeagueDetail }) {
       <Link className="btn btn-gold btn-block" to="draft">
         <ListOrdered size={18} /> {drafting ? 'Enter the draft room' : 'Go to the draft room'}
       </Link>
-    </Card>
-  );
-}
-
-function Podium({ league, data, teamById }: { league: LeagueDetail; data: ScoresResponse; teamById: Map<number, TeamSummary> }) {
-  const top = data.standings.slice(0, 3);
-  if (top.length < 2) return null;
-  const order = top.length === 3 ? [top[1], top[0], top[2]] : [top[1], top[0]];
-  return (
-    <Card>
-      <div className="podium">
-        {order.map((row) => {
-          const team = teamById.get(row.teamId);
-          if (!team) return <span key={row.teamId} />;
-          const place = data.standings.indexOf(row) + 1;
-          return (
-            <Link key={row.teamId} to={`team/${team.id}`} className={`podium-spot p${place}`}>
-              {place === 1 && (
-                <span className="crown" aria-hidden="true">
-                  👑
-                </span>
-              )}
-              <TeamAvatar team={team} size={place === 1 ? 64 : 50} ring={place === 1 || team.id === league.myTeamId} />
-              <span className="who">{team.name}</span>
-              <span className="pts">
-                <CountUp value={row.total} decimals={1} />
-              </span>
-              <span className="podium-block">{place}</span>
-            </Link>
-          );
-        })}
-      </div>
     </Card>
   );
 }

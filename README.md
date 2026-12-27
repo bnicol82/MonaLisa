@@ -94,7 +94,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
   or live score; "If it ended now" shows the season standings with this week's points; NFL games lists every game
   and how many league starters are in it. It refreshes every 30 seconds while games are on. The draft board stays
   a tap away.
-- **League**: a top-3 podium, a leaderboard with rank movement since the last locked week, per-week score bars and
+- **League**: the top 3 as framed portraits on a gallery wall (gold, silver and bronze frames, each with points and the gap to
+  first), a leaderboard with rank movement since the last locked week, per-week score bars and
   next week's projections, and weekly awards (Masterpiece of the week, Renaissance man, Starving artist, Forgery)
   that can be shared.
 - **My team**: tap a starter, then a bench player (or another starter) to swap; **Optimize** fills the best lineup

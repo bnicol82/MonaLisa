@@ -53,8 +53,8 @@ export function toLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function sleeperAvatar(avatar: string | null | undefined): string | null {
-  return avatar ? `https://sleepercdn.com/avatars/thumbs/${avatar}` : null;
+export function sleeperAvatar(avatar: string | null | undefined, large = false): string | null {
+  return avatar ? `https://sleepercdn.com/avatars/${large ? '' : 'thumbs/'}${avatar}` : null;
 }
 
 export function playerHeadshot(id: string, position: string): string {

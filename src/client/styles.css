@@ -1756,71 +1756,278 @@ input[type='checkbox'] {
 
 /* ------------------------------------------------------------ standings */
 
-.podium {
-  display: grid;
-  grid-template-columns: 1fr 1.15fr 1fr;
-  align-items: end;
-  gap: 8px;
-  padding-top: 8px;
+.gallery {
+  container-type: inline-size;
+  padding: 0;
+  overflow: hidden;
 }
-.podium-spot {
+/* The wall: a picture rail along the top, and warm light on each frame. */
+.gallery-wall {
+  --wall: #2a2145;
+  --wall-2: #16122a;
+  --rail: linear-gradient(180deg, #6d5f94, #3a3059);
+  --wire: rgba(255, 232, 190, 0.32);
+  --lamp: 255, 222, 160;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-evenly;
+  gap: 6px;
+  padding: 13px 8px 20px;
+  background: linear-gradient(180deg, var(--wall), var(--wall-2));
+}
+.gallery-wall::before {
+  content: '';
+  position: absolute;
+  inset: 8px 0 auto;
+  height: 5px;
+  background: var(--rail);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.35);
+}
+.exhibit {
+  --w: clamp(74px, 27.5cqi, 158px);
+  --edge: clamp(8px, 2.7cqi, 15px);
+  --drop: 60px;
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  text-align: center;
-  min-width: 0;
+  width: var(--w);
+  padding-top: var(--drop);
   color: var(--text);
 }
-.podium-spot:hover {
+.exhibit:hover {
   text-decoration: none;
 }
-.podium-spot .who {
-  font-weight: 700;
-  font-size: 13px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.exhibit.e1 {
+  --w: clamp(92px, 35.5cqi, 208px);
+  --edge: clamp(11px, 3.7cqi, 21px);
+  --drop: clamp(38px, 11cqi, 58px);
+  order: 2;
 }
-.podium-spot .pts {
-  font-family: var(--display);
-  font-weight: 800;
-  font-size: 20px;
-  font-variant-numeric: tabular-nums;
+.exhibit.e2 {
+  order: 1;
 }
-.podium-block {
+.exhibit.e3 {
+  --drop: 76px;
+  order: 3;
+}
+.exhibit.gold {
+  --hi: #ffeab0;
+  --mid: #e2ab3d;
+  --lo: #a86c1b;
+  --deep: #5f390b;
+}
+.exhibit.silver {
+  --hi: #f7f9fd;
+  --mid: #b4bdd0;
+  --lo: #7b859e;
+  --deep: #424b63;
+}
+.exhibit.bronze {
+  --hi: #ffcba6;
+  --mid: #c67a4a;
+  --lo: #8c4b26;
+  --deep: #4f2610;
+}
+/* The pool of light. */
+.exhibit::before {
+  content: '';
+  position: absolute;
+  z-index: -1; /* on the wall, behind every frame */
+  inset: -14px -46% 0;
+  background: radial-gradient(50% 60% at 50% 38%, rgba(var(--lamp), 0.42), rgba(var(--lamp), 0.14) 58%, transparent 100%);
+  pointer-events: none;
+  animation: lights-on 0.9s var(--ease) both;
+  animation-delay: 0.25s;
+}
+.exhibit.e1::before {
+  background: radial-gradient(50% 60% at 50% 36%, rgba(var(--lamp), 0.85), rgba(var(--lamp), 0.24) 58%, transparent 100%);
+  animation-delay: 0.55s;
+}
+@keyframes lights-on {
+  from {
+    opacity: 0;
+  }
+}
+.exhibit-wires {
+  position: absolute;
+  top: 0;
+  left: 22%;
+  right: 22%;
+  height: calc(var(--drop) + 4px);
+  border: solid var(--wire);
+  border-width: 0 1px;
+}
+/* Four border colors meet at mitred corners, like a real molding. */
+.frame {
+  position: relative;
+  display: block;
   width: 100%;
-  border-radius: 16px 16px 6px 6px;
+  border: calc(var(--edge) * 0.42) solid;
+  border-color: var(--hi) var(--mid) var(--lo) var(--mid);
+  border-radius: 3px;
+  padding: calc(var(--edge) * 0.4);
+  background: linear-gradient(135deg, var(--mid), var(--lo) 55%, var(--mid));
+  box-shadow:
+    inset 0 0 0 1px var(--deep),
+    0 0 0 1px var(--deep),
+    0 18px 22px -8px rgba(0, 0, 0, 0.6),
+    0 5px 8px rgba(0, 0, 0, 0.35);
+  transform-origin: 50% calc(var(--drop) * -1);
+  transition: transform 0.5s var(--ease);
+}
+/* A row of carved beads around the winner's frame. */
+.gold .frame {
+  background:
+    radial-gradient(circle at 42% 36%, var(--hi) 0 18%, var(--mid) 34%, var(--deep) 52%, transparent 56%) 0 0 / 7px 7px round,
+    var(--lo);
+}
+.exhibit:hover .frame {
+  transform: rotate(-1.1deg);
+}
+.frame-mat {
+  display: block;
+  padding: clamp(3px, 1.1cqi, 7px);
+  border: 2px solid;
+  border-color: var(--deep) var(--lo) var(--hi) var(--lo);
+  background: #efe6d2;
+  box-shadow: inset 0 2px 5px rgba(40, 25, 5, 0.45);
+}
+.canvas {
+  position: relative;
   display: grid;
   place-items: center;
+  aspect-ratio: 5 / 6;
+  overflow: hidden;
+  container-type: size;
+}
+.canvas > * {
+  grid-area: 1 / 1;
+}
+.canvas > img,
+.canvas-land {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Varnish: light from above, darker corners. */
+.canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(168deg, rgba(255, 255, 255, 0.26), transparent 38%),
+    radial-gradient(85% 80% at 50% 42%, transparent 55%, rgba(14, 8, 26, 0.5));
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+.canvas-initials,
+.canvas-emoji {
+  position: relative;
   font-family: var(--display);
-  font-weight: 900;
-  font-size: 26px;
-  color: rgba(255, 255, 255, 0.92);
+  font-weight: 800;
+  font-size: 46cqi;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: #fff;
+  text-shadow: 0 2px 10px rgba(10, 6, 24, 0.5);
 }
-.podium-spot.p1 .podium-block {
-  height: 92px;
-  background: linear-gradient(180deg, rgba(255, 201, 77, 0.9), rgba(255, 138, 91, 0.5));
-  color: #2a1a05;
-  box-shadow: 0 10px 40px -10px rgba(255, 201, 77, 0.6);
+.canvas-emoji {
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  font-weight: 400;
+  font-size: 56cqi;
 }
-.podium-spot.p2 .podium-block {
-  height: 66px;
-  background: linear-gradient(180deg, rgba(200, 208, 230, 0.55), rgba(200, 208, 230, 0.15));
+.crest {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: calc(100% - 2px);
+  width: 66%;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.45));
 }
-.podium-spot.p3 .podium-block {
-  height: 50px;
-  background: linear-gradient(180deg, rgba(255, 138, 91, 0.6), rgba(255, 138, 91, 0.15));
+.frame-plate {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--edge) * -0.42 - 7px);
+  transform: translateX(-50%);
+  padding: 3px 11px;
+  border: 1px solid var(--deep);
+  border-radius: 4px;
+  background: linear-gradient(170deg, var(--hi), var(--mid) 70%);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
+  font-family: var(--display);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: #1d1206;
 }
-.crown {
-  font-size: 22px;
-  margin-bottom: -8px;
-  animation: bob 2.4s ease-in-out infinite;
+.e1 .frame-plate {
+  font-size: 16px;
+  padding-inline: 15px;
 }
-@keyframes bob {
-  50% {
-    transform: translateY(-4px) rotate(-6deg);
+/* The museum label. */
+.exhibit-label {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin-top: 20px;
+  padding: 8px 4px 9px;
+  border-radius: 3px;
+  background: #f7f1e3;
+  box-shadow: 0 5px 10px -3px rgba(0, 0, 0, 0.5);
+  color: #211a12;
+  text-align: center;
+}
+.exhibit-label strong {
+  font-size: clamp(11px, 3.6cqi, 13px);
+  line-height: 1.25;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.exhibit-label .pts {
+  font-family: var(--display);
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.e1 .exhibit-label strong {
+  font-size: clamp(12px, 4.1cqi, 15px);
+}
+.e1 .exhibit-label .pts {
+  font-size: 28px;
+}
+.exhibit-label .pts small {
+  font: 600 11px var(--font);
+  color: #6b5f4d;
+}
+.exhibit-label .gap {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6b5f4d;
+}
+.exhibit-label .you {
+  margin-top: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #211a12;
+  color: #f7f1e3;
+  font-size: 11px;
+  font-weight: 700;
+}
+@media (prefers-reduced-motion: reduce) {
+  .exhibit::before {
+    animation: none;
+  }
+  .exhibit:hover .frame {
+    transform: none;
   }
 }
 
@@ -4020,11 +4227,18 @@ button.news-sum {
 [data-mode='light'] .eyebrow {
   background: rgba(22, 26, 43, 0.05);
 }
-[data-mode='light'] .podium-block {
-  color: var(--text);
+[data-mode='light'] .gallery-wall {
+  --wall: #d9d3e6;
+  --wall-2: #c3bbd6;
+  --rail: linear-gradient(180deg, #ffffff, #cfc8de);
+  --wire: rgba(60, 45, 90, 0.4);
+  --lamp: 255, 250, 235;
 }
-[data-mode='light'] .podium-spot.p2 .podium-block {
-  background: linear-gradient(180deg, rgba(140, 150, 180, 0.45), rgba(140, 150, 180, 0.12));
+[data-mode='light'] .gallery-wall::before {
+  box-shadow: 0 3px 6px rgba(60, 45, 90, 0.25);
+}
+[data-mode='light'] .exhibit::before {
+  background: radial-gradient(50% 58% at 50% 40%, rgba(var(--lamp), 0.75), rgba(var(--lamp), 0.25) 58%, transparent 100%);
 }
 [data-mode='light'] .hero-stat {
   background: rgba(22, 26, 43, 0.04);
