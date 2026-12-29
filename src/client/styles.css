@@ -3185,6 +3185,73 @@ button.nfl-game:hover {
 .tx-drop {
   color: var(--coral);
 }
+/* A move's players: the labels share one column, so badges and names line up. */
+.tx-lines {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.tx-lines .tx {
+  white-space: nowrap;
+}
+.tx-lines .pos,
+.tx-side .pos {
+  min-width: 38px;
+}
+/* Players page: every add, drop and trade. */
+.tx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tx-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  min-width: 0;
+  font-size: 14px;
+}
+.tx-item:first-child {
+  padding-top: 0;
+}
+.tx-item:last-child {
+  padding-bottom: 0;
+}
+.tx-item + .tx-item {
+  border-top: 1px solid var(--line);
+}
+.tx-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tx-who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tx-swap {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--violet);
+}
+.tx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
 .composer {
   position: fixed;
   left: 0;
@@ -3651,7 +3718,17 @@ button.news-sum {
   color: var(--gold);
 }
 .turn-tag.pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 4px;
   color: var(--mint);
+}
+.turn-tag .turn-drop {
+  color: var(--coral);
+}
+.turn-tag .turn-nodrop {
+  grid-column: 2;
+  color: var(--faint);
 }
 
 /* ------------------------------------------------------------ NFL playoffs */

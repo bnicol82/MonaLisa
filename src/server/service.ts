@@ -66,6 +66,7 @@ import {
   readWaiverSettings,
   type WaiverSettings,
 } from '../shared/waivers.js';
+import { droppedFor, type LeagueTransaction } from '../shared/transactions.js';
 import { MAX_WAIVER_CLAIMS } from '../shared/types.js';
 import type {
   ChatGif,
@@ -82,6 +83,7 @@ import type {
   HistoryResponse,
   TradeView,
   TradesResponse,
+  TransactionsResponse,
   DraftState,
   DraftStatus,
   GameStatus,
@@ -2763,10 +2765,18 @@ export class LeagueService {
     const now = this.now().getTime();
     const open = row != null && row.closed_at == null;
     const next = open ? null : await this.nextWaiverOpen(league, row, s, weeks);
-    const results = row ? (JSON.parse(row.results_json) as WaiverTurnResult[]) : [];
+    let results = row ? (JSON.parse(row.results_json) as WaiverTurnResult[]) : [];
+    if (row && results.some((r) => r.outcome === 'pick')) {
+      // Say who each pick dropped, from the moves saved since these waivers opened.
+      const moves = await this.transactionRows(leagueId, { since: row.opened_at });
+      results = results.map((r) => {
+        const dropPlayerId = r.outcome === 'pick' ? droppedFor(r, moves) : undefined;
+        return dropPlayerId === undefined ? r : { ...r, dropPlayerId };
+      });
+    }
     const all = await this.playersOrEmpty();
     const players: Record<string, PlayerInfo> = {};
-    for (const r of results) if (r.playerId && all.has(r.playerId)) players[r.playerId] = all.get(r.playerId)!;
+    for (const r of results) for (const id of [r.playerId, r.dropPlayerId]) if (id && all.has(id)) players[id] = all.get(id)!;
     const deadline = open ? this.waiverDeadline(row!, s) : null;
     return {
       mode,
@@ -3082,34 +3092,39 @@ export class LeagueService {
     );
   }
 
-  async transactions(leagueId: string) {
-    await this.league(leagueId);
-    const [rows, all] = await Promise.all([
-      this.db.query<{
-        id: number;
-        team_id: number;
-        type: string;
-        add_player_id: string | null;
-        drop_player_id: string | null;
-        created_at: string;
-      }>('SELECT * FROM transactions WHERE league_id = $1 ORDER BY id DESC LIMIT 200', [leagueId]),
-      this.playersOrEmpty(),
+  /** Saved moves, newest first. */
+  private async transactionRows(leagueId: string, opts: { since?: string; limit?: number } = {}): Promise<LeagueTransaction[]> {
+    const rows = await this.db.query<{
+      id: number;
+      team_id: number;
+      type: string;
+      add_player_id: string | null;
+      drop_player_id: string | null;
+      created_at: string;
+    }>('SELECT * FROM transactions WHERE league_id = $1 AND created_at >= $2 ORDER BY id DESC LIMIT $3', [
+      leagueId,
+      opts.since ?? '',
+      opts.limit ?? null,
     ]);
+    return rows.map((r) => ({
+      id: r.id,
+      teamId: r.team_id,
+      type: r.type,
+      addPlayerId: r.add_player_id,
+      dropPlayerId: r.drop_player_id,
+      createdAt: r.created_at,
+    }));
+  }
+
+  /** The league's moves: the latest 200 (for the chat), or every one since the draft. */
+  async transactions(leagueId: string, all = false): Promise<TransactionsResponse> {
+    await this.league(leagueId);
+    const [transactions, infos] = await Promise.all([this.transactionRows(leagueId, all ? {} : { limit: 200 }), this.playersOrEmpty()]);
     const players: Record<string, PlayerInfo> = {};
-    for (const r of rows) {
-      for (const id of [r.add_player_id, r.drop_player_id]) if (id && all.has(id)) players[id] = all.get(id)!;
+    for (const t of transactions) {
+      for (const id of [t.addPlayerId, t.dropPlayerId]) if (id && infos.has(id)) players[id] = infos.get(id)!;
     }
-    return {
-      transactions: rows.map((r) => ({
-        id: r.id,
-        teamId: r.team_id,
-        type: r.type,
-        addPlayerId: r.add_player_id,
-        dropPlayerId: r.drop_player_id,
-        createdAt: r.created_at,
-      })),
-      players,
-    };
+    return { transactions, players };
   }
 
   async searchPlayers(

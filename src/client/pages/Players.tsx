@@ -11,6 +11,7 @@ import { Sheet } from '../components/Sheet';
 import { useToast } from '../components/Toast';
 import { MAX_WAIVER_CLAIMS, type PlayerInfo, type TeamDetail, type TrendingResponse, type WaiverClaim, type WaiverState } from '../../shared/types';
 import { WaiverCard } from '../components/Waivers';
+import { TransactionsCard } from '../components/Transactions';
 import { canMovePlayers, myWaiverTurn } from '../waivers';
 import { celebrate } from '../fun';
 import { sounds } from '../sound';
@@ -138,6 +139,7 @@ export function PlayersPage() {
           onSave={(list, done) => void saveClaims(asInput(list), done)}
         />
       )}
+      {league.draftStatus === 'complete' && <TransactionsCard league={league} refreshKey={refresh} />}
       <Trending leagueId={league.id} teamName={teamName} onPlayer={setSheetPlayer} />
       <Card>
         <PlayerSearch

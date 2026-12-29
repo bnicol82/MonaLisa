@@ -7,6 +7,7 @@ import type { NflGame, NflPhase, NflStandingRow, PlayoffMark } from './standings
 import type { DraftReportCore } from './report.js';
 import type { TradeMode, TradeStatus } from './trades.js';
 import type { SeasonAwards } from './history.js';
+import type { LeagueTransaction } from './transactions.js';
 
 export interface PlayerInfo {
   id: string;
@@ -136,6 +137,8 @@ export interface WaiverTurnResult {
   outcome: 'pick' | 'pass' | 'skip' | 'timeout';
   at: string;
   playerId?: string | null;
+  /** Who a pick dropped: null if nobody, left out if there's no record of it. Filled in for the waiver card. */
+  dropPlayerId?: string | null;
 }
 
 export interface WaiverPeriodView {
@@ -167,6 +170,12 @@ export interface WaiverState {
   settings: WaiverSettings;
   period: WaiverPeriodView | null;
   nextOpenAt: string | null;
+  players: Record<string, PlayerInfo>;
+}
+
+/** The league's adds, drops and trades, newest first. */
+export interface TransactionsResponse {
+  transactions: LeagueTransaction[];
   players: Record<string, PlayerInfo>;
 }
 

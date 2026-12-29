@@ -77,6 +77,8 @@ When the bench is on "automatic", it follows the number of teams that are actual
      claim" on the player card) to line up "add X, drop Y", up to 10, in order. They run the moment your turn
      starts: the first one that still works is your move (it ends your turn), the rest are cleared, and you get a
      phone alert saying how it went. If none work, you're still up and can pick by hand.
+   - The waiver list shows who each team picked up and who they dropped. **Transactions** on the Players page lists
+     every add, drop and trade since the draft, newest first.
    - Settings → Waivers changes the hours per team, the daily clock window, the time zone, the day and hour waivers
      open, and how many times through the order. Or switch to **open pickups** (anyone, any time, first come first
      served), or turn free agency off.

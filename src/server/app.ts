@@ -931,7 +931,7 @@ export function createApp(opts: AppOptions) {
   });
 
   api.get('/leagues/:id/transactions', async (req, res) => {
-    res.json(await service.transactions(req.params.id));
+    res.json(await service.transactions(req.params.id, req.query.all === '1'));
   });
 
   // ------------------------------------------------------------------ chat

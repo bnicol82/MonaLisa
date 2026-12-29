@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { applyMockPick, chooseMockPick, createMock, mockOnClock, type MockPool } from '../src/shared/mock';
-import type { PathsResponse, RecapResponse, WrappedResponse } from '../src/shared/types';
+import { moveHistory } from '../src/shared/transactions';
+import type { PathsResponse, RecapResponse, TransactionsResponse, WrappedResponse } from '../src/shared/types';
 import pg from 'pg';
 import { createPgDatabase, createPgliteDatabase, type DB } from '../src/server/db';
 import { SleeperClient, type FetchJson } from '../src/server/sleeper';
@@ -805,8 +806,9 @@ describe('Mona Lisa API', () => {
     state = (await c.get(`${base}/waivers`)).body;
     // M2 went early, so M1 can start now, and still has until 4 PM (its own slot).
     expect(state.period).toMatchObject({ turn: 1, onClockTeamId: M1, turnStartedAt: '2026-12-29T13:30:00.000Z', deadline: '2026-12-29T21:00:00.000Z' });
-    expect(state.period.results).toEqual([{ teamId: M2, outcome: 'pick', playerId: 'WR1', at: '2026-12-29T13:30:00.000Z' }]);
+    expect(state.period.results).toEqual([{ teamId: M2, outcome: 'pick', playerId: 'WR1', dropPlayerId: 'TE3', at: '2026-12-29T13:30:00.000Z' }]);
     expect(state.players.WR1.name).toBeTruthy();
+    expect(state.players.TE3.name).toBeTruthy();
     const feed = (await c.get(`${base}/transactions`)).body.transactions;
     expect(feed[0]).toMatchObject({ type: 'waiver_add_drop', teamId: M2, addPlayerId: 'WR1', dropPlayerId: 'TE3' });
     // Chat says who's up on waivers, the deadline (time and how long) and who's next, once per turn.
@@ -927,9 +929,10 @@ describe('Mona Lisa API', () => {
     await c.get(base).expect(200);
     const state = (await c.get(`${base}/waivers`)).body;
     expect(state.period).toMatchObject({ turn: 2, onClockTeamId: C });
-    expect(state.period.results.map((r: { teamId: number; outcome: string; playerId?: string }) => [r.teamId, r.outcome, r.playerId])).toEqual([
-      [M2, 'pick', 'WR1'],
-      [M1, 'pick', 'WR3'],
+    type Result = { teamId: number; outcome: string; playerId?: string; dropPlayerId?: string | null };
+    expect(state.period.results.map((r: Result) => [r.teamId, r.outcome, r.playerId, r.dropPlayerId])).toEqual([
+      [M2, 'pick', 'WR1', 'TE3'],
+      [M1, 'pick', 'WR3', 'TE2'],
     ]);
     const roster = async (agent: typeof c, id: number) => (await agent.get(`${base}/teams/${id}`)).body.roster.map((p: { id: string }) => p.id);
     expect(await roster(m1, M1)).toContain('WR3');
@@ -2107,6 +2110,30 @@ describe('Mona Lisa API', () => {
     // Players have expected games left, and the draft room can sort by them.
     const players = (await c.get(`${base}/players?sort=games&limit=5`).expect(200)).body.players;
     expect(typeof players[0].games).toBe('number');
+  });
+
+  it('keeps every move for the Players page; the chat gets the latest 200', async () => {
+    const { app, db } = await setup('2026-12-17T12:00:00Z');
+    const { c, a, b, C, A, B, leagueId, base } = await draftedLeague(app);
+    await a.post(`${base}/transactions`).send({ teamId: A, addPlayerId: 'RB4', dropPlayerId: 'RB2' }).expect(200);
+    await c.patch(base).send({ tradeMode: 'open' }).expect(200);
+    const t = (await a.post(`${base}/trades`).send({ toTeamId: B, give: ['QB2'], get: ['QB3'] }).expect(201)).body;
+    await b.post(`${base}/trades/${t.id}/accept`).send({}).expect(200);
+    const { transactions, players } = (await c.get(`${base}/transactions?all=1`).expect(200)).body as TransactionsResponse;
+    expect(players).toHaveProperty('RB2');
+    const history = moveHistory(transactions);
+    expect(history).toHaveLength(2);
+    expect(history.find((h) => h.kind === 'move')).toMatchObject({ teamId: A, addPlayerId: 'RB4', dropPlayerId: 'RB2', how: 'Free agent move' });
+    const trade = history.find((h) => h.kind === 'trade');
+    expect(trade?.kind === 'trade' && Object.fromEntries(trade.sides.map((s) => [s.teamId, s.got]))).toEqual({ [A]: ['QB3'], [B]: ['QB2'] });
+
+    await db.query(
+      `INSERT INTO transactions (league_id, team_id, type, add_player_id, drop_player_id, created_at)
+       SELECT $1, $2, 'drop', NULL, 'RB2', '2026-12-18T12:00:00.000Z' FROM generate_series(1, 205)`,
+      [leagueId, C],
+    );
+    expect((await c.get(`${base}/transactions`)).body.transactions).toHaveLength(200);
+    expect((await c.get(`${base}/transactions?all=1`)).body.transactions).toHaveLength(208);
   });
 
   it('trades players under each league setting', async () => {

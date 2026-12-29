@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, CircleSlash, Hourglass, Moon, SkipForward, TimerReset } from 'lucide-react';
+import { Check, ChevronDown, CircleSlash, Hourglass, Minus, Moon, SkipForward, TimerReset } from 'lucide-react';
 import { api } from '../api';
 import { useAction } from '../hooks';
 import { ErrorNote, TeamAvatar } from './ui';
@@ -298,9 +298,24 @@ function TurnStatus({
   switch (result.outcome) {
     case 'pick': {
       const p = result.playerId ? state.players[result.playerId] : undefined;
+      const drop = result.dropPlayerId;
       return (
-        <span className="turn-tag pick ellipsis">
-          <Check size={13} /> {p ? p.name : 'Claimed'}
+        <span className="turn-tag pick">
+          <Check size={13} aria-hidden="true" />
+          <span className="ellipsis">
+            <span className="sr-only">Added </span>
+            {p ? p.name : 'Claimed'}
+          </span>
+          {drop && (
+            <>
+              <Minus size={13} className="turn-drop" aria-hidden="true" />
+              <span className="ellipsis turn-drop">
+                <span className="sr-only">Dropped </span>
+                {state.players[drop]?.name ?? `Player ${drop}`}
+              </span>
+            </>
+          )}
+          {drop === null && <span className="turn-nodrop">No drop</span>}
         </span>
       );
     }

@@ -3,10 +3,12 @@ import { Camera, ImagePlay, SendHorizontal, SmilePlus, Trash2 } from 'lucide-rea
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useLeague } from './LeagueLayout';
-import { Empty, ErrorNote, Loading, PlayerLabel, TeamAvatar } from '../components/ui';
+import { Empty, ErrorNote, Loading, TeamAvatar } from '../components/ui';
+import { TxLines } from '../components/Transactions';
 import { useToast } from '../components/Toast';
-import type { ChatMessage, ChatMove, ChatResponse, ChatWaiverTurn, LeagueDetail, TeamSummary, PlayerInfo } from '../../shared/types';
+import type { ChatMessage, ChatMove, ChatResponse, ChatWaiverTurn, LeagueDetail, TeamSummary, TransactionsResponse } from '../../shared/types';
 import { CHAT_MAX_LENGTH } from '../../shared/rules';
+import { moveHow, type LeagueTransaction } from '../../shared/transactions';
 import { fmtDay, fmtTime } from '../format';
 import { lazyPage } from '../stale';
 import { markSeen, useUnreadDms } from '../chat-state';
@@ -24,12 +26,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { weekLabel } from '../../shared/weeks';
 import { fmtWaiverDate, type WaiverSettings } from '../../shared/waivers';
 
-interface Activity {
-  transactions: { id: number; teamId: number; type: string; addPlayerId: string | null; dropPlayerId: string | null; createdAt: string }[];
-  players: Record<string, PlayerInfo>;
-}
-
-type FeedItem = { kind: 'msg'; at: string; msg: ChatMessage } | { kind: 'tx'; at: string; tx: Activity['transactions'][number] };
+type FeedItem = { kind: 'msg'; at: string; msg: ChatMessage } | { kind: 'tx'; at: string; tx: LeagueTransaction };
 
 const ONLY_EMOJI = /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u;
 
@@ -78,7 +75,7 @@ function LeagueChat() {
   const { league } = useLeague();
   const member = league.myTeamId != null;
   const chat = useApi<ChatResponse>(member ? `/leagues/${league.id}/chat` : null, 4000);
-  const activity = useApi<Activity>(`/leagues/${league.id}/transactions`, 30_000);
+  const activity = useApi<TransactionsResponse>(`/leagues/${league.id}/transactions`, 30_000);
   const [text, setText] = useState('');
   const [picker, setPicker] = useState<number | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
@@ -199,16 +196,11 @@ function LeagueChat() {
                       {fmtTime(item.tx.createdAt)}
                     </span>
                   </span>
-                  {item.tx.addPlayerId && (
-                    <span>
-                      {item.tx.type === 'trade' ? <span className="tx tx-trade">⇄ TRADE</span> : <span className="tx tx-add">+ ADD</span>} <PlayerLabel player={players[item.tx.addPlayerId]} fallbackId={item.tx.addPlayerId} />
-                    </span>
-                  )}
-                  {item.tx.dropPlayerId && (
-                    <span>
-                      <span className="tx tx-drop">− DROP</span> <PlayerLabel player={players[item.tx.dropPlayerId]} fallbackId={item.tx.dropPlayerId} />
-                    </span>
-                  )}
+                  <TxLines
+                    trade={item.tx.type === 'trade'}
+                    add={item.tx.addPlayerId ? { player: players[item.tx.addPlayerId], id: item.tx.addPlayerId } : null}
+                    drop={item.tx.dropPlayerId ? { player: players[item.tx.dropPlayerId], id: item.tx.dropPlayerId } : null}
+                  />
                 </div>
               </div>
             </Fragment>
@@ -505,22 +497,12 @@ function WaiverTurnPost({ league, post, current, teamById }: { league: LeagueDet
 
 /** A pickup or drop post: what came in and what went out. */
 function MoveLines({ move, at }: { move: ChatMove; at: string }) {
-  const how = move.type.startsWith('commish_') ? 'By the commissioner' : move.type.startsWith('waiver_') ? 'Waiver claim' : 'Free agent move';
   return (
     <div className="move-post">
       <span className="tiny muted">
-        🔄 {how} · {fmtTime(at)}
+        🔄 {moveHow(move.type)} · {fmtTime(at)}
       </span>
-      {move.add && (
-        <span>
-          <span className="tx tx-add">+ ADD</span> <PlayerLabel player={move.add} />
-        </span>
-      )}
-      {move.drop && (
-        <span>
-          <span className="tx tx-drop">− DROP</span> <PlayerLabel player={move.drop} />
-        </span>
-      )}
+      <TxLines add={move.add && { player: move.add, id: move.add.id }} drop={move.drop && { player: move.drop, id: move.drop.id }} />
     </div>
   );
 }
